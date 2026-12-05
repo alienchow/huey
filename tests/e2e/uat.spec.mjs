@@ -104,6 +104,8 @@ async function assertNoSvgXAxisOverlap(svgLocator) {
 }
 
 test.describe('Huey Finance — End-to-End Encrypted Desktop UAT (M1–M5)', () => {
+  test.skip(!fs.existsSync(YNAB_DIR), 'Requires local ./YNAB fixture directory');
+
   let tmpRoot;
   let dataDir;
   let workspaceDir;
