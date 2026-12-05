@@ -1,0 +1,37 @@
+# macOS & OS clutter
+.DS_Store
+Thumbs.db
+
+# Personal budgets & encrypted vaults (NEVER commit)
+YNAB/
+*.ynab4/
+*.y4backup
+*.huey.db
+*.huey.db-wal
+*.huey.db-shm
+*.salt
+backups/
+
+# Build artifacts & binaries
+build/bin/
+dist/
+*.exe
+*.app/
+*.dmg
+
+# Node / Playwright E2E
+node_modules/
+tests/e2e/node_modules/
+tests/e2e/test-results/
+tests/e2e/playwright-report/
+
+# Environment & secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Go test / coverage / fuzz artifacts
+*.test
+*.out
+coverage.txt

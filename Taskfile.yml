@@ -1,0 +1,133 @@
+version: '3'
+
+vars:
+  BIN_DIR: build/bin
+  CLI_PKG: ./cmd/huey-cli
+  CLI_LDFLAGS: -s -w
+  ARCH:
+    sh: go env GOARCH
+
+tasks:
+  default:
+    desc: List available Huey Finance build, dev, and test tasks
+    cmds:
+      - task --list
+
+  # ---------------------------------------------------------------------------
+  # Combined Host Build
+  # ---------------------------------------------------------------------------
+  build:
+    desc: Build Huey Finance desktop app and huey-cli for the current OS/arch
+    deps:
+      - build:cli
+    cmds:
+      - wails build
+
+  # ---------------------------------------------------------------------------
+  # Desktop App (Wails v2)
+  # ---------------------------------------------------------------------------
+  build:macos:
+    desc: Build macOS desktop bundle (.app) for ARCH (default host arch, e.g. ARCH=arm64 or ARCH=amd64)
+    cmds:
+      - wails build -platform darwin/{{.ARCH}}
+
+  build:macos:universal:
+    desc: Build macOS Universal desktop bundle (.app) for both arm64 and amd64
+    cmds:
+      - wails build -platform darwin/universal
+
+  build:windows:
+    desc: Build Windows desktop executable (amd64 & arm64; cross-compiles cleanly from macOS/Linux)
+    cmds:
+      - wails build -platform windows/amd64 -o HueyFinance-windows-amd64.exe
+      - wails build -platform windows/arm64 -o HueyFinance-windows-arm64.exe
+
+  build:windows:amd64:
+    desc: Build Windows amd64 desktop executable
+    cmds:
+      - wails build -platform windows/amd64 -o HueyFinance-windows-amd64.exe
+
+  build:windows:arm64:
+    desc: Build Windows arm64 desktop executable
+    cmds:
+      - wails build -platform windows/arm64 -o HueyFinance-windows-arm64.exe
+
+  build:linux:
+    desc: Build Linux desktop binary (requires Linux host or CGO cross-toolchain + libgtk-3-dev & libwebkit2gtk-4.0-dev/4.1-dev)
+    cmds:
+      - wails build -platform linux/{{.ARCH}} -o HueyFinance-linux-{{.ARCH}}
+
+  build:linux:amd64:
+    desc: Build Linux amd64 desktop binary (requires CGO + gtk3/webkit2gtk dev headers)
+    cmds:
+      - wails build -platform linux/amd64 -o HueyFinance-linux-amd64
+
+  build:linux:arm64:
+    desc: Build Linux arm64 desktop binary (requires CGO + gtk3/webkit2gtk dev headers)
+    cmds:
+      - wails build -platform linux/arm64 -o HueyFinance-linux-arm64
+
+  # ---------------------------------------------------------------------------
+  # Agentic CLI (cmd/huey-cli) — 100% Pure-Go (CGO_ENABLED=0, cross-compiles anywhere)
+  # ---------------------------------------------------------------------------
+  build:cli:
+    desc: Build huey-cli for the current host OS/arch into build/bin/huey-cli
+    cmds:
+      - mkdir -p {{.BIN_DIR}}
+      - CGO_ENABLED=0 go build -ldflags "{{.CLI_LDFLAGS}}" -o {{.BIN_DIR}}/huey-cli{{exeExt}} {{.CLI_PKG}}
+
+  build:cli:macos:
+    desc: Cross-compile huey-cli for macOS (arm64 & amd64)
+    cmds:
+      - mkdir -p {{.BIN_DIR}}
+      - CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags "{{.CLI_LDFLAGS}}" -o {{.BIN_DIR}}/huey-cli-darwin-arm64 {{.CLI_PKG}}
+      - CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags "{{.CLI_LDFLAGS}}" -o {{.BIN_DIR}}/huey-cli-darwin-amd64 {{.CLI_PKG}}
+
+  build:cli:windows:
+    desc: Cross-compile huey-cli for Windows (amd64 & arm64 .exe)
+    cmds:
+      - mkdir -p {{.BIN_DIR}}
+      - CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags "{{.CLI_LDFLAGS}}" -o {{.BIN_DIR}}/huey-cli-windows-amd64.exe {{.CLI_PKG}}
+      - CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -ldflags "{{.CLI_LDFLAGS}}" -o {{.BIN_DIR}}/huey-cli-windows-arm64.exe {{.CLI_PKG}}
+
+  build:cli:linux:
+    desc: Cross-compile huey-cli for Linux (amd64 & arm64)
+    cmds:
+      - mkdir -p {{.BIN_DIR}}
+      - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "{{.CLI_LDFLAGS}}" -o {{.BIN_DIR}}/huey-cli-linux-amd64 {{.CLI_PKG}}
+      - CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags "{{.CLI_LDFLAGS}}" -o {{.BIN_DIR}}/huey-cli-linux-arm64 {{.CLI_PKG}}
+
+  build:cli:all:
+    desc: Cross-compile huey-cli for macOS, Windows, and Linux (arm64 & amd64) into build/bin/
+    deps:
+      - build:cli:macos
+      - build:cli:windows
+      - build:cli:linux
+
+  # ---------------------------------------------------------------------------
+  # Dev, Bindings, Test & Clean
+  # ---------------------------------------------------------------------------
+  dev:
+    desc: Run Huey Finance in Wails live-reload dev mode
+    cmds:
+      - wails dev
+
+  bindings:
+    desc: Regenerate Wails JS/TS bindings from Go App methods
+    cmds:
+      - wails generate module
+
+  test:
+    desc: Run all Go unit and CLI tests with race detector
+    cmds:
+      - go test -race ./...
+
+  test:e2e:
+    desc: Run full Playwright end-to-end test suite
+    cmds:
+      - pnpm exec playwright test
+
+  clean:
+    desc: Remove build artifacts under build/bin/
+    cmds:
+      - rm -rf {{.BIN_DIR}}

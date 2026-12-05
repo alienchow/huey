@@ -1,0 +1,20 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "Huey Finance",
+  "outputfilename": "HueyFinance",
+  "frontend:install": "",
+  "frontend:build": "",
+  "frontend:dev:watcher": "",
+  "frontend:dev:serverUrl": "",
+  "wailsjsdir": "./frontend/dist/wailsjs",
+  "author": {
+    "name": "Huey Finance"
+  },
+  "info": {
+    "companyName": "Huey Finance",
+    "productName": "Huey Finance",
+    "productVersion": "1.0.0",
+    "copyright": "Copyright © 2026 Huey Finance",
+    "comments": "Encrypted Local-First Desktop Budgeting"
+  }
+}
