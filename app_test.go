@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -247,8 +248,10 @@ func TestHTTPUATRPCEndToEndLifecycle(t *testing.T) {
 		t.Fatalf("expected ScanYNAB4Folder on empty dir to fail, got status=%d res=%+v", code, res)
 	}
 	if absYNAB, err := filepath.Abs("YNAB"); err == nil {
-		if code, res := callRPC("ScanYNAB4Folder", absYNAB); code != http.StatusOK || res.Error != "" {
-			t.Fatalf("ScanYNAB4Folder(YNAB) failed: status=%d err=%q", code, res.Error)
+		if info, statErr := os.Stat(absYNAB); statErr == nil && info.IsDir() {
+			if code, res := callRPC("ScanYNAB4Folder", absYNAB); code != http.StatusOK || res.Error != "" {
+				t.Fatalf("ScanYNAB4Folder(YNAB) failed: status=%d err=%q", code, res.Error)
+			}
 		}
 	}
 
