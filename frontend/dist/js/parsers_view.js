@@ -1,0 +1,1038 @@
+/**
+ * 05 Import Parser Plugins View (`parsers_view.js`).
+ * Sandboxed Starlark Import Parser Studio & Live Test / Import Workbench
+ * supporting CSV, HTML tables, and PDF bank statements.
+ */
+
+import { api } from './api.js';
+import { escapeHtml, escapeAttr, formatMoney } from './format.js';
+import { confirmDialog, showToast } from './ui.js';
+import { createAutomationsPanelController } from './automations_panel.js';
+import { createPriceFetchersPanelController } from './price_fetchers_panel.js';
+import { getMascotSrc } from './theme.js';
+
+const STARTER_TEMPLATES = {
+  csv: {
+    name: 'Generic Bank CSV',
+    description: 'Parses standard bank CSV exports with Date, Payee/Description, Memo, and Amount columns.',
+    fileTypes: 'csv,txt',
+    sampleFilename: 'bank-export.csv',
+    script: `def parse(content, meta):
+    rows = csv_parse_dicts(content)
+    txs = []
+    for r in rows:
+        date_raw = r.get("Date") or r.get("date") or ""
+        date = parse_date(date_raw, "2006-01-02") or parse_date(date_raw, "02/01/2006")
+        if not date:
+            continue
+        amt = parse_amount(r.get("Amount") or r.get("amount") or "0")
+        payee = (r.get("Payee") or r.get("Description") or r.get("Merchant") or "").strip()
+        memo = (r.get("Memo") or r.get("Notes") or r.get("Reference") or "").strip()
+        category = (r.get("Category") or "").strip()
+        ext_id = (r.get("ID") or r.get("Reference") or "").strip()
+        txs.append({
+            "date": date,
+            "amount": amt,
+            "payee": payee,
+            "memo": memo,
+            "category": category,
+            "cleared": "Cleared",
+            "external_id": ext_id,
+        })
+    return txs
+`,
+  },
+  html: {
+    name: 'HTML Bank Table',
+    description: 'Extracts statement rows from HTML <table> elements (e.g. saved online banking pages).',
+    fileTypes: 'html,htm',
+    sampleFilename: 'statement.html',
+    script: `def parse(content, meta):
+    rows = html_tables(content)
+    txs = []
+    for row in rows:
+        if len(row) < 3:
+            continue
+        date = parse_date(row[0], "2006-01-02") or parse_date(row[0], "02/01/2006") or parse_date(row[0], "02 Jan 2006")
+        if not date:
+            continue
+        payee = row[1].strip()
+        amt = parse_amount(row[-1])
+        memo = row[2].strip() if len(row) > 3 else ""
+        txs.append({
+            "date": date,
+            "amount": amt,
+            "payee": payee,
+            "memo": memo,
+            "cleared": "Cleared",
+        })
+    return txs
+`,
+  },
+  pdf: {
+    name: 'PDF Statement Regex',
+    description: 'Parses auto-extracted text from PDF credit card or bank statements via regex.',
+    fileTypes: 'pdf,txt',
+    sampleFilename: 'statement.pdf',
+    script: `def parse(content, meta):
+    # For .pdf uploads, Huey automatically extracts text into \`content\` (meta["is_pdf"] == True).
+    txs = []
+    # Example line format: 2026-11-15  WHOLE FOODS MARKET  -48.20
+    matches = regex_findall(r"(\\d{4}-\\d{2}-\\d{2})\\s+(.+?)\\s+([-+]?\\d[\\d,]*\\.\\d{2})", content)
+    for m in matches:
+        date = parse_date(m[0], "2006-01-02")
+        if not date:
+            continue
+        txs.append({
+            "date": date,
+            "payee": m[1].strip(),
+            "amount": parse_amount(m[2]),
+            "memo": "PDF import · " + meta.get("filename", ""),
+            "cleared": "Cleared",
+        })
+    return txs
+`,
+  },
+};
+
+function bytesToBase64(uint8) {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < uint8.length; i += chunk) {
+    bin += String.fromCharCode(...uint8.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function utf8ToBase64(str) {
+  return bytesToBase64(new TextEncoder().encode(String(str || '')));
+}
+
+function formatByteSize(bytes) {
+  const n = Number(bytes || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatPreviewAmount(tx, fallbackCcy) {
+  const ccy = (tx.currencyCode || fallbackCcy || 'USD').toUpperCase();
+  if (typeof tx.amount === 'number' && !Number.isNaN(tx.amount)) {
+    return formatMoney(tx.amount, ccy, { showPlus: tx.amount > 0 });
+  }
+  if (typeof tx.amountMinor === 'number') {
+    const dp = typeof tx.decimalPlaces === 'number' ? tx.decimalPlaces : 2;
+    const milli = Math.round((tx.amountMinor / Math.pow(10, dp)) * 1000);
+    return formatMoney(milli, ccy, { showPlus: milli > 0 });
+  }
+  return '—';
+}
+
+export function createParsersViewController() {
+  let activeTab = 'parsers'; // 'parsers' | 'automations' | 'price-fetchers'
+  const automationsPanel = createAutomationsPanelController();
+  const priceFetchersPanel = createPriceFetchersPanelController();
+  let parsers = [];
+  let selectedParserId = ''; // '' = creating new parser
+  let draft = {
+    id: '',
+    name: '',
+    description: '',
+    accountId: '',
+    fileTypes: 'csv,html,pdf',
+    script: STARTER_TEMPLATES.csv.script,
+  };
+  let workbench = {
+    accountId: '',
+    filename: 'sample.csv',
+    rawText: '',
+    uploadedFile: null, // { name, size, base64 }
+    skipDuplicates: true,
+    preview: null, // PreviewImportParser response
+    previewError: '',
+    importResult: null, // { importedCount, skippedCount, errors }
+    showExtractedText: false,
+  };
+  let lastBudgetId = '';
+  let localSeq = 0;
+
+  function loadDraftFromParser(p, accounts) {
+    if (p) {
+      selectedParserId = p.id;
+      draft = {
+        id: p.id,
+        name: p.name || '',
+        description: p.description || '',
+        accountId: p.accountId || '',
+        fileTypes: p.fileTypes || 'csv,html,pdf',
+        script: p.script || '',
+      };
+      if (p.accountId && accounts.some((a) => a.id === p.accountId && !a.hidden)) {
+        workbench.accountId = p.accountId;
+      }
+    } else {
+      selectedParserId = '';
+      const defaultAcc = accounts.find((a) => !a.hidden)?.id || '';
+      draft = {
+        id: '',
+        name: '',
+        description: '',
+        accountId: defaultAcc,
+        fileTypes: 'csv,html,pdf',
+        script: STARTER_TEMPLATES.csv.script,
+      };
+      if (!workbench.accountId && defaultAcc) {
+        workbench.accountId = defaultAcc;
+      }
+    }
+  }
+
+  async function render(container, ctx, { keepSelection = true } = {}) {
+    localSeq += 1;
+    const mySeq = localSeq;
+    const stale = () => mySeq !== localSeq || Boolean(ctx.isStale?.());
+
+    const { budget } = ctx;
+    const accounts = Array.isArray(ctx.accounts) ? ctx.accounts : [];
+    const openAccounts = accounts.filter((a) => !a.hidden);
+
+    if (!budget) {
+      container.innerHTML = `
+        <div class="empty-state-panel" data-testid="parsers-empty-budget">
+          <img src="assets/huey-mascot.png" alt="Huey mascot" class="empty-mascot" />
+          <h2 class="empty-title">No Budget Selected</h2>
+          <p class="empty-desc">Create a budget or import a legacy budget file to add CSV, HTML, and PDF statement parsers.</p>
+        </div>
+      `;
+      return;
+    }
+
+    if (activeTab === 'automations' || activeTab === 'price-fetchers') {
+      const isAuto = activeTab === 'automations';
+      const isPF = activeTab === 'price-fetchers';
+      const slotId = isAuto ? 'plugins-automations-slot' : 'plugins-price-fetchers-slot';
+      container.innerHTML = `
+        <div class="view-page" data-testid="parsers-view">
+          <header class="view-header">
+            <div class="view-header-left">
+              <div class="view-title-row">
+                <h1 class="view-title">Plugins</h1>
+              </div>
+            </div>
+            <div class="view-header-actions reports-header-actions">
+              <div class="reports-tabs" role="tablist" aria-label="Plugin sections" data-testid="plugins-tab-bar">
+                <button type="button" role="tab" aria-selected="false" class="reports-tab-btn" data-plugins-tab="parsers" data-testid="plugins-tab-parsers">Import Parsers</button>
+                <button type="button" role="tab" aria-selected="${isAuto ? 'true' : 'false'}" class="reports-tab-btn ${isAuto ? 'active' : ''}" data-plugins-tab="automations" data-testid="plugins-tab-automations">Event Automations</button>
+                <button type="button" role="tab" aria-selected="${isPF ? 'true' : 'false'}" class="reports-tab-btn ${isPF ? 'active' : ''}" data-plugins-tab="price-fetchers" data-testid="plugins-tab-price-fetchers">Price Fetchers</button>
+              </div>
+            </div>
+          </header>
+          <div id="${slotId}" data-testid="${slotId}"></div>
+        </div>
+      `;
+      container.querySelectorAll('[data-plugins-tab]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const next = btn.getAttribute('data-plugins-tab');
+          if (!next || next === activeTab) return;
+          activeTab = next;
+          render(container, ctx);
+        });
+      });
+      const slot = container.querySelector(`#${slotId}`);
+      if (slot) {
+        if (isAuto) {
+          await automationsPanel.render(slot, {
+            ...ctx,
+            isStale: () => stale() || activeTab !== 'automations',
+          });
+        } else {
+          await priceFetchersPanel.render(slot, {
+            ...ctx,
+            isStale: () => stale() || activeTab !== 'price-fetchers',
+          });
+        }
+      }
+      return;
+    }
+
+    if (lastBudgetId !== budget.id) {
+      lastBudgetId = budget.id;
+      selectedParserId = '';
+      workbench = {
+        accountId: openAccounts[0]?.id || '',
+        filename: 'sample.csv',
+        rawText: '',
+        uploadedFile: null,
+        skipDuplicates: true,
+        preview: null,
+        previewError: '',
+        importResult: null,
+        showExtractedText: false,
+      };
+    }
+
+    const alreadyMounted = Boolean(container.querySelector('[data-testid="parsers-view"]'));
+    if (!alreadyMounted) {
+      container.innerHTML = `<div class="view-loading">Loading Starlark import plugins…</div>`;
+    }
+
+    let list;
+    try {
+      list = await api.listImportParsers(budget.id);
+    } catch (err) {
+      if (stale()) return;
+      container.innerHTML = `<div class="inline-error">${escapeHtml(err.message || 'Failed to load import parsers')}</div>`;
+      return;
+    }
+
+    if (stale()) return;
+
+    parsers = Array.isArray(list) ? list : [];
+
+    if (!keepSelection) {
+      if (parsers.length > 0) {
+        loadDraftFromParser(parsers[0], accounts);
+      } else {
+        loadDraftFromParser(null, accounts);
+      }
+    } else if (selectedParserId) {
+      const found = parsers.find((p) => p.id === selectedParserId);
+      if (found) {
+        // Keep current unsaved draft edits if user is editing the same parser
+        if (draft.id !== found.id) {
+          loadDraftFromParser(found, accounts);
+        }
+      } else if (parsers.length > 0) {
+        loadDraftFromParser(parsers[0], accounts);
+      } else {
+        loadDraftFromParser(null, accounts);
+      }
+    } else if (!alreadyMounted && parsers.length > 0) {
+      loadDraftFromParser(parsers[0], accounts);
+    } else if (!workbench.accountId && openAccounts[0]) {
+      workbench.accountId = openAccounts[0].id;
+    }
+
+    draw(container, ctx);
+  }
+
+  function draw(container, ctx) {
+    const prevScrollTop = container.scrollTop;
+    const accounts = Array.isArray(ctx.accounts) ? ctx.accounts : [];
+    const openAccounts = accounts.filter((a) => !a.hidden);
+    const baseCcy = (ctx.budget?.currencyCode || 'USD').toUpperCase();
+
+    const accountOptionsHtml = (selectedId, includeBlank = false) => {
+      const blank = includeBlank ? `<option value="" ${!selectedId ? 'selected' : ''}>No default account</option>` : '';
+      const opts = openAccounts.map((a) => {
+        const ccy = (a.currencyCode || baseCcy).toUpperCase();
+        return `<option value="${escapeAttr(a.id)}" ${selectedId === a.id ? 'selected' : ''}>${escapeHtml(a.name)} (${escapeHtml(ccy)})</option>`;
+      }).join('');
+      return blank + opts;
+    };
+
+    const parserListHtml = parsers.length > 0
+      ? parsers.map((p) => {
+          const isActive = p.id === selectedParserId;
+          const types = String(p.fileTypes || 'csv')
+            .split(',')
+            .map((t) => t.trim().toUpperCase())
+            .filter(Boolean)
+            .slice(0, 4);
+          const accName = p.accountName || accounts.find((a) => a.id === p.accountId)?.name || '';
+          return `
+            <button
+              type="button"
+              class="parser-list-item ${isActive ? 'active' : ''}"
+              data-select-parser="${escapeAttr(p.id)}"
+              data-testid="parser-item-${escapeAttr(p.id)}"
+            >
+              <div class="parser-item-top">
+                <span class="parser-item-name">${escapeHtml(p.name)}</span>
+                <span class="parser-item-badges">
+                  ${types.map((t) => `<span class="parser-ext-badge">${escapeHtml(t)}</span>`).join('')}
+                </span>
+              </div>
+              ${accName ? `<div class="parser-item-meta">Default: ${escapeHtml(accName)}</div>` : ''}
+              ${p.description ? `<div class="parser-item-desc">${escapeHtml(p.description)}</div>` : ''}
+            </button>
+          `;
+        }).join('')
+      : `
+        <div class="parser-list-empty" data-testid="parsers-list-empty">
+          <img src="${escapeAttr(getMascotSrc())}" alt="Huey" class="empty-mascot-sm" data-huey-mascot />
+          <div class="parser-empty-title">No saved parsers yet</div>
+          <div class="parser-empty-desc">Pick a starter template on the right or write a Starlark <code>parse(content, meta)</code> script.</div>
+        </div>
+      `;
+
+    const wbAccount = openAccounts.find((a) => a.id === workbench.accountId) || openAccounts[0];
+    const wbCcy = (wbAccount?.currencyCode || baseCcy).toUpperCase();
+
+    container.innerHTML = `
+      <div class="view-page" data-testid="parsers-view">
+        <header class="view-header">
+          <div class="view-header-left">
+            <div class="view-title-row">
+              <h1 class="view-title">Plugins</h1>
+              <span class="swiss-tag mono-text">CSV · HTML · PDF</span>
+            </div>
+          </div>
+          <div class="view-header-actions reports-header-actions">
+            <button type="button" class="btn btn-primary btn-sm" id="parser-new-btn" data-testid="parser-new-btn">+ New Parser</button>
+            <div class="reports-tabs" role="tablist" aria-label="Plugin sections" data-testid="plugins-tab-bar">
+              <button type="button" role="tab" aria-selected="true" class="reports-tab-btn active" data-plugins-tab="parsers" data-testid="plugins-tab-parsers">Import Parsers</button>
+              <button type="button" role="tab" aria-selected="false" class="reports-tab-btn" data-plugins-tab="automations" data-testid="plugins-tab-automations">Event Automations</button>
+              <button type="button" role="tab" aria-selected="false" class="reports-tab-btn" data-plugins-tab="price-fetchers" data-testid="plugins-tab-price-fetchers">Price Fetchers</button>
+            </div>
+          </div>
+        </header>
+
+        <div class="parsers-layout">
+          <!-- Left Rail: Saved Parsers + Starlark Sandbox Quick Reference -->
+          <aside class="parsers-sidebar">
+            <section class="panel-card" data-testid="parsers-list-card">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">Parsers (${parsers.length})</h2>
+                </div>
+              </div>
+              <div class="parsers-list-body">
+                ${parserListHtml}
+              </div>
+            </section>
+
+            <section class="panel-card parser-ref-card">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">Built-ins</h2>
+                </div>
+              </div>
+              <div class="panel-body parser-ref-body">
+                <div class="parser-ref-sig"><code>def parse(content, meta):</code></div>
+                <div class="parser-ref-desc">Returns list of dicts: <code>{date, amount, payee?, memo?, category?, cleared?, external_id?}</code></div>
+                <ul class="parser-ref-list">
+                  <li><code>csv_parse(s, delim)</code> · <code>csv_parse_dicts(s)</code></li>
+                  <li><code>html_tables(s)</code> · <code>html_text(s)</code></li>
+                  <li><code>pdf_text(s)</code> · <code>json_parse(s)</code></li>
+                  <li><code>regex_find</code> · <code>regex_findall</code> · <code>regex_sub</code></li>
+                  <li><code>parse_date(s, layout)</code> · <code>parse_amount(s)</code></li>
+                </ul>
+                <div class="micro-hint">Limit: 5M steps · 5s timeout · <code>meta</code> includes <code>filename</code>, <code>ext</code>, <code>is_pdf</code>, <code>account_currency</code>.</div>
+              </div>
+            </section>
+          </aside>
+
+          <!-- Right Workspace: Editor + Live Test & Import Workbench -->
+          <div class="parsers-main">
+            <!-- Panel 01: Parser Editor -->
+            <section class="panel-card" data-testid="parser-editor-panel">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">${selectedParserId ? escapeHtml(draft.name || 'Untitled Parser') : 'New Parser'}</h2>
+                </div>
+                <div class="parser-tpl-bar">
+                  <span class="micro-label">TEMPLATES</span>
+                  <button type="button" class="btn btn-ghost btn-xs" data-load-template="csv" data-testid="parser-tpl-csv">Generic CSV</button>
+                  <button type="button" class="btn btn-ghost btn-xs" data-load-template="html" data-testid="parser-tpl-html">HTML Bank Table</button>
+                  <button type="button" class="btn btn-ghost btn-xs" data-load-template="pdf" data-testid="parser-tpl-pdf">PDF Statement Regex</button>
+                </div>
+              </div>
+              <div class="panel-body parser-editor-body">
+                <div class="parser-meta-grid">
+                  <div class="field">
+                    <label class="field-label" for="parser-name">PARSER NAME</label>
+                    <input id="parser-name" type="text" class="input input-sm" placeholder="e.g. DBS Credit Card CSV" value="${escapeAttr(draft.name)}" data-testid="parser-name-input" />
+                  </div>
+                  <div class="field">
+                    <label class="field-label" for="parser-account">DEFAULT ACCOUNT</label>
+                    <select id="parser-account" class="select select-sm" data-testid="parser-account-select">
+                      ${accountOptionsHtml(draft.accountId, true)}
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label class="field-label" for="parser-file-types">FILE TYPES</label>
+                    <input id="parser-file-types" type="text" class="input input-sm mono-text" placeholder="csv,html,pdf" value="${escapeAttr(draft.fileTypes)}" data-testid="parser-filetypes-input" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="parser-desc">DESCRIPTION (OPTIONAL)</label>
+                  <input id="parser-desc" type="text" class="input input-sm" placeholder="Short note on statement format or bank portal export steps…" value="${escapeAttr(draft.description)}" data-testid="parser-desc-input" />
+                </div>
+                <div class="field">
+                  <div class="parser-code-label-row">
+                    <label class="field-label" for="parser-script">STARLARK SCRIPT</label>
+                    <span class="micro-hint">Tab inserts 4 spaces · Test unsaved changes directly in Workbench below</span>
+                  </div>
+                  <textarea
+                    id="parser-script"
+                    class="code-textarea"
+                    rows="14"
+                    spellcheck="false"
+                    data-testid="parser-script-input"
+                  >${escapeHtml(draft.script)}</textarea>
+                </div>
+                <div class="inline-error hidden" id="parser-editor-error" data-testid="parser-editor-error"></div>
+                <div class="parser-editor-footer">
+                  <div>
+                    ${selectedParserId ? `<button type="button" class="btn btn-danger-outline btn-sm" id="parser-delete-btn" data-testid="parser-delete-btn">Delete Parser</button>` : ''}
+                  </div>
+                  <button type="button" class="btn btn-primary btn-sm" id="parser-save-btn" data-testid="parser-save-btn">
+                    ${selectedParserId ? 'Save Changes' : 'Save Parser'}
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            <!-- Panel 02: Live Test & Import Workbench -->
+            <section class="panel-card" data-testid="parser-workbench-panel">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">Test &amp; Import</h2>
+                </div>
+                <span class="mono-meta">${escapeHtml(wbCcy)}</span>
+              </div>
+              <div class="panel-body parser-workbench-body">
+                <div class="parser-wb-controls">
+                  <div class="field">
+                    <label class="field-label" for="workbench-account">IMPORT INTO ACCOUNT</label>
+                    <select id="workbench-account" class="select select-sm" data-testid="workbench-account-select">
+                      ${accountOptionsHtml(workbench.accountId, false)}
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label class="field-label" for="workbench-file">UPLOAD STATEMENT FILE</label>
+                    <div class="parser-file-row">
+                      <input
+                        id="workbench-file"
+                        type="file"
+                        accept=".csv,.html,.htm,.pdf,.txt,.json"
+                        class="input input-sm parser-file-input"
+                        data-testid="parser-file-input"
+                      />
+                      ${workbench.uploadedFile ? `
+                        <button type="button" class="btn btn-ghost btn-xs" id="workbench-clear-file-btn" data-testid="parser-clear-file-btn">Clear</button>
+                      ` : ''}
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label class="field-label" for="workbench-filename">FILENAME (FOR META)</label>
+                    <input
+                      id="workbench-filename"
+                      type="text"
+                      class="input input-sm mono-text"
+                      value="${escapeAttr(workbench.uploadedFile ? workbench.uploadedFile.name : workbench.filename)}"
+                      ${workbench.uploadedFile ? 'readonly' : ''}
+                      data-testid="parser-filename-input"
+                    />
+                  </div>
+                </div>
+
+                ${workbench.uploadedFile ? `
+                  <div class="parser-uploaded-pill" data-testid="parser-uploaded-file-info">
+                    <span class="swiss-pill swiss-pill-emerald">FILE LOADED</span>
+                    <strong class="mono-text">${escapeHtml(workbench.uploadedFile.name)}</strong>
+                    <span class="mono-meta">${escapeHtml(formatByteSize(workbench.uploadedFile.size))} · Base64 ready</span>
+                  </div>
+                ` : `
+                  <div class="field">
+                    <label class="field-label" for="workbench-raw-text">OR PASTE RAW SAMPLE TEXT (CSV / HTML / JSON / TEXT)</label>
+                    <textarea
+                      id="workbench-raw-text"
+                      class="parser-raw-textarea mono-text"
+                      rows="5"
+                      placeholder="Paste sample CSV rows, HTML table snippet, or statement text here to dry-run your parser…"
+                      data-testid="parser-raw-input"
+                    >${escapeHtml(workbench.rawText)}</textarea>
+                  </div>
+                `}
+
+                <div class="parser-wb-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" id="parser-preview-btn" data-testid="parser-preview-btn">
+                    Preview Parse
+                  </button>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="workbench-skip-dups" ${workbench.skipDuplicates ? 'checked' : ''} data-testid="parser-skip-dups" />
+                    <span>Skip duplicates</span>
+                  </label>
+                  <div class="alloc-ctrl-spacer"></div>
+                  <button
+                    type="button"
+                    class="btn btn-primary btn-sm"
+                    id="parser-import-btn"
+                    data-testid="parser-import-btn"
+                  >Import Transactions</button>
+                </div>
+
+                ${workbench.previewError ? `
+                  <div class="inline-error" data-testid="parser-preview-errors">${escapeHtml(workbench.previewError)}</div>
+                ` : ''}
+
+                ${workbench.importResult ? `
+                  <div class="inline-success" data-testid="parser-import-result">
+                    Imported <strong>${Number(workbench.importResult.importedCount || 0)}</strong> transaction${workbench.importResult.importedCount === 1 ? '' : 's'}
+                    ${Number(workbench.importResult.skippedCount || 0) > 0 ? ` · Skipped <strong>${Number(workbench.importResult.skippedCount)}</strong> duplicate${workbench.importResult.skippedCount === 1 ? '' : 's'}` : ''}.
+                  </div>
+                ` : ''}
+
+                ${renderPreviewResultsHtml(workbench.preview, wbCcy)}
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+    `;
+
+    container.scrollTop = prevScrollTop;
+    bindEvents(container, ctx);
+  }
+
+  function renderPreviewResultsHtml(preview, fallbackCcy) {
+    if (!preview) return '';
+    const txs = Array.isArray(preview.transactions) ? preview.transactions : [];
+    const errs = Array.isArray(preview.errors) ? preview.errors : [];
+    const dupCount = Number(preview.duplicateCount || 0);
+    const validCount = typeof preview.validCount === 'number'
+      ? preview.validCount
+      : txs.filter((t) => !t.error).length;
+    const ccy = (preview.currencyCode || fallbackCcy || 'USD').toUpperCase();
+
+    const errsHtml = errs.length > 0
+      ? `
+        <div class="inline-error parser-err-list" data-testid="parser-preview-errors">
+          ${errs.map((e) => `<div>${escapeHtml(e)}</div>`).join('')}
+        </div>
+      `
+      : '';
+
+    const rowsHtml = txs.length > 0
+      ? txs.map((tx, idx) => {
+          const rowNum = typeof tx.rowIndex === 'number' ? tx.rowIndex + 1 : idx + 1;
+          const payee = tx.payeeName ?? tx.payee ?? '';
+          const cat = tx.categoryName ?? tx.category ?? '';
+          const amtNum = typeof tx.amount === 'number' ? tx.amount : (tx.amountMinor || 0);
+          let statusBadge = '<span class="swiss-pill swiss-pill-emerald">NEW</span>';
+          if (tx.error) {
+            statusBadge = `<span class="swiss-pill swiss-pill-red" title="${escapeAttr(tx.error)}">ERR</span>`;
+          } else if (tx.isDuplicate) {
+            statusBadge = '<span class="swiss-pill parser-dup-pill" data-testid="parser-dup-badge">DUP</span>';
+          }
+          return `
+            <tr class="parser-preview-row ${tx.isDuplicate ? 'is-dup' : ''} ${tx.error ? 'is-err' : ''}" data-testid="parser-preview-row-${idx}">
+              <td class="mono-meta">${String(rowNum).padStart(2, '0')}</td>
+              <td class="mono-text">${escapeHtml(tx.date || '—')}</td>
+              <td><strong>${escapeHtml(payee || '—')}</strong></td>
+              <td class="text-secondary">${escapeHtml(tx.memo || '')}${tx.error ? `<div class="text-red mono-meta">${escapeHtml(tx.error)}</div>` : ''}</td>
+              <td class="text-secondary">${escapeHtml(cat || 'Uncategorized')}</td>
+              <td>${statusBadge}</td>
+              <td class="col-num tabular-num ${amtNum > 0 ? 'text-emerald' : ''}">${escapeHtml(formatPreviewAmount(tx, ccy))}</td>
+            </tr>
+          `;
+        }).join('')
+      : `<tr><td colspan="7" class="holding-empty-cell">Parser returned 0 transactions for this input.</td></tr>`;
+
+    const extractedHtml = preview.extractedText
+      ? `
+        <div class="parser-extracted-box">
+          <button type="button" class="micro-link-btn" id="parser-toggle-extracted">
+            ${workbench.showExtractedText ? '▾ Hide Extracted Text' : '▸ Inspect Extracted Text'} (${preview.extractedText.length} chars)
+          </button>
+          ${workbench.showExtractedText ? `<pre class="parser-extracted-pre mono-text">${escapeHtml(preview.extractedText.slice(0, 8000))}</pre>` : ''}
+        </div>
+      `
+      : '';
+
+    return `
+      <div class="parser-preview-wrap" data-testid="parser-preview-results">
+        ${errsHtml}
+        <div class="parser-preview-strip">
+          <div class="parser-stat">
+            <span class="micro-label">PARSED ROWS</span>
+            <strong class="tabular-num" data-testid="parser-preview-count">${txs.length}</strong>
+          </div>
+          <div class="parser-stat">
+            <span class="micro-label">VALID</span>
+            <strong class="tabular-num text-emerald">${validCount}</strong>
+          </div>
+          <div class="parser-stat">
+            <span class="micro-label">DUPLICATES</span>
+            <strong class="tabular-num ${dupCount > 0 ? 'text-red' : 'text-muted'}" data-testid="parser-preview-dups">${dupCount}</strong>
+          </div>
+          <div class="parser-stat">
+            <span class="micro-label">ERRORS</span>
+            <strong class="tabular-num ${errs.length > 0 ? 'text-red' : 'text-muted'}">${errs.length}</strong>
+          </div>
+        </div>
+        <div class="alloc-table-wrap">
+          <table class="swiss-table parser-preview-table">
+            <thead>
+              <tr>
+                <th style="width:42px">#</th>
+                <th style="width:104px">DATE</th>
+                <th>PAYEE</th>
+                <th>MEMO</th>
+                <th>CATEGORY</th>
+                <th style="width:74px">STATUS</th>
+                <th class="col-num" style="width:124px">AMOUNT (${escapeHtml(ccy)})</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml}
+            </tbody>
+          </table>
+        </div>
+        ${extractedHtml}
+      </div>
+    `;
+  }
+
+  function readWorkbenchPayload() {
+    if (workbench.uploadedFile) {
+      return {
+        filename: workbench.uploadedFile.name,
+        contentBase64: workbench.uploadedFile.base64,
+      };
+    }
+    if (!workbench.rawText.trim()) {
+      return null;
+    }
+    return {
+      filename: (workbench.filename || 'sample.csv').trim() || 'sample.csv',
+      contentBase64: utf8ToBase64(workbench.rawText),
+    };
+  }
+
+  function bindEvents(container, ctx) {
+    const { budget } = ctx;
+    const accounts = Array.isArray(ctx.accounts) ? ctx.accounts : [];
+
+    container.querySelectorAll('[data-plugins-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.getAttribute('data-plugins-tab');
+        if (!next || next === activeTab) return;
+        activeTab = next;
+        render(container, ctx);
+      });
+    });
+
+    // New Parser button
+    container.querySelector('#parser-new-btn')?.addEventListener('click', () => {
+      loadDraftFromParser(null, accounts);
+      workbench.preview = null;
+      workbench.previewError = '';
+      workbench.importResult = null;
+      draw(container, ctx);
+      container.querySelector('#parser-name')?.focus();
+    });
+
+    // Select saved parser
+    container.querySelectorAll('[data-select-parser]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const pid = btn.getAttribute('data-select-parser');
+        const found = parsers.find((p) => p.id === pid);
+        if (!found) return;
+        loadDraftFromParser(found, accounts);
+        workbench.preview = null;
+        workbench.previewError = '';
+        workbench.importResult = null;
+        draw(container, ctx);
+      });
+    });
+
+    // Starter Templates
+    container.querySelectorAll('[data-load-template]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.getAttribute('data-load-template');
+        const tpl = STARTER_TEMPLATES[key];
+        if (!tpl) return;
+        if (!draft.name.trim()) draft.name = tpl.name;
+        if (!draft.description.trim()) draft.description = tpl.description;
+        draft.fileTypes = tpl.fileTypes;
+        draft.script = tpl.script;
+        if (!workbench.uploadedFile) {
+          workbench.filename = tpl.sampleFilename;
+        }
+        workbench.preview = null;
+        workbench.previewError = '';
+        draw(container, ctx);
+        showToast(`Loaded "${tpl.name}" template`, 'info');
+      });
+    });
+
+    // Live draft field syncing
+    container.querySelector('#parser-name')?.addEventListener('input', (e) => {
+      draft.name = e.target.value;
+    });
+    container.querySelector('#parser-account')?.addEventListener('change', (e) => {
+      draft.accountId = e.target.value;
+      if (draft.accountId) {
+        workbench.accountId = draft.accountId;
+        const wbSel = container.querySelector('#workbench-account');
+        if (wbSel) wbSel.value = draft.accountId;
+      }
+    });
+    container.querySelector('#parser-file-types')?.addEventListener('input', (e) => {
+      draft.fileTypes = e.target.value;
+    });
+    container.querySelector('#parser-desc')?.addEventListener('input', (e) => {
+      draft.description = e.target.value;
+    });
+
+    const scriptEl = container.querySelector('#parser-script');
+    scriptEl?.addEventListener('input', (e) => {
+      draft.script = e.target.value;
+    });
+    scriptEl?.addEventListener('keydown', (e) => {
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        const start = scriptEl.selectionStart;
+        const end = scriptEl.selectionEnd;
+        const val = scriptEl.value;
+        scriptEl.value = val.slice(0, start) + '    ' + val.slice(end);
+        scriptEl.selectionStart = scriptEl.selectionEnd = start + 4;
+        draft.script = scriptEl.value;
+      }
+    });
+
+    // Save Parser
+    const saveParserAction = async () => {
+      const errEl = container.querySelector('#parser-editor-error');
+      const name = draft.name.trim();
+      const script = draft.script.trim();
+      if (!name) {
+        if (errEl) {
+          errEl.textContent = 'Parser name is required.';
+          errEl.classList.remove('hidden');
+        }
+        return null;
+      }
+      if (!script) {
+        if (errEl) {
+          errEl.textContent = 'Starlark script is required.';
+          errEl.classList.remove('hidden');
+        }
+        return null;
+      }
+      errEl?.classList.add('hidden');
+      const saved = await api.saveImportParser(
+        budget.id,
+        selectedParserId || '',
+        name,
+        draft.description.trim(),
+        draft.accountId || '',
+        draft.fileTypes.trim() || 'csv,html,pdf',
+        draft.script
+      );
+      if (saved?.id) {
+        selectedParserId = saved.id;
+        draft.id = saved.id;
+      }
+      return saved;
+    };
+
+    container.querySelector('#parser-save-btn')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const errEl = container.querySelector('#parser-editor-error');
+      btn.disabled = true;
+      btn.textContent = 'Saving…';
+      try {
+        const saved = await saveParserAction();
+        if (!saved) {
+          btn.disabled = false;
+          btn.textContent = selectedParserId ? 'Save Changes' : 'Save Parser';
+          return;
+        }
+        showToast(`Saved Starlark parser "${saved.name}"`, 'success');
+        await render(container, ctx, { keepSelection: true });
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = err.message || 'Failed to save parser';
+          errEl.classList.remove('hidden');
+        }
+        btn.disabled = false;
+        btn.textContent = selectedParserId ? 'Save Changes' : 'Save Parser';
+      }
+    });
+
+    // Delete Parser
+    container.querySelector('#parser-delete-btn')?.addEventListener('click', async () => {
+      if (!selectedParserId) return;
+      const ok = await confirmDialog({
+        title: 'Delete Import Parser',
+        message: `Delete "${draft.name || 'this parser'}"? Existing imported transactions will not be affected.`,
+        confirmLabel: 'Delete',
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        await api.deleteImportParser(budget.id, selectedParserId);
+        showToast(`Deleted parser "${draft.name}"`, 'info');
+        selectedParserId = '';
+        workbench.preview = null;
+        workbench.importResult = null;
+        await render(container, ctx, { keepSelection: false });
+      } catch (err) {
+        showToast(err.message || 'Failed to delete parser', 'error');
+      }
+    });
+
+    // Workbench controls
+    container.querySelector('#workbench-account')?.addEventListener('change', (e) => {
+      workbench.accountId = e.target.value;
+    });
+    container.querySelector('#workbench-filename')?.addEventListener('input', (e) => {
+      workbench.filename = e.target.value;
+    });
+    container.querySelector('#workbench-raw-text')?.addEventListener('input', (e) => {
+      workbench.rawText = e.target.value;
+    });
+    container.querySelector('#workbench-skip-dups')?.addEventListener('change', (e) => {
+      workbench.skipDuplicates = Boolean(e.target.checked);
+    });
+
+    container.querySelector('#workbench-file')?.addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const buf = await file.arrayBuffer();
+        const b64 = bytesToBase64(new Uint8Array(buf));
+        workbench.uploadedFile = { name: file.name, size: file.size, base64: b64 };
+        workbench.filename = file.name;
+        workbench.preview = null;
+        workbench.previewError = '';
+        workbench.importResult = null;
+        draw(container, ctx);
+      } catch (err) {
+        showToast(err.message || 'Failed to read selected file', 'error');
+      }
+    });
+
+    container.querySelector('#workbench-clear-file-btn')?.addEventListener('click', () => {
+      workbench.uploadedFile = null;
+      workbench.preview = null;
+      workbench.previewError = '';
+      workbench.importResult = null;
+      draw(container, ctx);
+    });
+
+    // Preview Parse (dry-run using current unsaved scriptOverride)
+    container.querySelector('#parser-preview-btn')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const payload = readWorkbenchPayload();
+      if (!payload) {
+        workbench.previewError = 'Upload a statement file or paste sample text first.';
+        draw(container, ctx);
+        return;
+      }
+      if (!workbench.accountId) {
+        workbench.previewError = 'Select a target account to preview import.';
+        draw(container, ctx);
+        return;
+      }
+      if (!draft.script.trim()) {
+        workbench.previewError = 'Write a Starlark parse(content, meta) script first.';
+        draw(container, ctx);
+        return;
+      }
+
+      workbench.previewError = '';
+      workbench.importResult = null;
+      btn.disabled = true;
+      btn.textContent = 'Running…';
+      try {
+        const res = await api.previewImportParser(
+          budget.id,
+          selectedParserId || '',
+          draft.script,
+          workbench.accountId,
+          payload.filename,
+          payload.contentBase64
+        );
+        workbench.preview = res;
+        workbench.previewError = '';
+        draw(container, ctx);
+      } catch (err) {
+        workbench.preview = null;
+        workbench.previewError = err.message || 'Starlark preview failed';
+        draw(container, ctx);
+      }
+    });
+
+    // Import Transactions (commits atomically via ExecuteImportParser)
+    container.querySelector('#parser-import-btn')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const payload = readWorkbenchPayload();
+      if (!payload) {
+        workbench.previewError = 'Upload a statement file or paste sample text before importing.';
+        draw(container, ctx);
+        return;
+      }
+      if (!workbench.accountId) {
+        workbench.previewError = 'Select a target account before importing.';
+        draw(container, ctx);
+        return;
+      }
+
+      btn.disabled = true;
+      btn.textContent = 'Importing…';
+      workbench.previewError = '';
+      try {
+        // Ensure parser is saved (and latest editor script is persisted) before executing import
+        const savedObj = parsers.find((p) => p.id === selectedParserId);
+        const isDirty = !selectedParserId
+          || !savedObj
+          || savedObj.script !== draft.script
+          || savedObj.name !== draft.name.trim();
+        if (isDirty) {
+          const saved = await saveParserAction();
+          if (!saved) {
+            btn.disabled = false;
+            btn.textContent = 'Import Transactions';
+            return;
+          }
+        }
+
+        const res = await api.executeImportParser(
+          budget.id,
+          selectedParserId,
+          workbench.accountId,
+          payload.filename,
+          payload.contentBase64,
+          workbench.skipDuplicates
+        );
+        workbench.importResult = res;
+        // Re-run preview so newly imported rows immediately show DUP badges if re-tested
+        try {
+          workbench.preview = await api.previewImportParser(
+            budget.id,
+            selectedParserId,
+            draft.script,
+            workbench.accountId,
+            payload.filename,
+            payload.contentBase64
+          );
+        } catch {
+          // non-fatal
+        }
+        const impCount = Number(res?.importedCount || 0);
+        const skipCount = Number(res?.skippedCount || 0);
+        showToast(
+          `Imported ${impCount} transaction${impCount === 1 ? '' : 's'}${skipCount > 0 ? ` (${skipCount} skipped)` : ''}`,
+          'success'
+        );
+        await ctx.onDataMutated();
+      } catch (err) {
+        workbench.previewError = err.message || 'Failed to import transactions';
+        draw(container, ctx);
+      }
+    });
+
+    // Toggle extracted PDF text inspection
+    container.querySelector('#parser-toggle-extracted')?.addEventListener('click', () => {
+      workbench.showExtractedText = !workbench.showExtractedText;
+      draw(container, ctx);
+    });
+  }
+
+  return { render };
+}

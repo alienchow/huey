@@ -1,0 +1,1681 @@
+export namespace main {
+	
+	export class StartupState {
+	    detectedVaults: vault.DetectedVault[];
+	    defaultVaultPath: string;
+	    detectedYNAB: ynab4.DetectedYNAB[];
+	    appVersion: string;
+	    vaultUnlocked: boolean;
+	    vaultInfo?: vault.VaultInfo;
+	
+	    static createFrom(source: any = {}) {
+	        return new StartupState(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.detectedVaults = this.convertValues(source["detectedVaults"], vault.DetectedVault);
+	        this.defaultVaultPath = source["defaultVaultPath"];
+	        this.detectedYNAB = this.convertValues(source["detectedYNAB"], ynab4.DetectedYNAB);
+	        this.appVersion = source["appVersion"];
+	        this.vaultUnlocked = source["vaultUnlocked"];
+	        this.vaultInfo = this.convertValues(source["vaultInfo"], vault.VaultInfo);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+}
+
+export namespace vault {
+	
+	export class Account {
+	    id: string;
+	    budgetId: string;
+	    name: string;
+	    accountType: string;
+	    currencyCode: string;
+	    decimalPlaces: number;
+	    onBudget: boolean;
+	    hidden: boolean;
+	    sortableIndex: number;
+	    note?: string;
+	    balance: number;
+	    balanceInBase: number;
+	    clearedBalance: number;
+	    unclearedBalance: number;
+	    hasMarketValue: boolean;
+	    marketValue: number;
+	    marketValueInBase: number;
+	    effectiveBalance: number;
+	    effectiveBalanceInBase: number;
+	    allocationMode: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Account(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.budgetId = source["budgetId"];
+	        this.name = source["name"];
+	        this.accountType = source["accountType"];
+	        this.currencyCode = source["currencyCode"];
+	        this.decimalPlaces = source["decimalPlaces"];
+	        this.onBudget = source["onBudget"];
+	        this.hidden = source["hidden"];
+	        this.sortableIndex = source["sortableIndex"];
+	        this.note = source["note"];
+	        this.balance = source["balance"];
+	        this.balanceInBase = source["balanceInBase"];
+	        this.clearedBalance = source["clearedBalance"];
+	        this.unclearedBalance = source["unclearedBalance"];
+	        this.hasMarketValue = source["hasMarketValue"];
+	        this.marketValue = source["marketValue"];
+	        this.marketValueInBase = source["marketValueInBase"];
+	        this.effectiveBalance = source["effectiveBalance"];
+	        this.effectiveBalanceInBase = source["effectiveBalanceInBase"];
+	        this.allocationMode = source["allocationMode"];
+	    }
+	}
+	export class InvestmentHolding {
+	    id: string;
+	    budgetId: string;
+	    accountId: string;
+	    accountName?: string;
+	    name: string;
+	    ticker: string;
+	    assetClassId: string;
+	    assetClassName?: string;
+	    assetClassColor?: string;
+	    assetClassKind?: string;
+	    currencyCode: string;
+	    valueMinor: number;
+	    decimalPlaces: number;
+	    units: number;
+	    unitPriceMinor: number;
+	    baseValueMinor: number;
+	    baseDecimalPlaces: number;
+	    fxRate: number;
+	    useAccountBalance: boolean;
+	    notes: string;
+	    valuationMode: string;
+	    unitPriceMicros: number;
+	    pricePluginId: string;
+	    priceParamsJson: string;
+	    categoryId: string;
+	    categoryName?: string;
+	    priceUpdatedAt: string;
+	    priceError: string;
+	    virtual?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new InvestmentHolding(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.budgetId = source["budgetId"];
+	        this.accountId = source["accountId"];
+	        this.accountName = source["accountName"];
+	        this.name = source["name"];
+	        this.ticker = source["ticker"];
+	        this.assetClassId = source["assetClassId"];
+	        this.assetClassName = source["assetClassName"];
+	        this.assetClassColor = source["assetClassColor"];
+	        this.assetClassKind = source["assetClassKind"];
+	        this.currencyCode = source["currencyCode"];
+	        this.valueMinor = source["valueMinor"];
+	        this.decimalPlaces = source["decimalPlaces"];
+	        this.units = source["units"];
+	        this.unitPriceMinor = source["unitPriceMinor"];
+	        this.baseValueMinor = source["baseValueMinor"];
+	        this.baseDecimalPlaces = source["baseDecimalPlaces"];
+	        this.fxRate = source["fxRate"];
+	        this.useAccountBalance = source["useAccountBalance"];
+	        this.notes = source["notes"];
+	        this.valuationMode = source["valuationMode"];
+	        this.unitPriceMicros = source["unitPriceMicros"];
+	        this.pricePluginId = source["pricePluginId"];
+	        this.priceParamsJson = source["priceParamsJson"];
+	        this.categoryId = source["categoryId"];
+	        this.categoryName = source["categoryName"];
+	        this.priceUpdatedAt = source["priceUpdatedAt"];
+	        this.priceError = source["priceError"];
+	        this.virtual = source["virtual"];
+	    }
+	}
+	export class AllocationAccountSummary {
+	    id: string;
+	    accountId: string;
+	    name: string;
+	    accountType: string;
+	    currencyCode: string;
+	    decimalPlaces: number;
+	    onBudget: boolean;
+	    allocationMode: string;
+	    hasMarketValue: boolean;
+	    marketValueMinor: number;
+	    balanceMinor: number;
+	    balanceBaseMinor: number;
+	    assignedMinor: number;
+	    assignedBaseMinor: number;
+	    marketValueBaseMinor: number;
+	    unassignedBaseMinor: number;
+	    unrealizedGainBaseMinor: number;
+	    holdings: InvestmentHolding[];
+	
+	    static createFrom(source: any = {}) {
+	        return new AllocationAccountSummary(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.accountId = source["accountId"];
+	        this.name = source["name"];
+	        this.accountType = source["accountType"];
+	        this.currencyCode = source["currencyCode"];
+	        this.decimalPlaces = source["decimalPlaces"];
+	        this.onBudget = source["onBudget"];
+	        this.allocationMode = source["allocationMode"];
+	        this.hasMarketValue = source["hasMarketValue"];
+	        this.marketValueMinor = source["marketValueMinor"];
+	        this.balanceMinor = source["balanceMinor"];
+	        this.balanceBaseMinor = source["balanceBaseMinor"];
+	        this.assignedMinor = source["assignedMinor"];
+	        this.assignedBaseMinor = source["assignedBaseMinor"];
+	        this.marketValueBaseMinor = source["marketValueBaseMinor"];
+	        this.unassignedBaseMinor = source["unassignedBaseMinor"];
+	        this.unrealizedGainBaseMinor = source["unrealizedGainBaseMinor"];
+	        this.holdings = this.convertValues(source["holdings"], InvestmentHolding);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class RebalanceAction {
+	    fromClassId: string;
+	    fromClassName: string;
+	    toClassId: string;
+	    toClassName: string;
+	    amountBaseMinor: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new RebalanceAction(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.fromClassId = source["fromClassId"];
+	        this.fromClassName = source["fromClassName"];
+	        this.toClassId = source["toClassId"];
+	        this.toClassName = source["toClassName"];
+	        this.amountBaseMinor = source["amountBaseMinor"];
+	    }
+	}
+	export class AssetClassSummary {
+	    id: string;
+	    budgetId: string;
+	    name: string;
+	    color: string;
+	    assetKind: string;
+	    targetPctBps: number;
+	    targetFormula: string;
+	    isAutoSplit: boolean;
+	    formulaError?: string;
+	    sortOrder: number;
+	    currentBaseMinor: number;
+	    currentPctBps: number;
+	    driftPctBps: number;
+	    targetBaseMinor: number;
+	    deltaBaseMinor: number;
+	    holdings: InvestmentHolding[];
+	
+	    static createFrom(source: any = {}) {
+	        return new AssetClassSummary(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.budgetId = source["budgetId"];
+	        this.name = source["name"];
+	        this.color = source["color"];
+	        this.assetKind = source["assetKind"];
+	        this.targetPctBps = source["targetPctBps"];
+	        this.targetFormula = source["targetFormula"];
+	        this.isAutoSplit = source["isAutoSplit"];
+	        this.formulaError = source["formulaError"];
+	        this.sortOrder = source["sortOrder"];
+	        this.currentBaseMinor = source["currentBaseMinor"];
+	        this.currentPctBps = source["currentPctBps"];
+	        this.driftPctBps = source["driftPctBps"];
+	        this.targetBaseMinor = source["targetBaseMinor"];
+	        this.deltaBaseMinor = source["deltaBaseMinor"];
+	        this.holdings = this.convertValues(source["holdings"], InvestmentHolding);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class AssetAllocationView {
+	    budgetId: string;
+	    baseCurrency: string;
+	    baseDecimalPlaces: number;
+	    totalBaseMinor: number;
+	    newCashMinor: number;
+	    projectedBaseMinor: number;
+	    fixedBaseMinor: number;
+	    variableBaseMinor: number;
+	    fixedPctBps: number;
+	    variablePctBps: number;
+	    fixedTargetPctBps: number;
+	    variableTargetPctBps: number;
+	    userAge: number;
+	    ageRule: string;
+	    targetSumBps: number;
+	    classes: AssetClassSummary[];
+	    actions: RebalanceAction[];
+	    accounts: AllocationAccountSummary[];
+	    unlinkedHoldings: InvestmentHolding[];
+	    warnings: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new AssetAllocationView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.budgetId = source["budgetId"];
+	        this.baseCurrency = source["baseCurrency"];
+	        this.baseDecimalPlaces = source["baseDecimalPlaces"];
+	        this.totalBaseMinor = source["totalBaseMinor"];
+	        this.newCashMinor = source["newCashMinor"];
+	        this.projectedBaseMinor = source["projectedBaseMinor"];
+	        this.fixedBaseMinor = source["fixedBaseMinor"];
+	        this.variableBaseMinor = source["variableBaseMinor"];
+	        this.fixedPctBps = source["fixedPctBps"];
+	        this.variablePctBps = source["variablePctBps"];
+	        this.fixedTargetPctBps = source["fixedTargetPctBps"];
+	        this.variableTargetPctBps = source["variableTargetPctBps"];
+	        this.userAge = source["userAge"];
+	        this.ageRule = source["ageRule"];
+	        this.targetSumBps = source["targetSumBps"];
+	        this.classes = this.convertValues(source["classes"], AssetClassSummary);
+	        this.actions = this.convertValues(source["actions"], RebalanceAction);
+	        this.accounts = this.convertValues(source["accounts"], AllocationAccountSummary);
+	        this.unlinkedHoldings = this.convertValues(source["unlinkedHoldings"], InvestmentHolding);
+	        this.warnings = source["warnings"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class AssetClass {
+	    id: string;
+	    budgetId: string;
+	    name: string;
+	    color: string;
+	    assetKind: string;
+	    targetPctBps: number;
+	    targetFormula: string;
+	    sortOrder: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new AssetClass(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.budgetId = source["budgetId"];
+	        this.name = source["name"];
+	        this.color = source["color"];
+	        this.assetKind = source["assetKind"];
+	        this.targetPctBps = source["targetPctBps"];
+	        this.targetFormula = source["targetFormula"];
+	        this.sortOrder = source["sortOrder"];
+	    }
+	}
+	
+	export class AutoBudgetResult {
+	    month: string;
+	    updatedCount: number;
+	    skippedCount: number;
+	    totalAllocated: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new AutoBudgetResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.month = source["month"];
+	        this.updatedCount = source["updatedCount"];
+	        this.skippedCount = source["skippedCount"];
+	        this.totalAllocated = source["totalAllocated"];
+	    }
+	}
+	export class AutomationHook {
+	    id: string;
+	    budgetId: string;
+	    name: string;
+	    eventType: string;
+	    script: string;
+	    enabled: boolean;
+	    priority: number;
+	    createdAt: string;
+	    updatedAt: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AutomationHook(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.budgetId = source["budgetId"];
+	        this.name = source["name"];
+	        this.eventType = source["eventType"];
+	        this.script = source["script"];
+	        this.enabled = source["enabled"];
+	        this.priority = source["priority"];
+	        this.createdAt = source["createdAt"];
+	        this.updatedAt = source["updatedAt"];
+	    }
+	}
+	export class AutomationTxEvent {
+	    id: string;
+	    date: string;
+	    payee: string;
+	    account: string;
+	    category: string;
+	    memo: string;
+	    amount: number;
+	    cleared: string;
+	    isTransfer: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new AutomationTxEvent(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.date = source["date"];
+	        this.payee = source["payee"];
+	        this.account = source["account"];
+	        this.category = source["category"];
+	        this.memo = source["memo"];
+	        this.amount = source["amount"];
+	        this.cleared = source["cleared"];
+	        this.isTransfer = source["isTransfer"];
+	    }
+	}
+	export class AutomationTestResult {
+	    matched: boolean;
+	    before: AutomationTxEvent;
+	    after: AutomationTxEvent;
+	    changes: Record<string, string>;
+	    resolvedCategoryId?: string;
+	    resolvedCategoryName?: string;
+	    error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AutomationTestResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.matched = source["matched"];
+	        this.before = this.convertValues(source["before"], AutomationTxEvent);
+	        this.after = this.convertValues(source["after"], AutomationTxEvent);
+	        this.changes = source["changes"];
+	        this.resolvedCategoryId = source["resolvedCategoryId"];
+	        this.resolvedCategoryName = source["resolvedCategoryName"];
+	        this.error = source["error"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class BackupSnapshot {
+	    id: string;
+	    label: string;
+	    auto: boolean;
+	    createdAt: string;
+	    sizeBytes: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new BackupSnapshot(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.label = source["label"];
+	        this.auto = source["auto"];
+	        this.createdAt = source["createdAt"];
+	        this.sizeBytes = source["sizeBytes"];
+	    }
+	}
+	export class Budget {
+	    id: string;
+	    name: string;
+	    currencyCode: string;
+	    currencyLocale: string;
+	    dateLocale: string;
+	    sourceType: string;
+	    sourcePath?: string;
+	    createdAt: string;
+	    latestMonth: string;
+	    transactionCount: number;
+	    accountCount: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Budget(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.currencyCode = source["currencyCode"];
+	        this.currencyLocale = source["currencyLocale"];
+	        this.dateLocale = source["dateLocale"];
+	        this.sourceType = source["sourceType"];
+	        this.sourcePath = source["sourcePath"];
+	        this.createdAt = source["createdAt"];
+	        this.latestMonth = source["latestMonth"];
+	        this.transactionCount = source["transactionCount"];
+	        this.accountCount = source["accountCount"];
+	    }
+	}
+	export class CategoryBudgetRow {
+	    categoryId: string;
+	    masterCategoryId: string;
+	    name: string;
+	    hidden: boolean;
+	    sortableIndex: number;
+	    budgeted: number;
+	    activity: number;
+	    available: number;
+	    overspendingHandling?: string;
+	    targetAmount?: number;
+	    autofillMode: string;
+	    autofillAvgMonths: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new CategoryBudgetRow(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.categoryId = source["categoryId"];
+	        this.masterCategoryId = source["masterCategoryId"];
+	        this.name = source["name"];
+	        this.hidden = source["hidden"];
+	        this.sortableIndex = source["sortableIndex"];
+	        this.budgeted = source["budgeted"];
+	        this.activity = source["activity"];
+	        this.available = source["available"];
+	        this.overspendingHandling = source["overspendingHandling"];
+	        this.targetAmount = source["targetAmount"];
+	        this.autofillMode = source["autofillMode"];
+	        this.autofillAvgMonths = source["autofillAvgMonths"];
+	    }
+	}
+	export class MasterCategoryBudgetGroup {
+	    masterCategoryId: string;
+	    name: string;
+	    hidden: boolean;
+	    sortableIndex: number;
+	    budgeted: number;
+	    activity: number;
+	    available: number;
+	    categories: CategoryBudgetRow[];
+	
+	    static createFrom(source: any = {}) {
+	        return new MasterCategoryBudgetGroup(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.masterCategoryId = source["masterCategoryId"];
+	        this.name = source["name"];
+	        this.hidden = source["hidden"];
+	        this.sortableIndex = source["sortableIndex"];
+	        this.budgeted = source["budgeted"];
+	        this.activity = source["activity"];
+	        this.available = source["available"];
+	        this.categories = this.convertValues(source["categories"], CategoryBudgetRow);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class BudgetMonthView {
+	    budgetId: string;
+	    month: string;
+	    currencyCode: string;
+	    decimalPlaces: number;
+	    toBeBudgeted: number;
+	    incomeThisMonth: number;
+	    totalBudgeted: number;
+	    totalActivity: number;
+	    totalAvailable: number;
+	    overspentLastMonth: number;
+	    onBudgetCash: number;
+	    trackingBalance: number;
+	    netWorth: number;
+	    availableMonths: string[];
+	    groups: MasterCategoryBudgetGroup[];
+	
+	    static createFrom(source: any = {}) {
+	        return new BudgetMonthView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.budgetId = source["budgetId"];
+	        this.month = source["month"];
+	        this.currencyCode = source["currencyCode"];
+	        this.decimalPlaces = source["decimalPlaces"];
+	        this.toBeBudgeted = source["toBeBudgeted"];
+	        this.incomeThisMonth = source["incomeThisMonth"];
+	        this.totalBudgeted = source["totalBudgeted"];
+	        this.totalActivity = source["totalActivity"];
+	        this.totalAvailable = source["totalAvailable"];
+	        this.overspentLastMonth = source["overspentLastMonth"];
+	        this.onBudgetCash = source["onBudgetCash"];
+	        this.trackingBalance = source["trackingBalance"];
+	        this.netWorth = source["netWorth"];
+	        this.availableMonths = source["availableMonths"];
+	        this.groups = this.convertValues(source["groups"], MasterCategoryBudgetGroup);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class BulkTransactionPatch {
+	    cleared?: string;
+	    categoryId?: string;
+	    payeeName?: string;
+	    memo?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new BulkTransactionPatch(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.cleared = source["cleared"];
+	        this.categoryId = source["categoryId"];
+	        this.payeeName = source["payeeName"];
+	        this.memo = source["memo"];
+	    }
+	}
+	export class Category {
+	    id: string;
+	    budgetId: string;
+	    masterCategoryId: string;
+	    name: string;
+	    hidden: boolean;
+	    sortableIndex: number;
+	    note?: string;
+	    targetAmount?: number;
+	    autofillMode: string;
+	    autofillAvgMonths: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Category(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.budgetId = source["budgetId"];
+	        this.masterCategoryId = source["masterCategoryId"];
+	        this.name = source["name"];
+	        this.hidden = source["hidden"];
+	        this.sortableIndex = source["sortableIndex"];
+	        this.note = source["note"];
+	        this.targetAmount = source["targetAmount"];
+	        this.autofillMode = source["autofillMode"];
+	        this.autofillAvgMonths = source["autofillAvgMonths"];
+	    }
+	}
+	
+	export class CategorySpendItem {
+	    id: string;
+	    name: string;
+	    amount: number;
+	    percentage: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new CategorySpendItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.amount = source["amount"];
+	        this.percentage = source["percentage"];
+	    }
+	}
+	export class DetectedVault {
+	    path: string;
+	    name: string;
+	    sizeBytes: number;
+	    modifiedAt: string;
+	    source: string;
+	    encrypted: boolean;
+	    compatible: boolean;
+	    note?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DetectedVault(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.name = source["name"];
+	        this.sizeBytes = source["sizeBytes"];
+	        this.modifiedAt = source["modifiedAt"];
+	        this.source = source["source"];
+	        this.encrypted = source["encrypted"];
+	        this.compatible = source["compatible"];
+	        this.note = source["note"];
+	    }
+	}
+	export class FXRate {
+	    currencyCode: string;
+	    rateToBase: number;
+	    updatedAt: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new FXRate(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.currencyCode = source["currencyCode"];
+	        this.rateToBase = source["rateToBase"];
+	        this.updatedAt = source["updatedAt"];
+	    }
+	}
+	export class SubTransaction {
+	    id: string;
+	    transactionId: string;
+	    categoryId: string;
+	    categoryName?: string;
+	    amount: number;
+	    amountMinor?: number;
+	    decimalPlaces?: number;
+	    baseAmountMinor?: number;
+	    baseDecimalPlaces?: number;
+	    memo?: string;
+	    payeeId?: string;
+	    payeeName?: string;
+	    transferAccountId?: string;
+	    transferTransactionId?: string;
+	    transferCurrency?: string;
+	    exchangeRate?: number;
+	    transferAmount?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SubTransaction(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.transactionId = source["transactionId"];
+	        this.categoryId = source["categoryId"];
+	        this.categoryName = source["categoryName"];
+	        this.amount = source["amount"];
+	        this.amountMinor = source["amountMinor"];
+	        this.decimalPlaces = source["decimalPlaces"];
+	        this.baseAmountMinor = source["baseAmountMinor"];
+	        this.baseDecimalPlaces = source["baseDecimalPlaces"];
+	        this.memo = source["memo"];
+	        this.payeeId = source["payeeId"];
+	        this.payeeName = source["payeeName"];
+	        this.transferAccountId = source["transferAccountId"];
+	        this.transferTransactionId = source["transferTransactionId"];
+	        this.transferCurrency = source["transferCurrency"];
+	        this.exchangeRate = source["exchangeRate"];
+	        this.transferAmount = source["transferAmount"];
+	    }
+	}
+	export class Transaction {
+	    id: string;
+	    budgetId: string;
+	    accountId: string;
+	    accountName?: string;
+	    accountCurrency: string;
+	    date: string;
+	    amount: number;
+	    amountMinor: number;
+	    decimalPlaces: number;
+	    baseAmountMinor: number;
+	    baseDecimalPlaces: number;
+	    payeeId?: string;
+	    payeeName?: string;
+	    categoryId?: string;
+	    categoryName?: string;
+	    masterCategoryName?: string;
+	    memo?: string;
+	    cleared: string;
+	    flag?: string;
+	    transferAccountId?: string;
+	    transferTransactionId?: string;
+	    transferCurrency?: string;
+	    exchangeRate: number;
+	    fxRate: number;
+	    transferAmount?: number;
+	    subTransactions?: SubTransaction[];
+	
+	    static createFrom(source: any = {}) {
+	        return new Transaction(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.budgetId = source["budgetId"];
+	        this.accountId = source["accountId"];
+	        this.accountName = source["accountName"];
+	        this.accountCurrency = source["accountCurrency"];
+	        this.date = source["date"];
+	        this.amount = source["amount"];
+	        this.amountMinor = source["amountMinor"];
+	        this.decimalPlaces = source["decimalPlaces"];
+	        this.baseAmountMinor = source["baseAmountMinor"];
+	        this.baseDecimalPlaces = source["baseDecimalPlaces"];
+	        this.payeeId = source["payeeId"];
+	        this.payeeName = source["payeeName"];
+	        this.categoryId = source["categoryId"];
+	        this.categoryName = source["categoryName"];
+	        this.masterCategoryName = source["masterCategoryName"];
+	        this.memo = source["memo"];
+	        this.cleared = source["cleared"];
+	        this.flag = source["flag"];
+	        this.transferAccountId = source["transferAccountId"];
+	        this.transferTransactionId = source["transferTransactionId"];
+	        this.transferCurrency = source["transferCurrency"];
+	        this.exchangeRate = source["exchangeRate"];
+	        this.fxRate = source["fxRate"];
+	        this.transferAmount = source["transferAmount"];
+	        this.subTransactions = this.convertValues(source["subTransactions"], SubTransaction);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ImportExecuteResult {
+	    importedCount: number;
+	    skippedCount: number;
+	    errors: string[];
+	    transactions: Transaction[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ImportExecuteResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.importedCount = source["importedCount"];
+	        this.skippedCount = source["skippedCount"];
+	        this.errors = source["errors"];
+	        this.transactions = this.convertValues(source["transactions"], Transaction);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ImportParser {
+	    id: string;
+	    budgetId: string;
+	    name: string;
+	    description: string;
+	    accountId: string;
+	    accountName?: string;
+	    fileTypes: string;
+	    script: string;
+	    createdAt: string;
+	    updatedAt: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ImportParser(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.budgetId = source["budgetId"];
+	        this.name = source["name"];
+	        this.description = source["description"];
+	        this.accountId = source["accountId"];
+	        this.accountName = source["accountName"];
+	        this.fileTypes = source["fileTypes"];
+	        this.script = source["script"];
+	        this.createdAt = source["createdAt"];
+	        this.updatedAt = source["updatedAt"];
+	    }
+	}
+	export class ParsedTransactionPreview {
+	    rowIndex: number;
+	    date: string;
+	    amount: number;
+	    amountMinor: number;
+	    decimalPlaces: number;
+	    currencyCode: string;
+	    payee: string;
+	    payeeName: string;
+	    memo: string;
+	    category: string;
+	    categoryId: string;
+	    categoryName: string;
+	    cleared: string;
+	    externalId?: string;
+	    isDuplicate: boolean;
+	    error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ParsedTransactionPreview(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.rowIndex = source["rowIndex"];
+	        this.date = source["date"];
+	        this.amount = source["amount"];
+	        this.amountMinor = source["amountMinor"];
+	        this.decimalPlaces = source["decimalPlaces"];
+	        this.currencyCode = source["currencyCode"];
+	        this.payee = source["payee"];
+	        this.payeeName = source["payeeName"];
+	        this.memo = source["memo"];
+	        this.category = source["category"];
+	        this.categoryId = source["categoryId"];
+	        this.categoryName = source["categoryName"];
+	        this.cleared = source["cleared"];
+	        this.externalId = source["externalId"];
+	        this.isDuplicate = source["isDuplicate"];
+	        this.error = source["error"];
+	    }
+	}
+	export class ImportPreviewResult {
+	    transactions: ParsedTransactionPreview[];
+	    errors: string[];
+	    duplicateCount: number;
+	    validCount: number;
+	    currencyCode: string;
+	    extractedText?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ImportPreviewResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.transactions = this.convertValues(source["transactions"], ParsedTransactionPreview);
+	        this.errors = source["errors"];
+	        this.duplicateCount = source["duplicateCount"];
+	        this.validCount = source["validCount"];
+	        this.currencyCode = source["currencyCode"];
+	        this.extractedText = source["extractedText"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class MasterCategory {
+	    id: string;
+	    budgetId: string;
+	    name: string;
+	    hidden: boolean;
+	    sortableIndex: number;
+	    categories: Category[];
+	
+	    static createFrom(source: any = {}) {
+	        return new MasterCategory(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.budgetId = source["budgetId"];
+	        this.name = source["name"];
+	        this.hidden = source["hidden"];
+	        this.sortableIndex = source["sortableIndex"];
+	        this.categories = this.convertValues(source["categories"], Category);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class MonthlyTrendPoint {
+	    month: string;
+	    income: number;
+	    expense: number;
+	    net: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new MonthlyTrendPoint(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.month = source["month"];
+	        this.income = source["income"];
+	        this.expense = source["expense"];
+	        this.net = source["net"];
+	    }
+	}
+	export class NetWorthPoint {
+	    month: string;
+	    onBudget: number;
+	    tracking: number;
+	    netWorth: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new NetWorthPoint(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.month = source["month"];
+	        this.onBudget = source["onBudget"];
+	        this.tracking = source["tracking"];
+	        this.netWorth = source["netWorth"];
+	    }
+	}
+	
+	export class Payee {
+	    id: string;
+	    budgetId: string;
+	    name: string;
+	    targetAccountId?: string;
+	    autoFillCategoryId?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Payee(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.budgetId = source["budgetId"];
+	        this.name = source["name"];
+	        this.targetAccountId = source["targetAccountId"];
+	        this.autoFillCategoryId = source["autoFillCategoryId"];
+	    }
+	}
+	export class PayeeStats {
+	    id: string;
+	    name: string;
+	    isTransfer: boolean;
+	    txCount: number;
+	    lastDate: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PayeeStats(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.isTransfer = source["isTransfer"];
+	        this.txCount = source["txCount"];
+	        this.lastDate = source["lastDate"];
+	    }
+	}
+	export class PayeeCluster {
+	    key: string;
+	    recommendedName: string;
+	    totalTx: number;
+	    payees: PayeeStats[];
+	
+	    static createFrom(source: any = {}) {
+	        return new PayeeCluster(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.key = source["key"];
+	        this.recommendedName = source["recommendedName"];
+	        this.totalTx = source["totalTx"];
+	        this.payees = this.convertValues(source["payees"], PayeeStats);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class PriceFetchTestResult {
+	    ok: boolean;
+	    price: number;
+	    currency: string;
+	    error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PriceFetchTestResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.price = source["price"];
+	        this.currency = source["currency"];
+	        this.error = source["error"];
+	    }
+	}
+	export class PriceFetcher {
+	    id: string;
+	    budgetId: string;
+	    name: string;
+	    script: string;
+	    createdAt: string;
+	    updatedAt: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PriceFetcher(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.budgetId = source["budgetId"];
+	        this.name = source["name"];
+	        this.script = source["script"];
+	        this.createdAt = source["createdAt"];
+	        this.updatedAt = source["updatedAt"];
+	    }
+	}
+	export class PriceRefreshItem {
+	    holdingId: string;
+	    name: string;
+	    mode: string;
+	    price?: number;
+	    currency?: string;
+	    updated: boolean;
+	    skipped?: boolean;
+	    error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PriceRefreshItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.holdingId = source["holdingId"];
+	        this.name = source["name"];
+	        this.mode = source["mode"];
+	        this.price = source["price"];
+	        this.currency = source["currency"];
+	        this.updated = source["updated"];
+	        this.skipped = source["skipped"];
+	        this.error = source["error"];
+	    }
+	}
+	export class PriceRefreshResult {
+	    updated: number;
+	    failed: number;
+	    skipped: number;
+	    dryRun: boolean;
+	    items: PriceRefreshItem[];
+	
+	    static createFrom(source: any = {}) {
+	        return new PriceRefreshResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.updated = source["updated"];
+	        this.failed = source["failed"];
+	        this.skipped = source["skipped"];
+	        this.dryRun = source["dryRun"];
+	        this.items = this.convertValues(source["items"], PriceRefreshItem);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class ReportData {
+	    budgetId: string;
+	    currencyCode: string;
+	    startMonth: string;
+	    endMonth: string;
+	    totalIncome: number;
+	    totalExpense: number;
+	    netSavings: number;
+	    savingsRate: number;
+	    onBudgetBalance: number;
+	    trackingBalance: number;
+	    netWorth: number;
+	    monthlyTrends: MonthlyTrendPoint[];
+	    netWorthTrends: NetWorthPoint[];
+	    categorySpending: CategorySpendItem[];
+	    topPayees: CategorySpendItem[];
+	    availableMonths?: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ReportData(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.budgetId = source["budgetId"];
+	        this.currencyCode = source["currencyCode"];
+	        this.startMonth = source["startMonth"];
+	        this.endMonth = source["endMonth"];
+	        this.totalIncome = source["totalIncome"];
+	        this.totalExpense = source["totalExpense"];
+	        this.netSavings = source["netSavings"];
+	        this.savingsRate = source["savingsRate"];
+	        this.onBudgetBalance = source["onBudgetBalance"];
+	        this.trackingBalance = source["trackingBalance"];
+	        this.netWorth = source["netWorth"];
+	        this.monthlyTrends = this.convertValues(source["monthlyTrends"], MonthlyTrendPoint);
+	        this.netWorthTrends = this.convertValues(source["netWorthTrends"], NetWorthPoint);
+	        this.categorySpending = this.convertValues(source["categorySpending"], CategorySpendItem);
+	        this.topPayees = this.convertValues(source["topPayees"], CategorySpendItem);
+	        this.availableMonths = source["availableMonths"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class SaveInvestmentHoldingRequest {
+	    budgetId: string;
+	    id: string;
+	    accountId: string;
+	    name: string;
+	    ticker: string;
+	    assetClassId: string;
+	    currencyCode: string;
+	    valueMinor: number;
+	    units: number;
+	    unitPriceMinor: number;
+	    unitPriceMicros: number;
+	    valuationMode: string;
+	    pricePluginId: string;
+	    priceParamsJson: string;
+	    categoryId: string;
+	    notes: string;
+	    useAccountBalance: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new SaveInvestmentHoldingRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.budgetId = source["budgetId"];
+	        this.id = source["id"];
+	        this.accountId = source["accountId"];
+	        this.name = source["name"];
+	        this.ticker = source["ticker"];
+	        this.assetClassId = source["assetClassId"];
+	        this.currencyCode = source["currencyCode"];
+	        this.valueMinor = source["valueMinor"];
+	        this.units = source["units"];
+	        this.unitPriceMinor = source["unitPriceMinor"];
+	        this.unitPriceMicros = source["unitPriceMicros"];
+	        this.valuationMode = source["valuationMode"];
+	        this.pricePluginId = source["pricePluginId"];
+	        this.priceParamsJson = source["priceParamsJson"];
+	        this.categoryId = source["categoryId"];
+	        this.notes = source["notes"];
+	        this.useAccountBalance = source["useAccountBalance"];
+	    }
+	}
+	export class SaveScheduledTransactionRequest {
+	    id?: string;
+	    budgetId: string;
+	    accountId: string;
+	    date: string;
+	    frequency: string;
+	    amount: number;
+	    payeeName: string;
+	    categoryId: string;
+	    memo: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SaveScheduledTransactionRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.budgetId = source["budgetId"];
+	        this.accountId = source["accountId"];
+	        this.date = source["date"];
+	        this.frequency = source["frequency"];
+	        this.amount = source["amount"];
+	        this.payeeName = source["payeeName"];
+	        this.categoryId = source["categoryId"];
+	        this.memo = source["memo"];
+	    }
+	}
+	export class SaveTransactionRequest {
+	    id?: string;
+	    budgetId: string;
+	    accountId: string;
+	    date: string;
+	    amount: number;
+	    payeeName: string;
+	    categoryId: string;
+	    memo: string;
+	    cleared: string;
+	    flag: string;
+	    transferAccountId?: string;
+	    exchangeRate?: number;
+	    transferAmount?: number;
+	    subTransactions?: SubTransaction[];
+	
+	    static createFrom(source: any = {}) {
+	        return new SaveTransactionRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.budgetId = source["budgetId"];
+	        this.accountId = source["accountId"];
+	        this.date = source["date"];
+	        this.amount = source["amount"];
+	        this.payeeName = source["payeeName"];
+	        this.categoryId = source["categoryId"];
+	        this.memo = source["memo"];
+	        this.cleared = source["cleared"];
+	        this.flag = source["flag"];
+	        this.transferAccountId = source["transferAccountId"];
+	        this.exchangeRate = source["exchangeRate"];
+	        this.transferAmount = source["transferAmount"];
+	        this.subTransactions = this.convertValues(source["subTransactions"], SubTransaction);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ScheduledTransaction {
+	    id: string;
+	    budgetId: string;
+	    accountId: string;
+	    accountName?: string;
+	    accountCurrency: string;
+	    date: string;
+	    frequency: string;
+	    amount: number;
+	    payeeId?: string;
+	    payeeName?: string;
+	    categoryId?: string;
+	    categoryName?: string;
+	    memo?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ScheduledTransaction(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.budgetId = source["budgetId"];
+	        this.accountId = source["accountId"];
+	        this.accountName = source["accountName"];
+	        this.accountCurrency = source["accountCurrency"];
+	        this.date = source["date"];
+	        this.frequency = source["frequency"];
+	        this.amount = source["amount"];
+	        this.payeeId = source["payeeId"];
+	        this.payeeName = source["payeeName"];
+	        this.categoryId = source["categoryId"];
+	        this.categoryName = source["categoryName"];
+	        this.memo = source["memo"];
+	    }
+	}
+	
+	
+	export class TransactionListResult {
+	    transactions: Transaction[];
+	    currencyCode: string;
+	    totalCount: number;
+	    totalInflow: number;
+	    totalOutflow: number;
+	    availableMonths?: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new TransactionListResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.transactions = this.convertValues(source["transactions"], Transaction);
+	        this.currencyCode = source["currencyCode"];
+	        this.totalCount = source["totalCount"];
+	        this.totalInflow = source["totalInflow"];
+	        this.totalOutflow = source["totalOutflow"];
+	        this.availableMonths = source["availableMonths"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class VaultInfo {
+	    path: string;
+	    name: string;
+	    sizeBytes: number;
+	    schemaVersion: string;
+	    cipher: string;
+	    createdAt: string;
+	    budgetCount: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new VaultInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.name = source["name"];
+	        this.sizeBytes = source["sizeBytes"];
+	        this.schemaVersion = source["schemaVersion"];
+	        this.cipher = source["cipher"];
+	        this.createdAt = source["createdAt"];
+	        this.budgetCount = source["budgetCount"];
+	    }
+	}
+
+}
+
+export namespace ynab4 {
+	
+	export class DetectedYNAB {
+	    path: string;
+	    name: string;
+	    currencyCode: string;
+	    currencyLocale: string;
+	    accountCount: number;
+	    categoryCount: number;
+	    transactionCount: number;
+	    earliestDate: string;
+	    latestDate: string;
+	    modifiedAt: string;
+	    alreadyImported: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new DetectedYNAB(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.name = source["name"];
+	        this.currencyCode = source["currencyCode"];
+	        this.currencyLocale = source["currencyLocale"];
+	        this.accountCount = source["accountCount"];
+	        this.categoryCount = source["categoryCount"];
+	        this.transactionCount = source["transactionCount"];
+	        this.earliestDate = source["earliestDate"];
+	        this.latestDate = source["latestDate"];
+	        this.modifiedAt = source["modifiedAt"];
+	        this.alreadyImported = source["alreadyImported"];
+	    }
+	}
+
+}
+

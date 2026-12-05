@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Huey Finance</title>
+  <link rel="icon" type="image/png" href="assets/huey-mascot.png" />
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('huey_theme');
+        if (t === 'swiss' || t === 'classic' || t === 'midnight' || t === 'forest') {
+          document.documentElement.setAttribute('data-theme', t);
+        } else {
+          document.documentElement.setAttribute('data-theme', 'swiss');
+        }
+      } catch (e) {
+        document.documentElement.setAttribute('data-theme', 'swiss');
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <!-- App Root -->
+  <div id="app-root" class="app-root">
+    <!-- Splash Screen View -->
+    <div id="splash-root" class="splash-root" data-testid="splash-screen"></div>
+
+    <!-- Main Desktop Shell (hidden until vault unlocked) -->
+    <div id="shell-root" class="shell-root hidden" data-testid="app-shell">
+      <aside id="sidebar" class="sidebar" data-testid="sidebar"></aside>
+      <div class="main-column">
+        <div id="ynab-banner-slot" class="ynab-banner-slot"></div>
+        <main id="view-root" class="view-root" data-testid="main-view"></main>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Layer -->
+  <div id="modal-root" class="modal-root hidden" role="dialog" aria-modal="true" data-testid="modal-root"></div>
+
+  <!-- Toast Layer -->
+  <div id="toast-root" class="toast-root" aria-live="polite" data-testid="toast-root"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

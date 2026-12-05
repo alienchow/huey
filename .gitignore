@@ -14,7 +14,7 @@ backups/
 
 # Build artifacts & binaries
 build/bin/
-dist/
+/dist/
 *.exe
 *.app/
 *.dmg
