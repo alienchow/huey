@@ -24,6 +24,8 @@ import {
   isPositiveCents,
 } from './format.js';
 import { showToast, openPromptModal, openModal } from './ui.js';
+import { getMascotSrc } from './theme.js';
+import { triggerHueyHop } from './huey_anim.js';
 
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const STORAGE_KEY_CAT_WIDTH = 'huey_budget_cat_width';
@@ -118,6 +120,7 @@ export function createBudgetViewController() {
   let activePopoverCleanup = null;
   let activeCalcEl = null;
   let activeCalcCleanup = null;
+  const lastFocalTbbByMonth = new Map();
 
   function closeCalcTooltip() {
     if (activeCalcCleanup) {
@@ -180,7 +183,7 @@ export function createBudgetViewController() {
     if (!budget) {
       container.innerHTML = `
         <div class="empty-state-panel" data-testid="budget-empty-state">
-          <img src="assets/huey-mascot.png" alt="Huey mascot" class="empty-mascot" />
+          <img src="${escapeAttr(getMascotSrc())}" alt="Huey mascot" class="empty-mascot" data-huey-mascot />
           <h2 class="empty-title">No Budget Yet</h2>
           <p class="empty-desc">Create a budget or import a legacy budget file to get started.</p>
           <div class="empty-actions">
@@ -294,6 +297,17 @@ export function createBudgetViewController() {
     }).join('');
 
     // Build Multi-Month Compact Swiss Summary Headers
+    const focalMv = monthViews[focalIdx];
+    if (focalMv) {
+      const focalKey = `${budget.id}:${focalMv.month}`;
+      const focalTbb = snapZeroCents(focalMv.toBeBudgeted);
+      const prevFocalTbb = lastFocalTbbByMonth.get(focalKey);
+      if (prevFocalTbb !== undefined && prevFocalTbb !== 0 && focalTbb === 0) {
+        triggerHueyHop();
+      }
+      lastFocalTbbByMonth.set(focalKey, focalTbb);
+    }
+
     const monthSummaryColsHtml = monthViews.map((mv, mi) => {
       const isFocal = mi === focalIdx;
       const monName = monthShortName(mv.month);
@@ -1218,7 +1232,7 @@ export function createBudgetViewController() {
       const el = target?.nodeType === 1 ? target : target?.parentElement;
       if (!el || typeof el.closest !== 'function') return false;
       return Boolean(
-        el.closest('input, textarea, select, .budgeted-cell-btn, .outflow-cell-btn, .row-hover-actions, .master-hover-actions, .cat-target-badge, .red-arrow-btn, .collapse-toggle')
+        el.closest('input, textarea, select, .huey-select-wrap, .budgeted-cell-btn, .outflow-cell-btn, .row-hover-actions, .master-hover-actions, .cat-target-badge, .red-arrow-btn, .collapse-toggle')
       );
     };
 

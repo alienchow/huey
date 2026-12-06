@@ -19,7 +19,8 @@ import {
   parseMoneyToMilliunits,
   accountTypeLabel,
 } from './format.js';
-import { openModal, confirmDialog, showToast, CURRENCY_CODES } from './ui.js';
+import { openModal, confirmDialog, showToast, CURRENCY_CODES, getTrackedCurrencies } from './ui.js';
+import { getMascotSrc } from './theme.js';
 
 const CLASS_COLORS = [
   '#18181B', // Obsidian
@@ -545,10 +546,12 @@ export function createAllocationViewController() {
   let refreshingPrices = false;
   let lastBudgetId = '';
   let lastLoadedData = null;
+  let lastRenderCtx = null;
   let newCashDebounce = null;
   let localSeq = 0;
 
   async function render(container, ctx, { preserveDrafts = false } = {}) {
+    lastRenderCtx = ctx;
     localSeq += 1;
     const mySeq = localSeq;
     const stale = () => mySeq !== localSeq || Boolean(ctx.isStale?.());
@@ -855,7 +858,7 @@ export function createAllocationViewController() {
       ? visibleAccounts.map((acc) => renderAccountCardHtml(acc, classes, baseCcy, baseDP)).join('')
       : `
         <div class="empty-inline-box">
-          <img src="assets/huey-mascot.png" alt="Huey" class="empty-mascot-sm" />
+          <img src="${escapeAttr(getMascotSrc())}" alt="Huey" class="empty-mascot-sm" data-huey-mascot />
           <div>
             <div class="empty-inline-title">No Off-Budget / Investment accounts yet</div>
             <div class="empty-inline-desc">Add an Investment/Tracking account from the sidebar (e.g. IBKR, CPF OA, SRS), or toggle <strong>Show On-Budget Accounts</strong> to assign cash reserves.</div>
@@ -1298,7 +1301,7 @@ export function createAllocationViewController() {
       .map((c) => `<option value="${escapeAttr(c.id)}" ${selClassId === c.id ? 'selected' : ''}>${escapeHtml(c.name)} (${assetKindLabel(c.assetKind)})</option>`)
       .join('');
 
-    const allCcys = CURRENCY_CODES.includes(selCcy) ? CURRENCY_CODES : [selCcy, ...CURRENCY_CODES];
+    const allCcys = getTrackedCurrencies(lastRenderCtx?.fxRates, selCcy);
     const ccyOpts = allCcys
       .map((c) => `<option value="${escapeAttr(c)}" ${selCcy === c ? 'selected' : ''}>${escapeHtml(c)}</option>`)
       .join('');

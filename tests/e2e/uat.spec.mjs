@@ -746,8 +746,9 @@ test.describe('Huey Finance — End-to-End Encrypted Desktop UAT (M1–M5)', () 
     await page.getByTestId('tx-search-input').fill('UAT_INLINE_DRAWER_881');
     const drawerTxRow = page.locator('[data-testid^="tx-row-"]').first();
     await expect(drawerTxRow).toBeVisible();
-    // Click payee text to expand inline sub-transaction drawer directly below row
+    // Click payee text to enter inline edit, then click Split to open inline sub-transaction editor
     await drawerTxRow.getByText('UAT Migros Receipt').click();
+    await page.getByTestId('ie-split-btn').click();
     await expect(page.getByTestId('tx-inline-split-editor')).toBeVisible();
     // #104: Same-currency (CHF in CHF base) transaction must NOT show FX override clutter
     await expect(page.getByTestId('tx-fx-override')).toHaveCount(0);
@@ -903,13 +904,20 @@ test.describe('Huey Finance — End-to-End Encrypted Desktop UAT (M1–M5)', () 
       );
     }).toPass();
 
-    // Delete temporary UAT SGD Checking account
+    // Delete temporary UAT SGD Checking account via Edit Account modal case-sensitive confirmation (#471)
     await sgdSidebarBtn.click();
     await expect(async () => {
       expect(parseDisplayedCents(await page.getByTestId('register-balance').innerText())).toBe(0);
     }).toPass();
-    await page.getByTestId('delete-account-btn').click();
-    await page.getByTestId('confirm-ok-btn').click();
+    await expect(page.getByTestId('delete-account-btn')).toHaveCount(0);
+    await page.getByTestId('edit-account-btn').click();
+    await page.getByTestId('delete-account-expand-btn').click();
+    await expect(page.getByTestId('confirm-delete-account-btn')).toBeDisabled();
+    await page.getByTestId('delete-account-confirm-input').fill('uat sgd checking');
+    await expect(page.getByTestId('confirm-delete-account-btn')).toBeDisabled();
+    await page.getByTestId('delete-account-confirm-input').fill('UAT SGD Checking');
+    await expect(page.getByTestId('confirm-delete-account-btn')).toBeEnabled();
+    await page.getByTestId('confirm-delete-account-btn').click();
     await expect(page.getByTestId('modal-root')).toBeHidden();
 
     // 4d. M5 Scheduled Transactions (+ Add Scheduled -> Enter Now -> Date Advances -> Cleanup)
@@ -1203,13 +1211,13 @@ test.describe('Huey Finance — End-to-End Encrypted Desktop UAT (M1–M5)', () 
     // #104: Subtle Frozen FX Override on a foreign-currency (SGD) transaction in CHF-base ledger
     const foreignTxRow = page.locator('[data-testid^="tx-row-"]').first();
     await expect(foreignTxRow).toBeVisible();
-    await foreignTxRow.locator('td').nth(1).click();
+    await foreignTxRow.locator('td.col-date').click();
     await expect(page.getByTestId('tx-fx-override')).toBeVisible();
     const fxOverrideInput = page.getByTestId('tx-fx-override-input');
     const fxOverrideEquiv = page.getByTestId('tx-fx-override-equiv');
     const origEquivText = (await fxOverrideEquiv.innerText()).trim();
     const origFxRateStr = (await fxOverrideInput.inputValue()).trim();
-    const nextFxRateStr = origFxRateStr === '0.700000' || origFxRateStr === '0.7' ? '0.7200' : '0.7000';
+    const nextFxRateStr = Math.abs(Number.parseFloat(origFxRateStr) - 0.7) < 0.001 ? '0.7200' : '0.7000';
     await fxOverrideInput.fill(nextFxRateStr);
     await expect(fxOverrideEquiv).not.toHaveText(origEquivText);
     await saveScreenshot(page, '12-tx-fx-override.png');
@@ -1526,10 +1534,15 @@ test.describe('Huey Finance — End-to-End Encrypted Desktop UAT (M1–M5)', () 
     await expect(page.getByTestId('parsers-view')).toBeVisible();
     await page.getByTestId('workbench-account-select').selectOption(targetAccOptionVal);
     await page.getByTestId('parser-raw-input').fill(sampleCsvM11);
+    await page.getByTestId('parser-preview-btn').click();
+    await expect(page.getByTestId('parser-import-btn')).toBeEnabled();
     await page.getByTestId('parser-import-btn').click();
 
     await expect(page.getByTestId('parser-import-result')).toContainText(/Imported\s+2\s+transactions/i);
-    // Auto-refreshed preview must now detect both rows as DUP
+    // Preview clears immediately after import so no stale DUP rows linger
+    await expect(page.locator('.parser-preview-wrap')).toHaveCount(0);
+    // Re-previewing the same raw statement now detects both rows as DUP
+    await page.getByTestId('parser-preview-btn').click();
     await expect(page.getByTestId('parser-preview-dups')).toHaveText('2');
     await expect(page.getByTestId('parser-dup-badge')).toHaveCount(2);
 
@@ -1540,7 +1553,7 @@ test.describe('Huey Finance — End-to-End Encrypted Desktop UAT (M1–M5)', () 
     await expect(page.getByTestId('parser-skip-dups')).toBeChecked();
     await page.getByTestId('parser-import-btn').click();
     await expect(page.getByTestId('parser-import-result')).toContainText(/Imported\s+0\s+transactions/i);
-    await expect(page.getByTestId('parser-import-result')).toContainText(/Skipped\s+2\s+duplicates/i);
+    await expect(page.getByTestId('parser-import-result')).toContainText(/Skipped\s+2\s+rows/i);
 
     // Verify register balances updated by exact +107.50 (-42.50 + 150.00 = +10750 cents)
     await page.getByTestId('nav-accounts').click();

@@ -790,6 +790,16 @@ func (a *App) EnterScheduledTransactionNow(budgetID, id string) (*vault.Transact
 	return v.EnterScheduledTransactionNow(budgetID, id)
 }
 
+// ProcessDueScheduledTransactions atomically posts all due occurrences (date <= asOfDate)
+// of scheduled transactions in budgetID and returns the count of newly posted transactions.
+func (a *App) ProcessDueScheduledTransactions(budgetID, asOfDate string) (int, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return 0, err
+	}
+	return v.ProcessDueScheduledTransactions(budgetID, asOfDate)
+}
+
 func (a *App) cancelInFlightReport() {
 	a.reportMu.Lock()
 	cancel := a.reportCancel
@@ -968,6 +978,26 @@ func (a *App) DeleteImportParser(budgetID, id string) error {
 	return v.DeleteImportParser(budgetID, id)
 }
 
+// ReorderPlugin moves a plugin (parser, hook, or price_fetcher) to targetIndex (0-based, post-removal)
+// within its budget and persists normalized sort_order atomically.
+func (a *App) ReorderPlugin(budgetID, pluginType, pluginID string, targetIndex int) error {
+	v, err := a.currentVault()
+	if err != nil {
+		return err
+	}
+	return v.ReorderPlugin(budgetID, pluginType, pluginID, targetIndex)
+}
+
+// SortPlugins sorts all plugins of pluginType (parser, hook, or price_fetcher) in budgetID
+// alphabetically ("asc" for A-Z, "desc" for Z-A) and persists normalized sort_order atomically.
+func (a *App) SortPlugins(budgetID, pluginType, direction string) error {
+	v, err := a.currentVault()
+	if err != nil {
+		return err
+	}
+	return v.SortPlugins(budgetID, pluginType, direction)
+}
+
 // PreviewImportParser executes a Starlark parser dry-run (zero DB writes) against base64-encoded content.
 func (a *App) PreviewImportParser(budgetID, parserID, scriptOverride, accountID, filename, contentBase64 string) (*vault.ImportPreviewResult, error) {
 	v, err := a.currentVault()
@@ -986,6 +1016,16 @@ func (a *App) ExecuteImportParser(budgetID, parserID, accountID, filename, conte
 	return v.ExecuteImportParser(budgetID, parserID, accountID, filename, contentBase64, skipDuplicates)
 }
 
+// ExecuteImportParserSelected executes a saved Starlark parser and commits either all valid rows
+// (when selectedRowIndexes is empty) or only the selected row indexes atomically.
+func (a *App) ExecuteImportParserSelected(budgetID, parserID, accountID, filename, contentBase64 string, skipDuplicates bool, selectedRowIndexes []int) (*vault.ImportExecuteResult, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.ExecuteImportParserRows(budgetID, parserID, "", accountID, filename, contentBase64, skipDuplicates, selectedRowIndexes)
+}
+
 // BulkUpdateTransactions atomically updates cleared, category, payee, and/or memo across multiple transactions.
 func (a *App) BulkUpdateTransactions(budgetID string, txIDs []string, patch vault.BulkTransactionPatch) (int, error) {
 	v, err := a.currentVault()
@@ -1002,6 +1042,24 @@ func (a *App) BulkDeleteTransactions(budgetID string, txIDs []string) (int, erro
 		return 0, err
 	}
 	return v.BulkDeleteTransactions(budgetID, txIDs)
+}
+
+// SetTransactionFlag sets or clears the color flag ("", Red, Orange, Yellow, Green, Blue, Purple) on a single transaction.
+func (a *App) SetTransactionFlag(budgetID, txID, flag string) error {
+	v, err := a.currentVault()
+	if err != nil {
+		return err
+	}
+	return v.SetTransactionFlag(budgetID, txID, flag)
+}
+
+// SetSubTransactionFlag sets or clears the independent color flag on a single split sub-transaction.
+func (a *App) SetSubTransactionFlag(budgetID, subTxID, flag string) error {
+	v, err := a.currentVault()
+	if err != nil {
+		return err
+	}
+	return v.SetSubTransactionFlag(budgetID, subTxID, flag)
 }
 
 // ListPayeesWithStats returns all payees in a budget with txCount and lastDate.
@@ -1173,6 +1231,108 @@ func (a *App) ReorderMasterCategory(budgetID, masterCategoryID string, targetInd
 		return err
 	}
 	return v.ReorderMasterCategory(budgetID, masterCategoryID, targetIndex)
+}
+
+// ApproveImportMatch merges a pending imported transaction into its matched existing transaction and deletes the duplicate.
+func (a *App) ApproveImportMatch(budgetID, importedTxID string) (*vault.Transaction, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.ApproveImportMatch(budgetID, importedTxID)
+}
+
+// RejectImportMatch unlinks a pending imported transaction from its matched existing transaction so both remain separate.
+func (a *App) RejectImportMatch(budgetID, importedTxID string) error {
+	v, err := a.currentVault()
+	if err != nil {
+		return err
+	}
+	return v.RejectImportMatch(budgetID, importedTxID)
+}
+
+// BulkApproveImportMatches atomically merges multiple pending imported transactions into their matched
+// existing transactions (accepting either side of each pair) and returns the count merged.
+func (a *App) BulkApproveImportMatches(budgetID string, importedTxIDs []string) (int, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return 0, err
+	}
+	return v.BulkApproveImportMatches(budgetID, importedTxIDs)
+}
+
+// BulkRejectImportMatches atomically unlinks multiple pending import matches (accepting either side
+// of each pair) so all transactions remain separate, returning the count unlinked.
+func (a *App) BulkRejectImportMatches(budgetID string, importedTxIDs []string) (int, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return 0, err
+	}
+	return v.BulkRejectImportMatches(budgetID, importedTxIDs)
+}
+
+// AddCurrency adds a tracked ISO 4217 currency to fx_rates (rate == 0 defaults to 1.0 or keeps existing rate).
+func (a *App) AddCurrency(budgetID, code string, rate float64) error {
+	v, err := a.currentVault()
+	if err != nil {
+		return err
+	}
+	return v.AddCurrency(budgetID, code, rate)
+}
+
+// RemoveCurrency removes an unused non-base currency from fx_rates.
+func (a *App) RemoveCurrency(budgetID, code string) error {
+	v, err := a.currentVault()
+	if err != nil {
+		return err
+	}
+	return v.RemoveCurrency(budgetID, code)
+}
+
+// ReconcileAccount locks Cleared transactions on or before StatementDate as Reconciled,
+// optionally posting a Reconciled balance adjustment transaction when there is a deviation.
+func (a *App) ReconcileAccount(req vault.ReconcileAccountRequest) (*vault.ReconcileAccountResult, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.ReconcileAccount(req)
+}
+
+// ExportStarlarkFile opens a native OS Save dialog to save a Starlark (.star) plugin script.
+// Returns the saved file path, or "" if cancelled or running in headless HTTP UAT mode.
+func (a *App) ExportStarlarkFile(defaultFilename, content string) (string, error) {
+	a.mu.RLock()
+	ctx := a.ctx
+	a.mu.RUnlock()
+	if ctx == nil {
+		return "", nil
+	}
+	name := strings.TrimSpace(filepath.Base(defaultFilename))
+	if name == "" || name == "." || name == "/" {
+		name = "plugin.star"
+	}
+	if !strings.HasSuffix(strings.ToLower(name), ".star") {
+		name += ".star"
+	}
+	target, err := wailsRuntime.SaveFileDialog(ctx, wailsRuntime.SaveDialogOptions{
+		Title:           "Export Starlark Plugin",
+		DefaultFilename: name,
+		Filters: []wailsRuntime.FileFilter{
+			{DisplayName: "Starlark Plugin (*.star)", Pattern: "*.star"},
+		},
+	})
+	if err != nil || strings.TrimSpace(target) == "" {
+		return "", err
+	}
+	data := content
+	if data != "" && !strings.HasSuffix(data, "\n") {
+		data += "\n"
+	}
+	if err := os.WriteFile(target, []byte(data), 0o600); err != nil {
+		return "", fmt.Errorf("write %s: %w", target, err)
+	}
+	return target, nil
 }
 
 func errInvalidArgs(method string, want, got int) error {

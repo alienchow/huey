@@ -428,6 +428,7 @@ export namespace vault {
 	    script: string;
 	    enabled: boolean;
 	    priority: number;
+	    sortOrder: number;
 	    createdAt: string;
 	    updatedAt: string;
 	
@@ -444,6 +445,7 @@ export namespace vault {
 	        this.script = source["script"];
 	        this.enabled = source["enabled"];
 	        this.priority = source["priority"];
+	        this.sortOrder = source["sortOrder"];
 	        this.createdAt = source["createdAt"];
 	        this.updatedAt = source["updatedAt"];
 	    }
@@ -712,6 +714,8 @@ export namespace vault {
 	    categoryId?: string;
 	    payeeName?: string;
 	    memo?: string;
+	    accountId?: string;
+	    flag?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new BulkTransactionPatch(source);
@@ -723,6 +727,8 @@ export namespace vault {
 	        this.categoryId = source["categoryId"];
 	        this.payeeName = source["payeeName"];
 	        this.memo = source["memo"];
+	        this.accountId = source["accountId"];
+	        this.flag = source["flag"];
 	    }
 	}
 	export class Category {
@@ -827,6 +833,7 @@ export namespace vault {
 	    baseAmountMinor?: number;
 	    baseDecimalPlaces?: number;
 	    memo?: string;
+	    flag?: string;
 	    payeeId?: string;
 	    payeeName?: string;
 	    transferAccountId?: string;
@@ -851,6 +858,7 @@ export namespace vault {
 	        this.baseAmountMinor = source["baseAmountMinor"];
 	        this.baseDecimalPlaces = source["baseDecimalPlaces"];
 	        this.memo = source["memo"];
+	        this.flag = source["flag"];
 	        this.payeeId = source["payeeId"];
 	        this.payeeName = source["payeeName"];
 	        this.transferAccountId = source["transferAccountId"];
@@ -886,6 +894,7 @@ export namespace vault {
 	    exchangeRate: number;
 	    fxRate: number;
 	    transferAmount?: number;
+	    matchedTxId?: string;
 	    subTransactions?: SubTransaction[];
 	
 	    static createFrom(source: any = {}) {
@@ -919,6 +928,7 @@ export namespace vault {
 	        this.exchangeRate = source["exchangeRate"];
 	        this.fxRate = source["fxRate"];
 	        this.transferAmount = source["transferAmount"];
+	        this.matchedTxId = source["matchedTxId"];
 	        this.subTransactions = this.convertValues(source["subTransactions"], SubTransaction);
 	    }
 	
@@ -943,6 +953,7 @@ export namespace vault {
 	export class ImportExecuteResult {
 	    importedCount: number;
 	    skippedCount: number;
+	    matchedCount: number;
 	    errors: string[];
 	    transactions: Transaction[];
 	
@@ -954,6 +965,7 @@ export namespace vault {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.importedCount = source["importedCount"];
 	        this.skippedCount = source["skippedCount"];
+	        this.matchedCount = source["matchedCount"];
 	        this.errors = source["errors"];
 	        this.transactions = this.convertValues(source["transactions"], Transaction);
 	    }
@@ -985,6 +997,7 @@ export namespace vault {
 	    accountName?: string;
 	    fileTypes: string;
 	    script: string;
+	    sortOrder: number;
 	    createdAt: string;
 	    updatedAt: string;
 	
@@ -1002,6 +1015,7 @@ export namespace vault {
 	        this.accountName = source["accountName"];
 	        this.fileTypes = source["fileTypes"];
 	        this.script = source["script"];
+	        this.sortOrder = source["sortOrder"];
 	        this.createdAt = source["createdAt"];
 	        this.updatedAt = source["updatedAt"];
 	    }
@@ -1021,7 +1035,10 @@ export namespace vault {
 	    categoryName: string;
 	    cleared: string;
 	    externalId?: string;
+	    transferAccountId?: string;
 	    isDuplicate: boolean;
+	    matchedTxId?: string;
+	    matchedPayee?: string;
 	    error?: string;
 	
 	    static createFrom(source: any = {}) {
@@ -1044,7 +1061,10 @@ export namespace vault {
 	        this.categoryName = source["categoryName"];
 	        this.cleared = source["cleared"];
 	        this.externalId = source["externalId"];
+	        this.transferAccountId = source["transferAccountId"];
 	        this.isDuplicate = source["isDuplicate"];
+	        this.matchedTxId = source["matchedTxId"];
+	        this.matchedPayee = source["matchedPayee"];
 	        this.error = source["error"];
 	    }
 	}
@@ -1052,6 +1072,7 @@ export namespace vault {
 	    transactions: ParsedTransactionPreview[];
 	    errors: string[];
 	    duplicateCount: number;
+	    matchCount: number;
 	    validCount: number;
 	    currencyCode: string;
 	    extractedText?: string;
@@ -1065,6 +1086,7 @@ export namespace vault {
 	        this.transactions = this.convertValues(source["transactions"], ParsedTransactionPreview);
 	        this.errors = source["errors"];
 	        this.duplicateCount = source["duplicateCount"];
+	        this.matchCount = source["matchCount"];
 	        this.validCount = source["validCount"];
 	        this.currencyCode = source["currencyCode"];
 	        this.extractedText = source["extractedText"];
@@ -1267,6 +1289,7 @@ export namespace vault {
 	    budgetId: string;
 	    name: string;
 	    script: string;
+	    sortOrder: number;
 	    createdAt: string;
 	    updatedAt: string;
 	
@@ -1280,6 +1303,7 @@ export namespace vault {
 	        this.budgetId = source["budgetId"];
 	        this.name = source["name"];
 	        this.script = source["script"];
+	        this.sortOrder = source["sortOrder"];
 	        this.createdAt = source["createdAt"];
 	        this.updatedAt = source["updatedAt"];
 	    }
@@ -1349,6 +1373,50 @@ export namespace vault {
 		}
 	}
 	
+	export class ReconcileAccountRequest {
+	    budgetId: string;
+	    accountId: string;
+	    statementDate: string;
+	    statementBalanceMinor: number;
+	    categoryId?: string;
+	    memo?: string;
+	    createAdjustment: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ReconcileAccountRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.budgetId = source["budgetId"];
+	        this.accountId = source["accountId"];
+	        this.statementDate = source["statementDate"];
+	        this.statementBalanceMinor = source["statementBalanceMinor"];
+	        this.categoryId = source["categoryId"];
+	        this.memo = source["memo"];
+	        this.createAdjustment = source["createAdjustment"];
+	    }
+	}
+	export class ReconcileAccountResult {
+	    reconciledCount: number;
+	    previousClearedMinor: number;
+	    statementBalanceMinor: number;
+	    adjustmentMinor: number;
+	    adjustmentTxId?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ReconcileAccountResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.reconciledCount = source["reconciledCount"];
+	        this.previousClearedMinor = source["previousClearedMinor"];
+	        this.statementBalanceMinor = source["statementBalanceMinor"];
+	        this.adjustmentMinor = source["adjustmentMinor"];
+	        this.adjustmentTxId = source["adjustmentTxId"];
+	    }
+	}
 	export class ReportData {
 	    budgetId: string;
 	    currencyCode: string;

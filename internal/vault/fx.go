@@ -501,6 +501,159 @@ func (v *Vault) SetFXRate(currencyCode string, rateToBase float64) error {
 	return syncCanonicalFXRate(v.db, v.db, baseCurrency, cc, rateToBase)
 }
 
+// AddCurrency adds a tracked ISO 4217 currency to fx_rates (idempotent; if already present and rate == 0,
+// keeps its existing rate; if new and rate == 0, defaults to 1.0; if rate > 0, stores rate and syncs
+// canonical USD anchors).
+func (v *Vault) AddCurrency(budgetID, code string, rate float64) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.db == nil {
+		return ErrVaultLocked
+	}
+	cc, err := NormalizeCurrencyCode(code)
+	if err != nil {
+		return err
+	}
+	if math.IsNaN(rate) || math.IsInf(rate, 0) || rate < 0 {
+		return fmt.Errorf("invalid exchange rate: must be >= 0 and finite")
+	}
+
+	tx, err := v.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var baseCurrency string
+	budgetID = strings.TrimSpace(budgetID)
+	if budgetID != "" {
+		if err := tx.QueryRow(`SELECT currency_code FROM budgets WHERE id = ?`, budgetID).Scan(&baseCurrency); err != nil {
+			return fmt.Errorf("budget not found: %w", err)
+		}
+	} else {
+		_ = tx.QueryRow(`SELECT currency_code FROM budgets ORDER BY created_at ASC LIMIT 1`).Scan(&baseCurrency)
+	}
+	baseCurrency = strings.ToUpper(strings.TrimSpace(baseCurrency))
+	if baseCurrency == "" {
+		baseCurrency = "USD"
+	}
+
+	var existingRate float64
+	existsErr := tx.QueryRow(`SELECT rate_to_base FROM fx_rates WHERE upper(currency_code) = ?`, cc).Scan(&existingRate)
+	alreadyExists := existsErr == nil
+
+	effRate := rate
+	if effRate == 0 {
+		if cc == baseCurrency {
+			effRate = 1.0
+		} else if alreadyExists && ValidateFXRate(existingRate) == nil {
+			effRate = existingRate
+		} else {
+			effRate = 1.0
+		}
+	}
+	if cc == baseCurrency && math.Abs(effRate-1.0) > 1e-9 {
+		return fmt.Errorf("base currency (%s) exchange rate must remain 1.0", baseCurrency)
+	}
+	if err := ValidateFXRate(effRate); err != nil {
+		return err
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	if _, err := tx.Exec(`
+		INSERT OR REPLACE INTO fx_rates (currency_code, rate_to_base, updated_at)
+		VALUES (?, ?, ?)
+	`, cc, effRate, now); err != nil {
+		return err
+	}
+	if err := syncCanonicalFXRate(tx, tx, baseCurrency, cc, effRate); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// RemoveCurrency removes an unused non-base currency from fx_rates and canonical USD anchors.
+// Rejects removing the budget's active base currency or any currency still referenced by accounts or holdings.
+func (v *Vault) RemoveCurrency(budgetID, code string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.db == nil {
+		return ErrVaultLocked
+	}
+	cc, err := NormalizeCurrencyCode(code)
+	if err != nil {
+		return err
+	}
+
+	tx, err := v.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var baseCurrency string
+	budgetID = strings.TrimSpace(budgetID)
+	if budgetID != "" {
+		if err := tx.QueryRow(`SELECT currency_code FROM budgets WHERE id = ?`, budgetID).Scan(&baseCurrency); err != nil {
+			return fmt.Errorf("budget not found: %w", err)
+		}
+	} else {
+		_ = tx.QueryRow(`SELECT id, currency_code FROM budgets ORDER BY created_at ASC LIMIT 1`).Scan(&budgetID, &baseCurrency)
+	}
+	baseCurrency = strings.ToUpper(strings.TrimSpace(baseCurrency))
+	if baseCurrency != "" && strings.EqualFold(cc, baseCurrency) {
+		return fmt.Errorf("cannot remove %s: it is the active base currency", cc)
+	}
+
+	var accCount int
+	if budgetID != "" {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM accounts WHERE budget_id = ? AND upper(currency_code) = ?`, budgetID, cc).Scan(&accCount); err != nil {
+			return err
+		}
+	} else {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM accounts WHERE upper(currency_code) = ?`, cc).Scan(&accCount); err != nil {
+			return err
+		}
+	}
+	if accCount > 0 {
+		noun := "accounts"
+		if accCount == 1 {
+			noun = "account"
+		}
+		return fmt.Errorf("cannot remove %s: still used by %d %s", cc, accCount, noun)
+	}
+
+	var holdCount int
+	if budgetID != "" {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM investment_holdings WHERE budget_id = ? AND upper(currency_code) = ?`, budgetID, cc).Scan(&holdCount); err != nil {
+			return err
+		}
+	} else {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM investment_holdings WHERE upper(currency_code) = ?`, cc).Scan(&holdCount); err != nil {
+			return err
+		}
+	}
+	if holdCount > 0 {
+		noun := "holdings"
+		if holdCount == 1 {
+			noun = "holding"
+		}
+		return fmt.Errorf("cannot remove %s: still used by %d investment %s", cc, holdCount, noun)
+	}
+
+	res, err := tx.Exec(`DELETE FROM fx_rates WHERE upper(currency_code) = ?`, cc)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("currency %s is not tracked", cc)
+	}
+	if err := deleteCanonicalFXRate(tx, tx, cc); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // SetBaseCurrency changes the unified budget's Base Currency, re-normalizing all FX rates
 // so the new base currency equals 1.0 and converting stored monthly budget targets proportionally.
 func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {

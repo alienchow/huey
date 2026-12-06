@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"database/sql"
 	"fmt"
 	"strings"
 	"time"
@@ -286,21 +287,11 @@ func (v *Vault) DeleteScheduledTransaction(budgetID, id string) error {
 	return err
 }
 
-// EnterScheduledTransactionNow posts the scheduled item as an Uncleared transaction into the ledger
-// and atomically advances its date by its frequency (or deletes it if frequency == "Once").
-func (v *Vault) EnterScheduledTransactionNow(budgetID, id string) (*Transaction, error) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if v.db == nil {
-		return nil, ErrVaultLocked
-	}
+const maxScheduledCatchupIterations = 60
 
-	tx, err := v.db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-
+// enterScheduledTxOnceTx posts one occurrence of scheduled transaction id inside an active SQL tx
+// and advances its date (or deletes it when frequency == "Once").
+func enterScheduledTxOnceTx(tx *sql.Tx, budgetID, id string) (*Transaction, string, bool, error) {
 	var (
 		accountID, accName, accCur string
 		srcOnBudget                bool
@@ -326,12 +317,12 @@ func (v *Vault) EnterScheduledTransactionNow(budgetID, id string) (*Transaction,
 		&payeeName, &targetAccID,
 		&catID, &catName, &memo,
 	); err != nil {
-		return nil, fmt.Errorf("scheduled transaction not found: %w", err)
+		return nil, "", false, fmt.Errorf("scheduled transaction not found: %w", err)
 	}
 
 	nextDate, deleteAfter, err := AdvanceScheduledDate(date, freq)
 	if err != nil {
-		return nil, err
+		return nil, "", false, err
 	}
 
 	var baseCurrency string
@@ -375,11 +366,11 @@ func (v *Vault) EnterScheduledTransactionNow(budgetID, id string) (*Transaction,
 			}
 			cAmt, sRate, cRate, fxErr := resolveTransferFX(tx, baseCurrency, accCur, tCur, srcAmtMilli, 0, 0)
 			if fxErr != nil {
-				return nil, fxErr
+				return nil, "", false, fxErr
 			}
 			counterPayeeID, err := ensurePayeeTx(tx, budgetID, "Transfer : "+accName)
 			if err != nil {
-				return nil, err
+				return nil, "", false, err
 			}
 			transferAccID = targetAccID
 			transferTxID = uuid.NewString()
@@ -398,7 +389,7 @@ func (v *Vault) EnterScheduledTransactionNow(budgetID, id string) (*Transaction,
 					payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_transaction_id, exchange_rate, fx_rate
 				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Uncleared', '', ?, ?, ?, ?)
 			`, transferTxID, budgetID, targetAccID, date, cAmtMilli, cAmtMinor, targetDP, cBaseMinor, baseDP, counterPayeeID, counterCatID, memo, accountID, txID, cRate, counterFXToBase); err != nil {
-				return nil, err
+				return nil, "", false, err
 			}
 		}
 	}
@@ -409,21 +400,17 @@ func (v *Vault) EnterScheduledTransactionNow(budgetID, id string) (*Transaction,
 			payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_transaction_id, exchange_rate, fx_rate
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Uncleared', '', ?, ?, ?, ?)
 	`, txID, budgetID, accountID, date, srcAmtMilli, srcAmtMinor, srcDP, srcBaseMinor, baseDP, payeeID, srcCatID, memo, transferAccID, transferTxID, exchangeRate, srcFXToBase); err != nil {
-		return nil, err
+		return nil, "", false, err
 	}
 
 	if deleteAfter {
 		if _, err := tx.Exec(`DELETE FROM scheduled_transactions WHERE id = ? AND budget_id = ?`, id, budgetID); err != nil {
-			return nil, err
+			return nil, "", false, err
 		}
 	} else {
 		if _, err := tx.Exec(`UPDATE scheduled_transactions SET date = ? WHERE id = ? AND budget_id = ?`, nextDate, id, budgetID); err != nil {
-			return nil, err
+			return nil, "", false, err
 		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		return nil, err
 	}
 
 	return &Transaction{
@@ -450,5 +437,112 @@ func (v *Vault) EnterScheduledTransactionNow(budgetID, id string) (*Transaction,
 		ExchangeRate:      exchangeRate,
 		FXRate:            srcFXToBase,
 		TransferAmount:    transferAmount,
-	}, nil
+	}, nextDate, deleteAfter, nil
+}
+
+// EnterScheduledTransactionNow posts the scheduled item as an Uncleared transaction into the ledger
+// and atomically advances its date by its frequency (or deletes it if frequency == "Once").
+func (v *Vault) EnterScheduledTransactionNow(budgetID, id string) (*Transaction, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.db == nil {
+		return nil, ErrVaultLocked
+	}
+
+	tx, err := v.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	postedTx, _, _, err := enterScheduledTxOnceTx(tx, budgetID, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return postedTx, nil
+}
+
+// ProcessDueScheduledTransactions atomically posts all due occurrences (date <= asOfDate) of
+// scheduled transactions in budgetID, advancing recurring items (capped at 60 iterations per item)
+// and deleting "Once" items after posting. Returns the total count of newly posted transactions.
+func (v *Vault) ProcessDueScheduledTransactions(budgetID, asOfDate string) (int, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.db == nil {
+		return 0, ErrVaultLocked
+	}
+	budgetID = strings.TrimSpace(budgetID)
+	if budgetID == "" {
+		return 0, fmt.Errorf("budgetId is required")
+	}
+	asOfDate = strings.TrimSpace(asOfDate)
+	if asOfDate == "" {
+		asOfDate = time.Now().Format("2006-01-02")
+	} else if len(asOfDate) != 10 {
+		return 0, fmt.Errorf("invalid asOfDate %q: expected YYYY-MM-DD", asOfDate)
+	} else if _, err := time.Parse("2006-01-02", asOfDate); err != nil {
+		return 0, fmt.Errorf("invalid asOfDate %q: expected YYYY-MM-DD", asOfDate)
+	}
+
+	tx, err := v.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.Query(`
+		SELECT id, date
+		FROM scheduled_transactions
+		WHERE budget_id = ? AND date <= ?
+		ORDER BY date ASC, rowid ASC
+	`, budgetID, asOfDate)
+	if err != nil {
+		return 0, err
+	}
+	type dueItem struct {
+		id   string
+		date string
+	}
+	var items []dueItem
+	for rows.Next() {
+		var d dueItem
+		if err := rows.Scan(&d.id, &d.date); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		items = append(items, d)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+
+	if len(items) == 0 {
+		return 0, nil
+	}
+
+	posted := 0
+	for _, item := range items {
+		curDate := item.date
+		for iter := 0; iter < maxScheduledCatchupIterations && curDate != "" && curDate <= asOfDate; iter++ {
+			_, nextDate, deleteAfter, err := enterScheduledTxOnceTx(tx, budgetID, item.id)
+			if err != nil {
+				return 0, err
+			}
+			posted++
+			if deleteAfter || nextDate == "" || nextDate <= curDate {
+				break
+			}
+			curDate = nextDate
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return posted, nil
 }

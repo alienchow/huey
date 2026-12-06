@@ -59,6 +59,7 @@ type PriceFetcher struct {
 	BudgetID  string `json:"budgetId"`
 	Name      string `json:"name"`
 	Script    string `json:"script"`
+	SortOrder int    `json:"sortOrder"`
 	CreatedAt string `json:"createdAt"`
 	UpdatedAt string `json:"updatedAt"`
 }
@@ -422,7 +423,7 @@ func (v *Vault) ListPriceFetchers(budgetID string) ([]PriceFetcher, error) {
 	if budgetID == "" {
 		return nil, fmt.Errorf("budgetId is required")
 	}
-	rows, err := v.db.Query(`SELECT id, budget_id, name, script, created_at, updated_at FROM price_fetchers WHERE budget_id = ? ORDER BY name ASC, created_at ASC`, budgetID)
+	rows, err := v.db.Query(`SELECT id, budget_id, name, script, sort_order, created_at, updated_at FROM price_fetchers WHERE budget_id = ? ORDER BY sort_order ASC, lower(name) ASC, id ASC`, budgetID)
 	if err != nil {
 		return nil, err
 	}
@@ -430,7 +431,7 @@ func (v *Vault) ListPriceFetchers(budgetID string) ([]PriceFetcher, error) {
 	out := make([]PriceFetcher, 0)
 	for rows.Next() {
 		var p PriceFetcher
-		if err := rows.Scan(&p.ID, &p.BudgetID, &p.Name, &p.Script, &p.CreatedAt, &p.UpdatedAt); err != nil {
+		if err := rows.Scan(&p.ID, &p.BudgetID, &p.Name, &p.Script, &p.SortOrder, &p.CreatedAt, &p.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -465,19 +466,24 @@ func (v *Vault) SavePriceFetcher(budgetID, id, name, script string) (*PriceFetch
 	now := time.Now().UTC().Format(time.RFC3339)
 	if id == "" {
 		id = uuid.NewString()
-		if _, err := v.db.Exec(`INSERT INTO price_fetchers (id, budget_id, name, script, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`, id, budgetID, name, script, now, now); err != nil {
+		var sortOrder int
+		if err := v.db.QueryRow(`SELECT COALESCE(MAX(sort_order), -1) + 1 FROM price_fetchers WHERE budget_id = ?`, budgetID).Scan(&sortOrder); err != nil {
 			return nil, err
 		}
-		return &PriceFetcher{ID: id, BudgetID: budgetID, Name: name, Script: script, CreatedAt: now, UpdatedAt: now}, nil
+		if _, err := v.db.Exec(`INSERT INTO price_fetchers (id, budget_id, name, script, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, id, budgetID, name, script, sortOrder, now, now); err != nil {
+			return nil, err
+		}
+		return &PriceFetcher{ID: id, BudgetID: budgetID, Name: name, Script: script, SortOrder: sortOrder, CreatedAt: now, UpdatedAt: now}, nil
 	}
 	var createdAt string
-	if err := v.db.QueryRow(`SELECT created_at FROM price_fetchers WHERE id = ? AND budget_id = ?`, id, budgetID).Scan(&createdAt); err != nil {
+	var sortOrder int
+	if err := v.db.QueryRow(`SELECT created_at, sort_order FROM price_fetchers WHERE id = ? AND budget_id = ?`, id, budgetID).Scan(&createdAt, &sortOrder); err != nil {
 		return nil, fmt.Errorf("price fetcher not found")
 	}
 	if _, err := v.db.Exec(`UPDATE price_fetchers SET name = ?, script = ?, updated_at = ? WHERE id = ? AND budget_id = ?`, name, script, now, id, budgetID); err != nil {
 		return nil, err
 	}
-	return &PriceFetcher{ID: id, BudgetID: budgetID, Name: name, Script: script, CreatedAt: createdAt, UpdatedAt: now}, nil
+	return &PriceFetcher{ID: id, BudgetID: budgetID, Name: name, Script: script, SortOrder: sortOrder, CreatedAt: createdAt, UpdatedAt: now}, nil
 }
 
 // DeletePriceFetcher deletes a price fetcher, refusing when holdings still reference it.

@@ -5,6 +5,7 @@
  */
 
 import { escapeHtml, escapeAttr, formatMonthLabel, shiftMonth, currentYearMonth } from './format.js';
+import { closeActiveCustomSelect } from './custom_select.js';
 
 const MONTH_OPTIONS = [
   { val: '01', label: 'Jan' },
@@ -107,6 +108,7 @@ export function renderTimeframeTriggerHtml({
 let activePopoverCleanup = null;
 
 export function closeActiveTimeframePopover() {
+  closeActiveCustomSelect();
   if (typeof activePopoverCleanup === 'function') {
     const fn = activePopoverCleanup;
     activePopoverCleanup = null;
@@ -332,6 +334,7 @@ export function openTimeframePopover({
 
   const onOutsideClick = (e) => {
     if (popover.contains(e.target) || triggerEl.contains(e.target)) return;
+    if (e.target && typeof e.target.closest === 'function' && e.target.closest('.huey-select-popover')) return;
     closeActiveTimeframePopover();
   };
   const onKeyDown = (e) => {

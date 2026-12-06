@@ -2,6 +2,9 @@ package vault
 
 import (
 	"path/filepath"
+	"reflect"
+	"sort"
+	"sync"
 	"testing"
 )
 
@@ -174,5 +177,133 @@ func TestScheduledTransactionsCRUDAndEnterNow(t *testing.T) {
 	remaining, err := v.ListScheduledTransactions(b.ID, "")
 	if err != nil || len(remaining) != 0 {
 		t.Fatalf("expected 0 scheduled items after delete, got %+v err=%v", remaining, err)
+	}
+}
+
+func TestProcessDueScheduledTransactions_TimeTravelAndRace(t *testing.T) {
+	tmpDir := t.TempDir()
+	v, err := Create(filepath.Join(tmpDir, "sched-due"+VaultExtension), "sched-due-2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+
+	b, err := v.CreateBudget("Due Test", "USD", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc, err := v.CreateAccount(b.ID, "Checking", "Checking", "USD", true, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mc, err := v.CreateMasterCategory(b.ID, "Bills")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat, err := v.CreateCategory(b.ID, mc.ID, "Rent")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Monthly scheduled tx dated 2026-10-01 + Once scheduled tx dated 2026-11-15 + future Monthly dated 2027-02-01.
+	monthly, err := v.SaveScheduledTransaction(SaveScheduledTransactionRequest{
+		BudgetID: b.ID, AccountID: acc.ID, Date: "2026-10-01", Frequency: "Monthly",
+		Amount: -1500_000, PayeeName: "Landlord", CategoryID: cat.ID, Memo: "Monthly rent",
+	})
+	if err != nil {
+		t.Fatalf("SaveScheduledTransaction monthly: %v", err)
+	}
+	if _, err := v.SaveScheduledTransaction(SaveScheduledTransactionRequest{
+		BudgetID: b.ID, AccountID: acc.ID, Date: "2026-11-15", Frequency: "Once",
+		Amount: -85_000, PayeeName: "OneTime Fee", CategoryID: cat.ID, Memo: "Annual fee",
+	}); err != nil {
+		t.Fatalf("SaveScheduledTransaction once: %v", err)
+	}
+	if _, err := v.SaveScheduledTransaction(SaveScheduledTransactionRequest{
+		BudgetID: b.ID, AccountID: acc.ID, Date: "2027-02-01", Frequency: "Monthly",
+		Amount: -50_000, PayeeName: "Future Sub", CategoryID: cat.ID,
+	}); err != nil {
+		t.Fatalf("SaveScheduledTransaction future: %v", err)
+	}
+
+	// Invalid asOfDate rejected.
+	if _, err := v.ProcessDueScheduledTransactions(b.ID, "bad-date"); err == nil {
+		t.Fatalf("expected invalid asOfDate to fail")
+	}
+
+	// Time-travel to 2026-12-06: expect 4 newly posted transactions (10-01, 11-01, 12-01, 11-15).
+	posted, err := v.ProcessDueScheduledTransactions(b.ID, "2026-12-06")
+	if err != nil {
+		t.Fatalf("ProcessDueScheduledTransactions: %v", err)
+	}
+	if posted != 4 {
+		t.Fatalf("posted = %d, want 4", posted)
+	}
+
+	txList, err := v.ListTransactions(b.ID, acc.ID, "", "", 50, 0)
+	if err != nil {
+		t.Fatalf("ListTransactions: %v", err)
+	}
+	if txList.TotalCount != 4 {
+		t.Fatalf("register count = %d, want 4", txList.TotalCount)
+	}
+	gotDates := make([]string, len(txList.Transactions))
+	for i, tx := range txList.Transactions {
+		if tx.Cleared != "Uncleared" {
+			t.Fatalf("posted tx %s cleared=%q, want Uncleared", tx.ID, tx.Cleared)
+		}
+		gotDates[i] = tx.Date
+	}
+	sort.Strings(gotDates)
+	wantDates := []string{"2026-10-01", "2026-11-01", "2026-11-15", "2026-12-01"}
+	if !reflect.DeepEqual(gotDates, wantDates) {
+		t.Fatalf("posted dates = %v, want %v", gotDates, wantDates)
+	}
+
+	// Verify Once item deleted and Monthly item advanced to 2027-01-01 (future item untouched at 2027-02-01).
+	scheds, err := v.ListScheduledTransactions(b.ID, "")
+	if err != nil {
+		t.Fatalf("ListScheduledTransactions: %v", err)
+	}
+	if len(scheds) != 2 {
+		t.Fatalf("remaining scheduled len = %d, want 2: %+v", len(scheds), scheds)
+	}
+	if scheds[0].ID != monthly.ID || scheds[0].Date != "2027-01-01" {
+		t.Fatalf("monthly next date = %s (id=%s), want 2027-01-01 (id=%s)", scheds[0].Date, scheds[0].ID, monthly.ID)
+	}
+	if scheds[1].Date != "2027-02-01" {
+		t.Fatalf("future item date = %s, want 2027-02-01", scheds[1].Date)
+	}
+
+	// Idempotent re-run: 0 posted, zero duplicates.
+	again, err := v.ProcessDueScheduledTransactions(b.ID, "2026-12-06")
+	if err != nil {
+		t.Fatalf("second ProcessDueScheduledTransactions: %v", err)
+	}
+	if again != 0 {
+		t.Fatalf("second run posted = %d, want 0", again)
+	}
+
+	// Concurrent -race calls on 2027-01-01: total posted across all goroutines must be exactly 1.
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	totalConcurrent := 0
+	for g := 0; g < 6; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			n, err := v.ProcessDueScheduledTransactions(b.ID, "2027-01-01")
+			if err != nil {
+				t.Errorf("concurrent ProcessDueScheduledTransactions: %v", err)
+				return
+			}
+			mu.Lock()
+			totalConcurrent += n
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	if totalConcurrent != 1 {
+		t.Fatalf("concurrent total posted = %d, want exactly 1", totalConcurrent)
 	}
 }

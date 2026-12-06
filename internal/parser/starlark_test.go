@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -215,5 +217,57 @@ def parse(content, meta):
 	jres, err := RunStarlarkParser(jsonScript, []byte(`{"items":[{"d":"2026-12-05","a":-19.99,"p":"Cloud"}]}`), ParseMeta{Filename: "feed.json"}, RunOptions{})
 	if err != nil || len(jres.Rows) != 1 || jres.Rows[0].Amount != -19.99 || jres.Rows[0].Payee != "Cloud" {
 		t.Fatalf("json_parse failed: res=%+v err=%v", jres, err)
+	}
+}
+
+func TestXLSExtractionAndFallbacks(t *testing.T) {
+	// 1. Empty input returns empty string without error.
+	if txt, err := ExtractXLSText(nil); err != nil || txt != "" {
+		t.Fatalf("ExtractXLSText(nil) = (%q, %v), want (\"\", nil)", txt, err)
+	}
+
+	// 2. HTML-table .xls file without OLE2 magic header must remain raw text (is_xls = False).
+	htmlXLS := []byte(`<table><tr><td>2026-03-01</td><td>Coffee</td><td>-4.50</td></tr></table>`)
+	htmlScript := `
+def parse(content, meta):
+    if meta["is_xls"]:
+        fail("expected is_xls=False for HTML .xls")
+    table_rows = html_tables(content)
+    rows = []
+    for r in table_rows:
+        rows.append({"date": r[0], "payee": r[1], "amount": parse_amount(r[2])})
+    return rows
+`
+	hres, err := RunStarlarkParser(htmlScript, htmlXLS, ParseMeta{Filename: "export.xls"}, RunOptions{})
+	if err != nil || hres.IsXLS || len(hres.Rows) != 1 || hres.Rows[0].Amount != -4.50 {
+		t.Fatalf("HTML .xls fallback failed: res=%+v err=%v", hres, err)
+	}
+
+	// 3. Truncated / corrupt OLE2 magic bytes must fail cleanly without panicking.
+	corruptOLE2 := append(append([]byte(nil), ole2Magic...), []byte("not-a-real-biff8-workbook")...)
+	if _, err := ExtractXLSText(corruptOLE2); err == nil {
+		t.Fatal("expected error for corrupt OLE2 bytes")
+	}
+	if _, err := RunStarlarkParser(`def parse(c, m): return []`, corruptOLE2, ParseMeta{Filename: "bad.xls"}, RunOptions{}); err == nil {
+		t.Fatal("expected RunStarlarkParser error for corrupt OLE2 bytes")
+	}
+
+	// 4. Optional local real-world BIFF8 check when import/ACC_TXN_History_1796517538530.xls is present.
+	samplePath := filepath.Join("..", "..", "import", "ACC_TXN_History_1796517538530.xls")
+	if raw, err := os.ReadFile(samplePath); err == nil {
+		script := `
+def parse(content, meta):
+    if not meta["is_xls"]:
+        fail("expected is_xls=True for binary OLE2 .xls")
+    return []
+`
+		res, err := RunStarlarkParser(script, raw, ParseMeta{Filename: filepath.Base(samplePath)}, RunOptions{})
+		if err != nil {
+			t.Fatalf("RunStarlarkParser on real XLS failed: %v", err)
+		}
+		if !res.IsXLS || strings.TrimSpace(res.ExtractedText) == "" {
+			t.Fatalf("expected IsXLS=true and non-empty ExtractedText, got IsXLS=%v len=%d", res.IsXLS, len(res.ExtractedText))
+		}
+		t.Logf("Extracted XLS CSV (%d bytes):\n%s", len(res.ExtractedText), res.ExtractedText)
 	}
 }

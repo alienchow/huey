@@ -4,6 +4,10 @@ import {vault} from '../models';
 import {ynab4} from '../models';
 import {main} from '../models';
 
+export function AddCurrency(arg1:string,arg2:string,arg3:number):Promise<void>;
+
+export function ApproveImportMatch(arg1:string,arg2:string):Promise<vault.Transaction>;
+
 export function AutoBudgetMonth(arg1:string,arg2:string):Promise<vault.AutoBudgetResult>;
 
 export function BrowseNewVaultPath():Promise<string>;
@@ -12,7 +16,11 @@ export function BrowseVaultFile():Promise<string>;
 
 export function BrowseYNABFolder():Promise<string>;
 
+export function BulkApproveImportMatches(arg1:string,arg2:Array<string>):Promise<number>;
+
 export function BulkDeleteTransactions(arg1:string,arg2:Array<string>):Promise<number>;
+
+export function BulkRejectImportMatches(arg1:string,arg2:Array<string>):Promise<number>;
 
 export function BulkUpdateTransactions(arg1:string,arg2:Array<string>,arg3:vault.BulkTransactionPatch):Promise<number>;
 
@@ -61,6 +69,10 @@ export function DetectYNAB4():Promise<Array<ynab4.DetectedYNAB>>;
 export function EnterScheduledTransactionNow(arg1:string,arg2:string):Promise<vault.Transaction>;
 
 export function ExecuteImportParser(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string,arg6:boolean):Promise<vault.ImportExecuteResult>;
+
+export function ExecuteImportParserSelected(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string,arg6:boolean,arg7:Array<number>):Promise<vault.ImportExecuteResult>;
+
+export function ExportStarlarkFile(arg1:string,arg2:string):Promise<string>;
 
 export function FindDuplicatePayees(arg1:string):Promise<Array<vault.PayeeCluster>>;
 
@@ -118,13 +130,23 @@ export function PreviewImportParser(arg1:string,arg2:string,arg3:string,arg4:str
 
 export function PreviewYNAB4(arg1:string):Promise<ynab4.DetectedYNAB>;
 
+export function ProcessDueScheduledTransactions(arg1:string,arg2:string):Promise<number>;
+
+export function ReconcileAccount(arg1:vault.ReconcileAccountRequest):Promise<vault.ReconcileAccountResult>;
+
 export function RefreshFXRates():Promise<Array<vault.FXRate>>;
 
 export function RefreshHoldingPrices(arg1:string,arg2:string):Promise<vault.PriceRefreshResult>;
 
+export function RejectImportMatch(arg1:string,arg2:string):Promise<void>;
+
+export function RemoveCurrency(arg1:string,arg2:string):Promise<void>;
+
 export function RenamePayee(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function ReorderMasterCategory(arg1:string,arg2:string,arg3:number):Promise<void>;
+
+export function ReorderPlugin(arg1:string,arg2:string,arg3:string,arg4:number):Promise<void>;
 
 export function RestoreBackupSnapshot(arg1:string):Promise<void>;
 
@@ -159,6 +181,12 @@ export function SetCategoryTarget(arg1:string,arg2:string,arg3:any):Promise<void
 export function SetFXRate(arg1:string,arg2:number):Promise<void>;
 
 export function SetOverspendingHandling(arg1:string,arg2:string,arg3:string,arg4:string):Promise<void>;
+
+export function SetSubTransactionFlag(arg1:string,arg2:string,arg3:string):Promise<void>;
+
+export function SetTransactionFlag(arg1:string,arg2:string,arg3:string):Promise<void>;
+
+export function SortPlugins(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function TestAutomationHook(arg1:string,arg2:string,arg3:vault.AutomationTxEvent):Promise<vault.AutomationTestResult>;
 

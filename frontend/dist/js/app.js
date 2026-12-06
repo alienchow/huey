@@ -11,14 +11,18 @@ import { showToast, openNewBudgetModal, openAccountModal } from './ui.js';
 import { renderSplashScreen } from './splash.js';
 import { renderYNABBanner, openYNABImportModal } from './ynab_modal.js';
 import { createBudgetViewController } from './budget_view.js';
-import { createAccountsViewController } from './accounts_view.js';
+import { createAccountsViewController, closeActiveTxContextMenu } from './accounts_view.js';
 import { createReportsViewController } from './reports_view.js';
 import { createVaultViewController } from './vault_view.js';
 import { createParsersViewController } from './parsers_view.js';
 import { getTheme, initTheme, getMascotSrc } from './theme.js';
 import { closeActivePayeeAutocomplete } from './payee_autocomplete.js';
+import { initCustomSelects, closeActiveCustomSelect } from './custom_select.js';
+import { initHueyAnimations, triggerHueyHop } from './huey_anim.js';
 
 initTheme();
+initCustomSelects();
+initHueyAnimations();
 
 const STORAGE_KEY_MONTH = 'huey_active_month';
 const STORAGE_KEY_VIEW = 'huey_active_view';
@@ -357,6 +361,9 @@ async function enterUnlockedShell(vaultInfo, { newlyCreated = false, restored = 
   await loadBudgetsAndActiveData({ preferSaved: restored });
   renderShell();
   startLiveSync();
+  if (!restored) {
+    window.setTimeout(() => triggerHueyHop(), 140);
+  }
 
   // Right after unlocking/creating a vault, if classic legacy budget files were auto-detected
   // and the vault has no budgets yet (or newly created with unimported legacy budget files),
@@ -405,6 +412,14 @@ async function loadFXRates() {
   }
 }
 
+function localTodayISO() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 async function loadBudgetsAndActiveData({ preferSaved = false } = {}) {
   const [budgets] = await Promise.all([
     api.listBudgets(),
@@ -415,6 +430,14 @@ async function loadBudgetsAndActiveData({ preferSaved = false } = {}) {
 
   const active = getActiveBudget();
   if (active) {
+    try {
+      const posted = await api.processDueScheduledTransactions(active.id, localTodayISO());
+      if (posted > 0) {
+        showToast(`Posted ${posted} due scheduled transaction${posted === 1 ? '' : 's'}`, 'info');
+      }
+    } catch {
+      // non-fatal
+    }
     if (!preferSaved || !/^\d{4}-\d{2}$/.test(state.activeMonth)) {
       state.activeMonth = active.latestMonth || currentYearMonth();
     }
@@ -810,6 +833,7 @@ function bindSidebarEvents() {
     openAccountModal({
       account: null,
       currencyCode: budget.currencyCode,
+      fxRates: state.fxRates,
       onSave: async (payload) => {
         await api.createAccount(
           budget.id,
@@ -841,6 +865,8 @@ window.addEventListener('huey:theme-change', (ev) => {
 
 function renderActiveView() {
   closeActivePayeeAutocomplete();
+  closeActiveCustomSelect();
+  closeActiveTxContextMenu();
   viewRenderSeq += 1;
   const renderSeq = viewRenderSeq;
   const isStale = () => renderSeq !== viewRenderSeq;
@@ -1003,6 +1029,8 @@ function openGuidedYNABModal() {
 
 async function handleLockVault() {
   closeActivePayeeAutocomplete();
+  closeActiveCustomSelect();
+  closeActiveTxContextMenu();
   stopLiveSync();
   try {
     await api.lockVault();

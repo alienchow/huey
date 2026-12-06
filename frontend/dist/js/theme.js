@@ -34,6 +34,13 @@ export const THEMES = [
     swatches: ['#F5F3EC', '#1E3A2F', '#1F6E4A', '#DDE5DD'],
     mascotSrc: 'assets/huey_forest.png',
   },
+  {
+    id: 'silicon_valley',
+    name: 'Silicon Valley',
+    subtitle: 'Sunlit California cream, highway blue & sandstone',
+    swatches: ['#FAF7F2', '#F2EFE9', '#1A73E8', '#1E8E3E'],
+    mascotSrc: 'assets/huey_silicon_valley.png',
+  },
 ];
 
 const VALID_THEME_IDS = new Set(THEMES.map((t) => t.id));

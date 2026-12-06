@@ -50,6 +50,7 @@ func main() {
 		Height:           900,
 		MinWidth:         1024,
 		MinHeight:        700,
+		WindowStartState: options.Maximised,
 		BackgroundColour: &options.RGBA{R: 247, G: 247, B: 245, A: 255},
 		AssetServer: &assetserver.Options{
 			Assets: assets,
@@ -922,6 +923,24 @@ func dispatchRPC(app *App, method string, args []json.RawMessage) (any, int, err
 		res, err := app.EnterScheduledTransactionNow(bid, id)
 		return res, http.StatusBadRequest, err
 
+	case "ProcessDueScheduledTransactions":
+		if len(args) < 1 || len(args) > 2 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 2, len(args))
+		}
+		bid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		asOfDate := ""
+		if len(args) == 2 {
+			asOfDate, err = decodeArg[string](args, 1)
+			if err != nil {
+				return nil, http.StatusBadRequest, err
+			}
+		}
+		res, err := app.ProcessDueScheduledTransactions(bid, asOfDate)
+		return res, http.StatusBadRequest, err
+
 	case "GetReport":
 		if len(args) != 3 {
 			return nil, http.StatusBadRequest, errInvalidArgs(method, 3, len(args))
@@ -1324,8 +1343,8 @@ func dispatchRPC(app *App, method string, args []json.RawMessage) (any, int, err
 		res, err := app.PreviewImportParser(bid, pid, scriptOv, accID, fname, b64)
 		return res, http.StatusBadRequest, err
 
-	case "ExecuteImportParser":
-		if len(args) != 6 {
+	case "ExecuteImportParser", "ExecuteImportParserSelected":
+		if len(args) < 6 || len(args) > 7 {
 			return nil, http.StatusBadRequest, errInvalidArgs(method, 6, len(args))
 		}
 		bid, err := decodeArg[string](args, 0)
@@ -1352,7 +1371,14 @@ func dispatchRPC(app *App, method string, args []json.RawMessage) (any, int, err
 		if err != nil {
 			return nil, http.StatusBadRequest, err
 		}
-		res, err := app.ExecuteImportParser(bid, pid, accID, fname, b64, skipDups)
+		var selected []int
+		if len(args) == 7 {
+			selected, err = decodeArg[[]int](args, 6)
+			if err != nil {
+				return nil, http.StatusBadRequest, err
+			}
+		}
+		res, err := app.ExecuteImportParserSelected(bid, pid, accID, fname, b64, skipDups, selected)
 		return res, http.StatusBadRequest, err
 
 	case "BulkUpdateTransactions":
@@ -1677,6 +1703,202 @@ func dispatchRPC(app *App, method string, args []json.RawMessage) (any, int, err
 			return nil, http.StatusBadRequest, err
 		}
 		return nil, http.StatusBadRequest, app.ReorderMasterCategory(bid, mid, idx)
+
+	case "ApproveImportMatch":
+		if len(args) != 2 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 2, len(args))
+		}
+		bid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		txID, err := decodeArg[string](args, 1)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		res, err := app.ApproveImportMatch(bid, txID)
+		return res, http.StatusBadRequest, err
+
+	case "RejectImportMatch":
+		if len(args) != 2 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 2, len(args))
+		}
+		bid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		txID, err := decodeArg[string](args, 1)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		return nil, http.StatusBadRequest, app.RejectImportMatch(bid, txID)
+
+	case "BulkApproveImportMatches":
+		if len(args) != 2 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 2, len(args))
+		}
+		bid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		ids, err := decodeArg[[]string](args, 1)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		res, err := app.BulkApproveImportMatches(bid, ids)
+		return res, http.StatusBadRequest, err
+
+	case "BulkRejectImportMatches":
+		if len(args) != 2 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 2, len(args))
+		}
+		bid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		ids, err := decodeArg[[]string](args, 1)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		res, err := app.BulkRejectImportMatches(bid, ids)
+		return res, http.StatusBadRequest, err
+
+	case "AddCurrency":
+		if len(args) < 2 || len(args) > 3 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 3, len(args))
+		}
+		bid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		code, err := decodeArg[string](args, 1)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		rate := 0.0
+		if len(args) == 3 {
+			rate, err = decodeArg[float64](args, 2)
+			if err != nil {
+				return nil, http.StatusBadRequest, err
+			}
+		}
+		return nil, http.StatusBadRequest, app.AddCurrency(bid, code, rate)
+
+	case "RemoveCurrency":
+		if len(args) != 2 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 2, len(args))
+		}
+		bid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		code, err := decodeArg[string](args, 1)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		return nil, http.StatusBadRequest, app.RemoveCurrency(bid, code)
+
+	case "ReconcileAccount":
+		if len(args) != 1 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 1, len(args))
+		}
+		req, err := decodeArg[vault.ReconcileAccountRequest](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		res, err := app.ReconcileAccount(req)
+		return res, http.StatusBadRequest, err
+
+	case "ExportStarlarkFile":
+		if len(args) != 2 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 2, len(args))
+		}
+		fn, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		content, err := decodeArg[string](args, 1)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		res, err := app.ExportStarlarkFile(fn, content)
+		return res, http.StatusBadRequest, err
+
+	case "ReorderPlugin":
+		if len(args) != 4 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 4, len(args))
+		}
+		bid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		pluginType, err := decodeArg[string](args, 1)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		pluginID, err := decodeArg[string](args, 2)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		targetIndex, err := decodeArg[int](args, 3)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		return nil, http.StatusBadRequest, app.ReorderPlugin(bid, pluginType, pluginID, targetIndex)
+
+	case "SortPlugins":
+		if len(args) != 3 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 3, len(args))
+		}
+		bid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		pluginType, err := decodeArg[string](args, 1)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		direction, err := decodeArg[string](args, 2)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		return nil, http.StatusBadRequest, app.SortPlugins(bid, pluginType, direction)
+
+	case "SetTransactionFlag":
+		if len(args) != 3 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 3, len(args))
+		}
+		bid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		txID, err := decodeArg[string](args, 1)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		flagVal, err := decodeArg[string](args, 2)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		return nil, http.StatusBadRequest, app.SetTransactionFlag(bid, txID, flagVal)
+
+	case "SetSubTransactionFlag":
+		if len(args) != 3 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 3, len(args))
+		}
+		bid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		subTxID, err := decodeArg[string](args, 1)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		flagVal, err := decodeArg[string](args, 2)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		return nil, http.StatusBadRequest, app.SetSubTransactionFlag(bid, subTxID, flagVal)
 
 	default:
 		return nil, http.StatusNotFound, fmt.Errorf("unknown RPC method %q", method)

@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/dslipak/pdf"
+	"github.com/shakinm/xlsReader/xls"
 	"go.starlark.net/starlark"
 	"go.starlark.net/syntax"
 	"golang.org/x/net/html"
@@ -39,6 +40,7 @@ type ParseMeta struct {
 	Filename        string
 	Ext             string
 	IsPDF           bool
+	IsXLS           bool
 	AccountName     string
 	AccountCurrency string
 }
@@ -56,12 +58,13 @@ type RawParsedRow struct {
 	Error      string
 }
 
-// RunResult holds the parsed rows, any script/row errors, and extracted text (e.g. from PDF).
+// RunResult holds the parsed rows, any script/row errors, and extracted text (e.g. from PDF or XLS).
 type RunResult struct {
 	Rows          []RawParsedRow
 	Errors        []string
 	ExtractedText string
 	IsPDF         bool
+	IsXLS         bool
 }
 
 // ValidateScript checks that a Starlark script compiles cleanly and defines `parse`.
@@ -170,6 +173,83 @@ func ExtractPDFText(raw []byte) (text string, err error) {
 	return "", nil
 }
 
+var ole2Magic = []byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1}
+
+const maxXLSCols = 256
+
+// ExtractXLSText extracts all rows of the first worksheet of a binary BIFF8 (.xls / OLE2)
+// workbook into standard RFC 4180 CSV text using pure-Go parsing (zero CGo).
+func ExtractXLSText(raw []byte) (text string, err error) {
+	if len(raw) == 0 {
+		return "", nil
+	}
+	if len(raw) > MaxDecodedInputBytes {
+		return "", fmt.Errorf("XLS exceeds maximum size (%d MiB)", MaxDecodedInputBytes/(1024*1024))
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("malformed XLS: %v", r)
+		}
+	}()
+
+	wb, err := xls.OpenReader(bytes.NewReader(raw))
+	if err != nil {
+		return "", fmt.Errorf("parse XLS: %w", err)
+	}
+	if wb.GetNumberSheets() == 0 {
+		return "", nil
+	}
+	sheet, err := wb.GetSheet(0)
+	if err != nil || sheet == nil {
+		if err != nil {
+			return "", fmt.Errorf("read XLS sheet 0: %w", err)
+		}
+		return "", nil
+	}
+
+	var buf bytes.Buffer
+	cw := csv.NewWriter(&buf)
+
+	numRows := sheet.GetNumberRows()
+	if numRows > MaxParsedRows {
+		numRows = MaxParsedRows
+	}
+	for r := 0; r < numRows; r++ {
+		row, rerr := sheet.GetRow(r)
+		if rerr != nil || row == nil {
+			continue
+		}
+		cols := row.GetCols()
+		if len(cols) > maxXLSCols {
+			cols = cols[:maxXLSCols]
+		}
+		// Trim trailing empty cells so CSV rows stay clean.
+		lastNonEmpty := -1
+		record := make([]string, len(cols))
+		for c, cell := range cols {
+			if cell == nil {
+				continue
+			}
+			val := cell.GetString()
+			record[c] = val
+			if strings.TrimSpace(val) != "" {
+				lastNonEmpty = c
+			}
+		}
+		if lastNonEmpty < 0 {
+			continue
+		}
+		if err := cw.Write(record[:lastNonEmpty+1]); err != nil {
+			return "", fmt.Errorf("encode XLS CSV row %d: %w", r, err)
+		}
+	}
+	cw.Flush()
+	if err := cw.Error(); err != nil {
+		return "", fmt.Errorf("flush XLS CSV: %w", err)
+	}
+	return buf.String(), nil
+}
+
 // RunStarlarkParser executes a sandboxed Starlark parser script against raw file bytes.
 func RunStarlarkParser(script string, rawBytes []byte, meta ParseMeta, opts RunOptions) (*RunResult, error) {
 	if strings.TrimSpace(script) == "" {
@@ -188,18 +268,28 @@ func RunStarlarkParser(script string, rawBytes []byte, meta ParseMeta, opts RunO
 	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(strings.TrimSpace(meta.Filename)), "."))
 	meta.Ext = ext
 	isPDF := ext == "pdf" || bytes.HasPrefix(bytes.TrimSpace(rawBytes), []byte("%PDF-"))
+	isXLS := !isPDF && bytes.HasPrefix(rawBytes, ole2Magic)
 	meta.IsPDF = isPDF
+	meta.IsXLS = isXLS
 
 	var contentStr string
 	var extractedText string
-	if isPDF {
+	switch {
+	case isPDF:
 		txt, err := ExtractPDFText(rawBytes)
 		if err != nil {
 			return nil, fmt.Errorf("PDF text extraction failed: %w", err)
 		}
 		contentStr = txt
 		extractedText = txt
-	} else {
+	case isXLS:
+		txt, err := ExtractXLSText(rawBytes)
+		if err != nil {
+			return nil, fmt.Errorf("XLS extraction failed: %w", err)
+		}
+		contentStr = txt
+		extractedText = txt
+	default:
 		// Strip UTF-8 BOM if present.
 		rawBytes = bytes.TrimPrefix(rawBytes, []byte{0xEF, 0xBB, 0xBF})
 		contentStr = string(rawBytes)
@@ -233,10 +323,11 @@ func RunStarlarkParser(script string, rawBytes []byte, meta ParseMeta, opts RunO
 		return nil, fmt.Errorf("'parse' must be a callable function")
 	}
 
-	metaDict := starlark.NewDict(5)
+	metaDict := starlark.NewDict(6)
 	_ = metaDict.SetKey(starlark.String("filename"), starlark.String(meta.Filename))
 	_ = metaDict.SetKey(starlark.String("ext"), starlark.String(meta.Ext))
 	_ = metaDict.SetKey(starlark.String("is_pdf"), starlark.Bool(meta.IsPDF))
+	_ = metaDict.SetKey(starlark.String("is_xls"), starlark.Bool(meta.IsXLS))
 	_ = metaDict.SetKey(starlark.String("account_name"), starlark.String(meta.AccountName))
 	_ = metaDict.SetKey(starlark.String("account_currency"), starlark.String(meta.AccountCurrency))
 	metaDict.Freeze()
@@ -256,6 +347,7 @@ func RunStarlarkParser(script string, rawBytes []byte, meta ParseMeta, opts RunO
 		Errors:        make([]string, 0),
 		ExtractedText: extractedText,
 		IsPDF:         isPDF,
+		IsXLS:         isXLS,
 	}
 
 	iter := iterable.Iterate()

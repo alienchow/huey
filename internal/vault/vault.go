@@ -32,7 +32,7 @@ const (
 	SaltExtension     = ".salt"
 	EnvWorkspaceDir   = "HUEY_WORKSPACE_DIR"
 	MetaAppID         = "huey-finance"
-	SchemaVersion     = "14"
+	SchemaVersion     = "17"
 	CipherLabel       = "Adiantum (XChaCha12-AES-NH-Poly1305) · Argon2id"
 	kdfSaltDomain     = "huey-finance-vault-v1"
 	saltSizeBytes     = 32
@@ -1013,9 +1013,15 @@ func (v *Vault) ensureSchemaMigrations() error {
 		hasAllocationMode, err2h := columnExists(v.db, "accounts", "allocation_mode")
 		hasPriceFetchers, err2i := columnExists(v.db, "price_fetchers", "script")
 		hasCatHoldingIdx, err2j := indexExists(v.db, "idx_holdings_budget_category")
+		hasMatchedTxID, err2k := columnExists(v.db, "transactions", "matched_tx_id")
+		hasMatchedTxIdx, err2l := indexExists(v.db, "idx_tx_budget_matched")
+		hasParserSortOrder, err2m := columnExists(v.db, "import_parsers", "sort_order")
+		hasHookSortOrder, err2n := columnExists(v.db, "automation_hooks", "sort_order")
+		hasPriceFetcherSortOrder, err2o := columnExists(v.db, "price_fetchers", "sort_order")
+		hasSubTxFlag, err2p := columnExists(v.db, "sub_transactions", "flag")
 		var nonCentMB int
 		err3 := v.db.QueryRow(`SELECT COUNT(*) FROM monthly_budgets WHERE (budgeted % 10) != 0 OR (budgeted != 0 AND budgeted_minor = 0)`).Scan(&nonCentMB)
-		if err0 == nil && err0b == nil && err0c == nil && err1 == nil && err2 == nil && err2b == nil && err2c == nil && err2d == nil && err2e == nil && err2f == nil && err2g == nil && err2h == nil && err2i == nil && err2j == nil && err3 == nil && hasFX && hasBaseMinor && hasExtID && hasFormula && hasUnits && hasParserScript && hasCatTarget && hasAutofillMode && hasAutofillAvg && hasTxAccMinorIdx && hasValuationMode && hasAllocationMode && hasPriceFetchers && hasCatHoldingIdx && nonCentMB == 0 {
+		if err0 == nil && err0b == nil && err0c == nil && err1 == nil && err2 == nil && err2b == nil && err2c == nil && err2d == nil && err2e == nil && err2f == nil && err2g == nil && err2h == nil && err2i == nil && err2j == nil && err2k == nil && err2l == nil && err2m == nil && err2n == nil && err2o == nil && err2p == nil && err3 == nil && hasFX && hasBaseMinor && hasExtID && hasFormula && hasUnits && hasParserScript && hasCatTarget && hasAutofillMode && hasAutofillAvg && hasTxAccMinorIdx && hasValuationMode && hasAllocationMode && hasPriceFetchers && hasCatHoldingIdx && hasMatchedTxID && hasMatchedTxIdx && hasParserSortOrder && hasHookSortOrder && hasPriceFetcherSortOrder && hasSubTxFlag && nonCentMB == 0 {
 			return nil
 		}
 	}
@@ -1109,7 +1115,7 @@ func (v *Vault) ensureSchemaMigrations() error {
 	var nonCentMB int
 	_ = v.db.QueryRow(`SELECT COUNT(*) FROM monthly_budgets WHERE (budgeted % 10) != 0 OR (budgeted != 0 AND budgeted_minor = 0)`).Scan(&nonCentMB)
 
-	if !hadFXRate || !hadTxBaseMinor || (currentSchema != "5" && currentSchema != "6" && currentSchema != "7" && currentSchema != "8" && currentSchema != "9" && currentSchema != "10" && currentSchema != "11" && currentSchema != "12" && currentSchema != "13" && currentSchema != SchemaVersion) || nonCentMB > 0 {
+	if !hadFXRate || !hadTxBaseMinor || (currentSchema != "5" && currentSchema != "6" && currentSchema != "7" && currentSchema != "8" && currentSchema != "9" && currentSchema != "10" && currentSchema != "11" && currentSchema != "12" && currentSchema != "13" && currentSchema != "14" && currentSchema != "15" && currentSchema != "16" && currentSchema != SchemaVersion) || nonCentMB > 0 {
 		if err := v.migrateToExactMinorUnits(); err != nil {
 			return err
 		}
@@ -1145,6 +1151,7 @@ func (v *Vault) migrateToSchemaV14(currentSchema string) error {
 		{"investment_holdings", "units", "REAL NOT NULL DEFAULT 0"},
 		{"investment_holdings", "unit_price_minor", "INTEGER NOT NULL DEFAULT 0"},
 		{"transactions", "external_id", "TEXT NOT NULL DEFAULT ''"},
+		{"transactions", "matched_tx_id", "TEXT NOT NULL DEFAULT ''"},
 		{"categories", "target_amount_minor", "INTEGER DEFAULT NULL"},
 		{"categories", "autofill_mode", "TEXT NOT NULL DEFAULT ''"},
 		{"categories", "autofill_avg_months", "INTEGER NOT NULL DEFAULT 0"},
@@ -1156,6 +1163,11 @@ func (v *Vault) migrateToSchemaV14(currentSchema string) error {
 		{"investment_holdings", "price_updated_at", "TEXT NOT NULL DEFAULT ''"},
 		{"investment_holdings", "price_error", "TEXT NOT NULL DEFAULT ''"},
 		{"accounts", "allocation_mode", "TEXT NOT NULL DEFAULT 'holdings_valued'"},
+		{"import_parsers", "sort_order", "INTEGER NOT NULL DEFAULT 0"},
+		{"automation_hooks", "sort_order", "INTEGER NOT NULL DEFAULT 0"},
+		{"price_fetchers", "sort_order", "INTEGER NOT NULL DEFAULT 0"},
+		{"transactions", "flag", "TEXT NOT NULL DEFAULT ''"},
+		{"sub_transactions", "flag", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := ensureColumnExists(v.db, col.table, col.name, col.def); err != nil {
 			return err
@@ -1548,7 +1560,8 @@ CREATE TABLE IF NOT EXISTS transactions (
 	transfer_transaction_id TEXT NOT NULL DEFAULT '',
 	exchange_rate REAL NOT NULL DEFAULT 1.0,
 	fx_rate REAL NOT NULL DEFAULT 1.0,
-	external_id TEXT NOT NULL DEFAULT ''
+	external_id TEXT NOT NULL DEFAULT '',
+	matched_tx_id TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_tx_budget_date ON transactions(budget_id, date DESC);
 CREATE INDEX IF NOT EXISTS idx_tx_account_date ON transactions(account_id, date DESC);
@@ -1564,6 +1577,7 @@ CREATE TABLE IF NOT EXISTS sub_transactions (
 	base_amount_minor INTEGER NOT NULL DEFAULT 0,
 	base_decimal_places INTEGER NOT NULL DEFAULT 2,
 	memo TEXT NOT NULL DEFAULT '',
+	flag TEXT NOT NULL DEFAULT '',
 	payee_id TEXT NOT NULL DEFAULT '',
 	transfer_account_id TEXT NOT NULL DEFAULT '',
 	transfer_transaction_id TEXT NOT NULL DEFAULT '',
@@ -1594,6 +1608,7 @@ CREATE TABLE IF NOT EXISTS price_fetchers (
 	budget_id TEXT NOT NULL REFERENCES budgets(id) ON DELETE CASCADE,
 	name TEXT NOT NULL,
 	script TEXT NOT NULL DEFAULT '',
+	sort_order INTEGER NOT NULL DEFAULT 0,
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL
 );
@@ -1609,6 +1624,7 @@ CREATE TABLE IF NOT EXISTS automation_hooks (
 	script TEXT NOT NULL DEFAULT '',
 	enabled INTEGER NOT NULL DEFAULT 1,
 	priority INTEGER NOT NULL DEFAULT 100,
+	sort_order INTEGER NOT NULL DEFAULT 0,
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL
 );
@@ -1624,6 +1640,7 @@ CREATE TABLE IF NOT EXISTS import_parsers (
 	account_id TEXT NOT NULL DEFAULT '',
 	file_types TEXT NOT NULL DEFAULT 'csv,html,pdf',
 	script TEXT NOT NULL DEFAULT '',
+	sort_order INTEGER NOT NULL DEFAULT 0,
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL
 );
@@ -1684,6 +1701,7 @@ func execPostMigrationIndexes(db *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS idx_tx_budget_payee_date ON transactions(budget_id, payee_id, date)`,
 		`CREATE INDEX IF NOT EXISTS idx_subtx_payee_tx ON sub_transactions(payee_id, transaction_id)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_holdings_budget_category ON investment_holdings(budget_id, category_id) WHERE category_id != ''`,
+		`CREATE INDEX IF NOT EXISTS idx_tx_budget_matched ON transactions(budget_id, matched_tx_id) WHERE matched_tx_id != ''`,
 	} {
 		if _, err := db.Exec(idxDDL); err != nil {
 			return err

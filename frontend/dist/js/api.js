@@ -99,6 +99,8 @@ export const api = {
   listFXRates: () => callRPC('ListFXRates'),
   setFXRate: (currencyCode, rateToBase) => callRPC('SetFXRate', currencyCode, rateToBase),
   refreshFXRates: () => callRPC('RefreshFXRates'),
+  addCurrency: (budgetID, code, rate = 0) => callRPC('AddCurrency', budgetID, code, rate),
+  removeCurrency: (budgetID, code) => callRPC('RemoveCurrency', budgetID, code),
 
   // Monthly Envelope Budget
   getBudgetMonth: (budgetID, month) => callRPC('GetBudgetMonth', budgetID, month),
@@ -145,11 +147,21 @@ export const api = {
   saveTransaction: (req) => callRPC('SaveTransaction', req),
   updateTransactionFXRate: (txID, fxRate) => callRPC('UpdateTransactionFXRate', txID, fxRate),
   toggleCleared: (budgetID, txID) => callRPC('ToggleCleared', budgetID, txID),
+  setTransactionFlag: (budgetID, txID, flag) => callRPC('SetTransactionFlag', budgetID, txID, flag),
+  setSubTransactionFlag: (budgetID, subTxID, flag) => callRPC('SetSubTransactionFlag', budgetID, subTxID, flag),
   deleteTransaction: (budgetID, txID) => callRPC('DeleteTransaction', budgetID, txID),
   bulkUpdateTransactions: (budgetID, txIDs, patch) =>
     callRPC('BulkUpdateTransactions', budgetID, txIDs, patch),
   bulkDeleteTransactions: (budgetID, txIDs) =>
     callRPC('BulkDeleteTransactions', budgetID, txIDs),
+  approveImportMatch: (budgetID, importedTxID) =>
+    callRPC('ApproveImportMatch', budgetID, importedTxID),
+  rejectImportMatch: (budgetID, importedTxID) =>
+    callRPC('RejectImportMatch', budgetID, importedTxID),
+  bulkApproveImportMatches: (budgetID, importedTxIDs) =>
+    callRPC('BulkApproveImportMatches', budgetID, importedTxIDs),
+  bulkRejectImportMatches: (budgetID, importedTxIDs) =>
+    callRPC('BulkRejectImportMatches', budgetID, importedTxIDs),
 
   // Payee Manager
   listPayeesWithStats: (budgetID) => callRPC('ListPayeesWithStats', budgetID),
@@ -163,12 +175,15 @@ export const api = {
     callRPC('DeleteUnusedPayee', budgetID, payeeID),
 
   // Scheduled Transactions
+  reconcileAccount: (req) => callRPC('ReconcileAccount', req),
   listScheduledTransactions: (budgetID, accountID = '') =>
     callRPC('ListScheduledTransactions', budgetID, accountID),
   saveScheduledTransaction: (req) => callRPC('SaveScheduledTransaction', req),
   deleteScheduledTransaction: (budgetID, id) => callRPC('DeleteScheduledTransaction', budgetID, id),
   enterScheduledTransactionNow: (budgetID, id) =>
     callRPC('EnterScheduledTransactionNow', budgetID, id),
+  processDueScheduledTransactions: (budgetID, asOfDate = '') =>
+    callRPC('ProcessDueScheduledTransactions', budgetID, asOfDate),
 
   // Analytics / Reports
   getReport: (budgetID, startMonth = '', endMonth = '') =>
@@ -213,6 +228,8 @@ export const api = {
     callRPC('PreviewImportParser', budgetID, parserID, scriptOverride, accountID, filename, contentBase64),
   executeImportParser: (budgetID, parserID, accountID, filename, contentBase64, skipDuplicates = true) =>
     callRPC('ExecuteImportParser', budgetID, parserID, accountID, filename, contentBase64, skipDuplicates),
+  executeImportParserSelected: (budgetID, parserID, accountID, filename, contentBase64, skipDuplicates = true, selectedRowIndexes = []) =>
+    callRPC('ExecuteImportParserSelected', budgetID, parserID, accountID, filename, contentBase64, skipDuplicates, selectedRowIndexes),
 
   // Event-Driven Starlark Automation Hooks
   listAutomationHooks: (budgetID) =>
@@ -225,4 +242,10 @@ export const api = {
     callRPC('ToggleAutomationHook', budgetID, id, enabled),
   testAutomationHook: (budgetID, script, sampleTx) =>
     callRPC('TestAutomationHook', budgetID, script, sampleTx),
+  exportStarlarkFile: (defaultFilename, content) =>
+    callRPC('ExportStarlarkFile', defaultFilename, content),
+  reorderPlugin: (budgetID, pluginType, pluginID, targetIndex) =>
+    callRPC('ReorderPlugin', budgetID, pluginType, pluginID, targetIndex),
+  sortPlugins: (budgetID, pluginType, direction) =>
+    callRPC('SortPlugins', budgetID, pluginType, direction),
 };

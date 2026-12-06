@@ -5,6 +5,7 @@
 
 import { escapeHtml, escapeAttr, parseMoneyToMilliunits, milliunitsToDecimalInput } from './format.js';
 import { closeActivePayeeAutocomplete } from './payee_autocomplete.js';
+import { closeActiveCustomSelect } from './custom_select.js';
 
 let activeModalClose = null;
 let keydownBound = false;
@@ -89,6 +90,7 @@ export function openModal(opts) {
   const close = () => {
     if (card && !card.isConnected) return;
     closeActivePayeeAutocomplete();
+    closeActiveCustomSelect();
     root.classList.add('hidden');
     root.innerHTML = '';
     activeModalClose = null;
@@ -118,6 +120,9 @@ export function openModal(opts) {
     const closeBtn = root.querySelector('[data-modal-close]');
     if (backdrop) backdrop.addEventListener('click', close);
     if (closeBtn) closeBtn.addEventListener('click', close);
+    root.querySelectorAll('[data-modal-cancel]').forEach((btn) => {
+      btn.addEventListener('click', close);
+    });
   }
 
   if (!keydownBound) {
@@ -138,6 +143,8 @@ export function openModal(opts) {
 }
 
 export function closeModal() {
+  closeActivePayeeAutocomplete();
+  closeActiveCustomSelect();
   const root = document.getElementById('modal-root');
   if (!root) return;
   root.classList.add('hidden');
@@ -145,35 +152,86 @@ export function closeModal() {
   activeModalClose = null;
 }
 
-export function confirmDialog({ title, kicker = 'CONFIRM ACTION', message, confirmLabel = 'Confirm', danger = false, testId = 'confirm-modal' }) {
+export function confirmDialog({ title, kicker = 'CONFIRM ACTION', message, confirmLabel = 'Confirm', cancelLabel = 'Cancel', danger = false, testId = 'confirm-modal' }) {
   return new Promise((resolve) => {
     let settled = false;
-    const finish = (val, close) => {
+    const root = document.getElementById('modal-root');
+    const hasExistingModal = Boolean(root && !root.classList.contains('hidden') && root.querySelector('.modal-card'));
+
+    const overlay = document.createElement('div');
+    overlay.className = hasExistingModal ? 'modal-root modal-root-stacked' : 'modal-root';
+    overlay.innerHTML = `
+      <div class="modal-backdrop" data-confirm-backdrop></div>
+      <div class="modal-card modal-sm" data-testid="${escapeAttr(testId)}">
+        <div class="modal-header">
+          <div class="modal-title-group">
+            ${kicker ? `<div class="micro-label">${escapeHtml(kicker)}</div>` : ''}
+            <h2 class="modal-title">${escapeHtml(title)}</h2>
+          </div>
+          <button type="button" class="icon-btn modal-close-btn" data-confirm-close aria-label="Close">×</button>
+        </div>
+        <div class="modal-body"><p class="modal-copy">${escapeHtml(message)}</p></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-confirm-cancel data-testid="confirm-cancel-btn">${escapeHtml(cancelLabel)}</button>
+          <button type="button" class="btn ${danger ? 'btn-danger' : 'btn-primary'}" data-confirm-ok data-testid="confirm-ok-btn">${escapeHtml(confirmLabel)}</button>
+        </div>
+      </div>
+    `;
+
+    const prevModalClose = activeModalClose;
+    const finish = (val) => {
       if (settled) return;
       settled = true;
-      close();
+      document.removeEventListener('keydown', onEsc, true);
+      overlay.remove();
+      if (activeModalClose === cancelFn) {
+        activeModalClose = prevModalClose;
+      }
       resolve(val);
     };
+    const cancelFn = () => finish(false);
+    const onEsc = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        finish(false);
+      }
+    };
 
-    openModal({
-      title,
-      kicker,
-      width: 'sm',
-      testId,
-      bodyHtml: `<p class="modal-copy">${escapeHtml(message)}</p>`,
-      footerHtml: `
-        <button type="button" class="btn btn-secondary" data-confirm-cancel data-testid="confirm-cancel-btn">Cancel</button>
-        <button type="button" class="btn ${danger ? 'btn-danger' : 'btn-primary'}" data-confirm-ok data-testid="confirm-ok-btn">${escapeHtml(confirmLabel)}</button>
-      `,
-      onMount: (card, close) => {
-        card.querySelector('[data-confirm-cancel]')?.addEventListener('click', () => finish(false, close));
-        card.querySelector('[data-confirm-ok]')?.addEventListener('click', () => finish(true, close));
-      },
-    });
+    activeModalClose = cancelFn;
+    document.body.appendChild(overlay);
+    document.addEventListener('keydown', onEsc, true);
+
+    overlay.querySelector('[data-confirm-backdrop]')?.addEventListener('click', () => finish(false));
+    overlay.querySelector('[data-confirm-close]')?.addEventListener('click', () => finish(false));
+    overlay.querySelector('[data-confirm-cancel]')?.addEventListener('click', () => finish(false));
+    overlay.querySelector('[data-confirm-ok]')?.addEventListener('click', () => finish(true));
   });
 }
 
 export const CURRENCY_CODES = ['CHF', 'SGD', 'USD', 'EUR', 'GBP', 'JPY', 'AUD', 'CAD', 'HKD', 'NZD', 'SEK', 'NOK'];
+
+export function getTrackedCurrencies(fxRates, ensureCode = '') {
+  const seen = new Set();
+  const list = [];
+  const add = (c) => {
+    const up = String(c || '').trim().toUpperCase();
+    if (!up || seen.has(up)) return;
+    seen.add(up);
+    list.push(up);
+  };
+  if (ensureCode) add(ensureCode);
+  if (Array.isArray(fxRates) && fxRates.length > 0) {
+    const sorted = [...fxRates]
+      .map((r) => String(r?.currencyCode || '').trim().toUpperCase())
+      .filter(Boolean)
+      .sort((a, b) => a.localeCompare(b));
+    for (const c of sorted) add(c);
+  } else {
+    for (const c of CURRENCY_CODES) add(c);
+  }
+  return list;
+}
 
 export function openNewBudgetModal({ onCreate }) {
   const currencyOptions = CURRENCY_CODES.map((c) => `<option value="${c}">${c}</option>`).join('');
@@ -254,12 +312,10 @@ const ACCOUNT_TYPES = [
   { value: 'OtherLiability', label: 'Other Liability' },
 ];
 
-export function openAccountModal({ account = null, currencyCode = 'USD', onSave }) {
+export function openAccountModal({ account = null, currencyCode = 'USD', fxRates = null, onSave, onDelete = null }) {
   const isEdit = Boolean(account);
   const activeCcy = (account?.currencyCode || currencyCode || 'USD').toUpperCase();
-  const allCurrencies = CURRENCY_CODES.includes(activeCcy)
-    ? CURRENCY_CODES
-    : [activeCcy, ...CURRENCY_CODES];
+  const allCurrencies = getTrackedCurrencies(fxRates, activeCcy);
 
   const typeOpts = ACCOUNT_TYPES.map(
     (t) => `<option value="${t.value}" ${account?.accountType === t.value ? 'selected' : ''}>${t.label}</option>`
@@ -314,6 +370,21 @@ export function openAccountModal({ account = null, currencyCode = 'USD', onSave 
               <span>Archive / Hide account from active sidebar</span>
             </label>
           </div>
+          ${typeof onDelete === 'function' ? `
+            <div class="account-danger-zone">
+              <button type="button" class="btn btn-danger-outline btn-sm account-delete-trigger" id="acc-delete-expand-btn" data-testid="delete-account-expand-btn">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
+                <span>Delete Account</span>
+              </button>
+              <div class="account-delete-confirm hidden" id="acc-delete-confirm-panel" data-testid="account-delete-confirm-panel">
+                <p class="account-delete-warn">Permanently delete <strong>${escapeHtml(account.name)}</strong> and all of its transactions. Type <code>${escapeHtml(account.name)}</code> to confirm:</p>
+                <div class="account-delete-confirm-row">
+                  <input type="text" class="input input-sm" id="acc-delete-confirm-input" data-testid="delete-account-confirm-input" placeholder="${escapeAttr(account.name)}" autocomplete="off" />
+                  <button type="button" class="btn btn-danger btn-sm" id="acc-delete-confirm-btn" data-testid="confirm-delete-account-btn" disabled>Confirm Delete</button>
+                </div>
+              </div>
+            </div>
+          ` : ''}
         `}
         <div class="inline-error hidden" id="acc-error" data-testid="account-modal-error"></div>
       </form>
@@ -335,6 +406,43 @@ export function openAccountModal({ account = null, currencyCode = 'USD', onSave 
       ccySelect?.addEventListener('change', () => {
         if (balLabel) balLabel.textContent = `STARTING BALANCE (${ccySelect.value})`;
       });
+
+      if (isEdit && typeof onDelete === 'function') {
+        const expandBtn = card.querySelector('#acc-delete-expand-btn');
+        const confirmPanel = card.querySelector('#acc-delete-confirm-panel');
+        const confirmInput = card.querySelector('#acc-delete-confirm-input');
+        const confirmBtn = card.querySelector('#acc-delete-confirm-btn');
+
+        expandBtn?.addEventListener('click', () => {
+          const opening = confirmPanel?.classList.contains('hidden');
+          confirmPanel?.classList.toggle('hidden');
+          if (opening) {
+            confirmInput?.focus();
+          }
+        });
+
+        confirmInput?.addEventListener('input', () => {
+          if (confirmBtn) {
+            confirmBtn.disabled = confirmInput.value !== account.name;
+          }
+        });
+
+        confirmBtn?.addEventListener('click', async () => {
+          if (confirmInput?.value !== account.name) return;
+          confirmBtn.disabled = true;
+          confirmBtn.textContent = 'Deleting…';
+          errEl.classList.add('hidden');
+          try {
+            await onDelete();
+            close();
+          } catch (err) {
+            errEl.textContent = err.message || 'Failed to delete account.';
+            errEl.classList.remove('hidden');
+            confirmBtn.disabled = false;
+            confirmBtn.textContent = 'Confirm Delete';
+          }
+        });
+      }
 
       form?.addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -435,6 +543,192 @@ export function openPromptModal({ title, kicker, label, placeholder = '', initia
         }
       });
     },
+  });
+}
+
+export async function downloadStarlarkScript(name, script, fallbackName = 'plugin') {
+  const content = String(script || '');
+  if (!content.trim()) {
+    showToast('Script is empty — nothing to export', 'error');
+    return false;
+  }
+  const slug = String(name || fallbackName)
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '') || fallbackName;
+  const filename = `${slug}.star`;
+  const payload = content.endsWith('\n') ? content : `${content}\n`;
+
+  // Desktop Wails WKWebView: use native macOS Save File dialog so the file is actually written to disk.
+  const nativeExport = typeof window !== 'undefined' ? window?.go?.main?.App?.ExportStarlarkFile : null;
+  if (typeof nativeExport === 'function') {
+    try {
+      const savedPath = await nativeExport(filename, payload);
+      if (savedPath) {
+        const base = String(savedPath).split(/[\\/]/).pop() || filename;
+        showToast(`Exported ${base}`, 'success');
+        return true;
+      }
+      // User cancelled native save dialog: stay silent.
+      return false;
+    } catch (err) {
+      showToast(err?.message || 'Failed to export script', 'error');
+      return false;
+    }
+  }
+
+  // Browser / HTTP UAT fallback: Blob download.
+  const blob = new Blob([payload], {
+    type: 'text/plain;charset=utf-8',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast(`Exported ${filename}`, 'success');
+  return true;
+}
+
+/**
+ * Shared WKWebView-safe Pointer-Event Drag-and-Drop + A-Z / Z-A Sort controller
+ * reused identically across all 3 plugin types (Import Parsers, Event Automations, Price Fetchers).
+ */
+export function bindPluginListOrderControls({
+  container,
+  listSelector = '.parsers-list-body',
+  itemAttr,
+  sortBtnSelector,
+  sortDir = 'asc',
+  onSort,
+  onReorder,
+}) {
+  if (!container || !itemAttr) return;
+
+  const sortBtn = sortBtnSelector ? container.querySelector(sortBtnSelector) : null;
+  if (sortBtn && typeof onSort === 'function') {
+    sortBtn.addEventListener('click', async () => {
+      const nextDir = sortDir === 'asc' ? 'desc' : 'asc';
+      sortBtn.disabled = true;
+      try {
+        await onSort(nextDir);
+      } finally {
+        sortBtn.disabled = false;
+      }
+    });
+  }
+
+  const listEl = container.querySelector(listSelector);
+  if (!listEl || typeof onReorder !== 'function') return;
+
+  const items = Array.from(listEl.querySelectorAll(`[${itemAttr}]`));
+  if (items.length < 2) return;
+
+  let suppressClickUntil = 0;
+  listEl.addEventListener('click', (e) => {
+    if (Date.now() < suppressClickUntil) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
+
+  items.forEach((item, sourceIdx) => {
+    const sourceId = item.getAttribute(itemAttr);
+    if (!sourceId) return;
+
+    item.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      if (e.target.closest('input, select, textarea, a, label')) return;
+
+      const startX = e.clientX;
+      const startY = e.clientY;
+      let dragging = false;
+      let targetIdx = sourceIdx;
+      let activeDropEl = null;
+
+      const clearDropMarkers = () => {
+        if (activeDropEl) {
+          activeDropEl.classList.remove('drop-above', 'drop-below');
+          activeDropEl = null;
+        }
+      };
+
+      const cleanup = () => {
+        clearDropMarkers();
+        item.classList.remove('is-dragging');
+        document.body.classList.remove('is-dragging-row');
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onCancel);
+        window.removeEventListener('keydown', onKeyDown, true);
+      };
+
+      const onKeyDown = (ke) => {
+        if (ke.key === 'Escape' && dragging) {
+          ke.preventDefault();
+          ke.stopPropagation();
+          dragging = false;
+          suppressClickUntil = Date.now() + 250;
+          cleanup();
+        }
+      };
+
+      const onMove = (me) => {
+        if (!dragging) {
+          if (Math.hypot(me.clientX - startX, me.clientY - startY) < 5) return;
+          dragging = true;
+          item.classList.add('is-dragging');
+          document.body.classList.add('is-dragging-row');
+        }
+        me.preventDefault();
+        const hit = document.elementFromPoint(me.clientX, me.clientY)?.closest(`[${itemAttr}]`);
+        if (!hit || !listEl.contains(hit)) {
+          clearDropMarkers();
+          return;
+        }
+        const hitIdx = items.indexOf(hit);
+        if (hitIdx < 0) return;
+
+        const rect = hit.getBoundingClientRect();
+        const after = me.clientY >= rect.top + rect.height / 2;
+        clearDropMarkers();
+        if (hit !== item) {
+          hit.classList.add(after ? 'drop-below' : 'drop-above');
+          activeDropEl = hit;
+        }
+        // Compute post-removal target index cleanly
+        const rawInsert = after ? hitIdx + 1 : hitIdx;
+        targetIdx = rawInsert > sourceIdx ? rawInsert - 1 : rawInsert;
+        targetIdx = Math.max(0, Math.min(items.length - 1, targetIdx));
+      };
+
+      const onCancel = () => {
+        if (dragging) suppressClickUntil = Date.now() + 250;
+        dragging = false;
+        cleanup();
+      };
+
+      const onUp = async () => {
+        const wasDragging = dragging;
+        const finalIdx = targetIdx;
+        dragging = false;
+        cleanup();
+        if (!wasDragging) return;
+        suppressClickUntil = Date.now() + 250;
+        if (finalIdx !== sourceIdx) {
+          await onReorder(sourceId, finalIdx);
+        }
+      };
+
+      window.addEventListener('pointermove', onMove, { passive: false });
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onCancel);
+      window.addEventListener('keydown', onKeyDown, true);
+    });
   });
 }
 

@@ -103,10 +103,20 @@ Every test must assert a **real correctness, accounting, security, or performanc
     - Tier B (header/status pills): uniform `20px` height (`9.5px`, `line-height: 1`).
   - Use `inline-block` (never `inline-flex`) on pills requiring `text-overflow: ellipsis`.
 - **WKWebView-Safe Controls**:
-  - Avoid native `<input type="month">` and native `<datalist>` (which render unstyled/broken in macOS WKWebView). Use custom fixed-positioned, viewport-safe, keyboard-navigable popovers/dropdowns that track scroll/resize and clean up on modal close or view switch.
-- **Structural Theme Differentiation**:
-  - Themes (`Zürich`, `Nostalgia`, `Midnight`, `Forest`) must differ in radii (`--radius`, `--radius-md`, `--radius-badge`), typography, borders, shadows, and surface hierarchy — not just hex color swaps — and maintain accessible contrast (`>= 4.5:1` body, `> 7:1` alert badges in dark mode).
+  - Avoid native `<input type="month">`, native `<datalist>`, and native `<select>` popups (which render unstyled/broken in macOS WKWebView). All `<select>` elements are automatically upgraded via `custom_select.js` (type-to-fuzzy-search + click-to-select). Popovers/dropdowns must be fixed-positioned, viewport-safe, keyboard-navigable, track scroll/resize, and clean up on modal close or view switch.
+- **Theme & Cross-Page Consistency Protocol**:
+  - **Token-First Styling**: Style every component with semantic CSS tokens (`--bg`, `--surface`, `--border`, `--text`, `--text-muted`, `--accent`, `--radius`, `--radius-md`, `--radius-badge`, `--shadow`) so all 4 themes (`Zürich`/`swiss`, `Nostalgia`/`classic`, `Midnight`/`midnight`, `Forest`/`forest`) inherit updates automatically. Add `html[data-theme="..."]` overrides only for genuine structural differences (radii, typography, borders, shadows, light vs. dark subheaders) and maintain accessible contrast (`>= 4.5:1` body, `> 7:1` dark-mode alerts).
+  - **Mandatory Control Checklist** (verify every primitive whenever adding/updating a theme or view so nothing is missed):
+    1. Text inputs, textareas & search fields (rest, `:focus`, placeholder, disabled)
+    2. Dropdowns (`custom_select.js`: `.huey-select-trigger`, `.huey-select-popover`, `.huey-select-search`, `.huey-select-option`)
+    3. Autocomplete & date popovers (`payee_autocomplete.js`, `timeframe_picker.js`)
+    4. Buttons (primary, ghost, danger, `btn-xs`/`btn-sm`, hover/active/disabled)
+    5. Tables (headers, rows, hover/selected/matched frames, Tier A/B badges)
+    6. Modals, drawers, empty states & status/error banners
+  - **Sibling Subpage Structural Parity**: Sibling subpages (e.g., all Plugins types, Settings panels, Analytics tabs) **must** reuse the same layout shell, action-button placement (e.g., `+ New` in the left list header), switcher control (`#plugins-type-select`), and toolbar/template bar classes (`.parser-tpl-bar`) — never invent per-tab CSS or placement variants.
+  - **4-Theme Visual Gate**: Visually verify every theme or UI change across all 4 themes in both resting and interactive states (open dropdowns, hover states, modals) before sign-off.
 - **Zero Filler Copy**:
   - Never include marketing blurbs, self-explanatory subtitles, implementation jargon (`Adiantum`, `Argon2id`, `SQLite`, `Local-First`, `Zero Telemetry`), or numbered section prefixes (`01 ·`, `02 ·`). Keep only concise functional labels, real data, and actionable errors.
+- **Mascot Consistency**: Never change the round Snowfox mascot's face, look, or proportions (`frontend/dist/assets/huey_swiss.png` is the canonical character model). You may accessorize him, depict him in different poses per theme/page, or animate his eyes to follow the cursor/focused inputs — always edit from the canonical character, never redesign him from scratch.
 - **Brand & Trademark Hygiene**: Never mention third-party brand names in UI copy, theme names, CLI help, or docs (use `Nostalgia`, `Legacy Budget Import`, `Legacy Debt`).
 - **CLI Screenshot Previews**: When asked to show a screenshot preview in a terminal/CLI session, open the PNG files directly in macOS Preview (`open -a Preview ...`) rather than only writing a Markdown link.

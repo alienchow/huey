@@ -169,18 +169,18 @@ Commands:
   vault                     create
   backup (backups)          list | create | restore | delete (point-in-time encrypted snapshots)
   import                    Import financial data (--type legacy|starlark --files a,b | -f a -f b)
-  parsers                   list | save | delete (Starlark import parser plugins)
-  hook (hooks)              list | save | toggle | delete | test (Starlark event automations)
-  price-fetchers            list | save | delete | test (Starlark price plugins for holdings)
+  parsers                   list | save | delete | export (Starlark import parser plugins)
+  hook (hooks)              list | save | toggle | delete | test | export (Starlark event automations)
+  price-fetchers            list | save | delete | test | export (Starlark price plugins for holdings)
   status                    Vault info, active budget, account count, latest month summary
-  accounts                  list | create | update
-  transactions (tx)         list | add | update | delete | bulk-update | bulk-delete | clear | set-fx | import-json
+  accounts                  list | create | update | reconcile
+  transactions (tx)         list | add | update | delete | bulk-update | bulk-delete | matches | approve-match | reject-match | clear | set-fx | import-json
   payee (payees)            list | duplicates | similar | rename | merge | delete
   categories                list | create | merge | move | reorder-master | hide
   budget                    show | set | set-autofill | auto | zero-out
   report (reports)          Analytics report (--period 6m|12m|24m|all|YYYY-MM..YYYY-MM)
   allocation                show | set-holding | delete-holding | set-targets | set-account-mode | refresh-prices
-  fx                        list | refresh | set | set-base
+  fx                        list | refresh | set | set-base | add | remove
 
 All amounts use decimal major units (e.g. -45.50, 1200.00, 142.50).
 Run "huey-cli <command> --help" for detailed subcommand flags.
@@ -215,6 +215,7 @@ Supported types:
   huey-cli accounts list
   huey-cli accounts create --name <name> [--type Checking] [--currency <CCY>] [--on-budget=true] [--starting-balance 0]
   huey-cli accounts update --account <id|name> [--name ...] [--type ...] [--currency ...] [--on-budget=true|false] [--hidden=true|false]
+  huey-cli accounts reconcile --account <id|name> --balance <decimal> [--date YYYY-MM-DD] [--category <id|name>] [--memo <text>] [--no-adjustment]
 `)
 	case "transactions", "tx":
 		_, _ = fmt.Fprint(w, `Usage:
@@ -222,8 +223,11 @@ Supported types:
   huey-cli transactions add --account <id|name> --amount <decimal> [--date YYYY-MM-DD] [--payee <name>] [--category <id|name>] [--memo <text>] [--cleared Uncleared|Cleared|Reconciled] [--flag <color>] [--transfer-account <id|name>] [--transfer-amount <decimal>] [--exchange-rate <float>]
   huey-cli transactions update --id <txID> [--account ...] [--date ...] [--amount ...] [--payee ...] [--category ...] [--memo ...] [--cleared ...] [--flag ...] [--transfer-account ...] [--transfer-amount ...] [--exchange-rate ...]
   huey-cli transactions delete --id <txID>
-  huey-cli transactions bulk-update --ids <id1,id2> [--cleared Uncleared|Cleared|Reconciled] [--category <id|name|none>] [--payee <name>] [--memo <text>]
+  huey-cli transactions bulk-update --ids <id1,id2> [--cleared Uncleared|Cleared|Reconciled] [--category <id|name|none>] [--payee <name>] [--memo <text>] [--flag Red|Orange|Yellow|Green|Blue|Purple|none]
   huey-cli transactions bulk-delete --ids <id1,id2>
+  huey-cli transactions matches
+  huey-cli transactions approve-match --id <importedTxID>
+  huey-cli transactions reject-match --id <importedTxID>
   huey-cli transactions clear --id <txID> [--status Uncleared|Cleared|Reconciled]
   huey-cli transactions set-fx --id <txID> --rate <float>
   huey-cli transactions import-json <file|->
@@ -244,6 +248,7 @@ Supported types:
   huey-cli hook save [--id <id>] --name <name> [--event on_transaction_added|on_transaction_updated] (--script <starlark> | --script-file <path|->) [--priority 100] [--enabled=true]
   huey-cli hook toggle --id <hookID> --enabled=true|false
   huey-cli hook delete --id <hookID>
+  huey-cli hook export --id <id|name> [--out <path>]
   huey-cli hook test (--script <starlark> | --script-file <path|->) [--payee <name>] [--account <name>] [--category <name>] [--amount <decimal>] [--memo <text>]
 `)
 	case "price-fetchers", "price-fetcher":
@@ -251,6 +256,7 @@ Supported types:
   huey-cli price-fetchers list
   huey-cli price-fetchers save [--id <id>] --name <name> (--script <starlark> | --script-file <path|->)
   huey-cli price-fetchers delete --id <id>
+  huey-cli price-fetchers export --id <id|name> [--out <path>]
   huey-cli price-fetchers test (--script <starlark> | --script-file <path|->) [--ticker <sym>] [--params <json>] [--currency <CCY>]
 `)
 	case "backup", "backups":
@@ -296,6 +302,8 @@ Supported types:
   huey-cli fx refresh
   huey-cli fx set --currency <CODE> --rate <float>
   huey-cli fx set-base --currency <CODE>
+  huey-cli fx add --currency <CODE> [--rate <float>]
+  huey-cli fx remove --currency <CODE>
 `)
 	default:
 		printRootUsage(w)
@@ -741,8 +749,30 @@ func cmdParsers(v *vault.Vault, bud *vault.Budget, args []string, stdin io.Reade
 		}
 		return map[string]any{"deleted": strings.TrimSpace(*id)}, nil
 
+	case "export":
+		fs := newFlagSet("parsers export")
+		ref := fs.String("id", "", "Parser ID or name (required)")
+		outPath := fs.String("out", "", "Optional output .star file path")
+		if err := parseFlags(fs, subArgs); err != nil {
+			return nil, err
+		}
+		q := strings.TrimSpace(*ref)
+		if q == "" {
+			return nil, errUsage("parsers export requires --id")
+		}
+		list, err := v.ListImportParsers(bud.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range list {
+			if p.ID == q || strings.EqualFold(p.Name, q) {
+				return exportPluginScript("import_parser", p.ID, p.Name, p.Script, *outPath)
+			}
+		}
+		return nil, fmt.Errorf("import parser %q not found", q)
+
 	default:
-		return nil, errUsage("unknown parsers subcommand %q (expected: list | save | delete)", sub)
+		return nil, errUsage("unknown parsers subcommand %q (expected: list | save | delete | export)", sub)
 	}
 }
 
@@ -1150,8 +1180,50 @@ func cmdAccounts(v *vault.Vault, bud *vault.Budget, args []string) (any, error) 
 		}
 		return resolveAccount(v, bud.ID, acc.ID)
 
+	case "reconcile":
+		fs := newFlagSet("accounts reconcile")
+		accRef := fs.String("account", "", "Account ID or name (required)")
+		balStr := fs.String("balance", "", "Target statement balance in account currency (required)")
+		stmtDate := fs.String("date", "", "Statement date YYYY-MM-DD (default: today UTC)")
+		catRef := fs.String("category", "", "Category ID or name for balance adjustment (required on on-budget accounts when balance differs)")
+		memo := fs.String("memo", "", "Optional adjustment memo")
+		noAdj := fs.Bool("no-adjustment", false, "Fail instead of creating a Reconciliation Balance Adjustment when balance differs")
+		if err := parseFlags(fs, subArgs); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(*accRef) == "" || strings.TrimSpace(*balStr) == "" {
+			return nil, errUsage("accounts reconcile requires --account and --balance")
+		}
+		acc, err := resolveAccount(v, bud.ID, *accRef)
+		if err != nil {
+			return nil, err
+		}
+		balFloat, err := strconv.ParseFloat(strings.TrimSpace(*balStr), 64)
+		if err != nil || math.IsNaN(balFloat) || math.IsInf(balFloat, 0) || math.Abs(balFloat) > 1e12 {
+			return nil, errUsage("invalid --balance %q", *balStr)
+		}
+		dp := vault.CurrencyDecimalPlaces(acc.CurrencyCode)
+		balMinor := int64(math.Round(balFloat * math.Pow10(dp)))
+		catID := ""
+		if strings.TrimSpace(*catRef) != "" {
+			cid, _, err := resolveCategoryID(v, bud.ID, *catRef)
+			if err != nil {
+				return nil, err
+			}
+			catID = cid
+		}
+		return v.ReconcileAccount(vault.ReconcileAccountRequest{
+			BudgetID:              bud.ID,
+			AccountID:             acc.ID,
+			StatementDate:         strings.TrimSpace(*stmtDate),
+			StatementBalanceMinor: balMinor,
+			CategoryID:            catID,
+			Memo:                  strings.TrimSpace(*memo),
+			CreateAdjustment:      !*noAdj,
+		})
+
 	default:
-		return nil, errUsage("unknown accounts subcommand %q (expected: list | create | update)", sub)
+		return nil, errUsage("unknown accounts subcommand %q (expected: list | create | update | reconcile)", sub)
 	}
 }
 
@@ -1492,6 +1564,15 @@ func cmdTransactions(v *vault.Vault, bud *vault.Budget, args []string, stdin io.
 
 	case "bulk-delete":
 		return cmdTxBulkDelete(v, bud, subArgs)
+
+	case "matches":
+		return cmdTxMatches(v, bud, subArgs)
+
+	case "approve-match":
+		return cmdTxApproveMatch(v, bud, subArgs)
+
+	case "reject-match":
+		return cmdTxRejectMatch(v, bud, subArgs)
 
 	case "import-json":
 		if len(subArgs) < 1 {
@@ -2302,9 +2383,9 @@ func cmdAllocation(v *vault.Vault, bud *vault.Budget, args []string) (any, error
 	}
 }
 
-func cmdFX(v *vault.Vault, _ *vault.Budget, args []string) (any, error) {
+func cmdFX(v *vault.Vault, bud *vault.Budget, args []string) (any, error) {
 	if len(args) == 0 {
-		return nil, errUsage("fx requires a subcommand: list | refresh | set")
+		return nil, errUsage("fx requires a subcommand: list | refresh | set | set-base | add | remove")
 	}
 	sub := strings.ToLower(args[0])
 	subArgs := args[1:]
@@ -2355,7 +2436,36 @@ func cmdFX(v *vault.Vault, _ *vault.Budget, args []string) (any, error) {
 			"fxRates": rates,
 		}, nil
 
+	case "add":
+		fs := newFlagSet("fx add")
+		ccy := fs.String("currency", "", "ISO 4217 3-letter currency code (required)")
+		rate := fs.Float64("rate", 0, "Optional rate to base currency (default: 1.0)")
+		if err := parseFlags(fs, subArgs); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(*ccy) == "" {
+			return nil, errUsage("fx add requires --currency")
+		}
+		if err := v.AddCurrency(bud.ID, *ccy, *rate); err != nil {
+			return nil, err
+		}
+		return v.ListFXRates()
+
+	case "remove", "rm", "delete":
+		fs := newFlagSet("fx remove")
+		ccy := fs.String("currency", "", "ISO 4217 3-letter currency code (required)")
+		if err := parseFlags(fs, subArgs); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(*ccy) == "" {
+			return nil, errUsage("fx remove requires --currency")
+		}
+		if err := v.RemoveCurrency(bud.ID, *ccy); err != nil {
+			return nil, err
+		}
+		return v.ListFXRates()
+
 	default:
-		return nil, errUsage("unknown fx subcommand %q (expected: list | refresh | set | set-base)", sub)
+		return nil, errUsage("unknown fx subcommand %q (expected: list | refresh | set | set-base | add | remove)", sub)
 	}
 }

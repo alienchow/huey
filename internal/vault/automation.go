@@ -36,7 +36,7 @@ func validateAutomationEventType(ev string) (string, error) {
 	}
 }
 
-// ListAutomationHooks returns all automation hooks for a budget ordered by priority then creation time.
+// ListAutomationHooks returns all automation hooks for a budget ordered by sort_order then name.
 func (v *Vault) ListAutomationHooks(budgetID string) ([]AutomationHook, error) {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
@@ -49,10 +49,10 @@ func (v *Vault) ListAutomationHooks(budgetID string) ([]AutomationHook, error) {
 	}
 
 	rows, err := v.db.Query(`
-		SELECT id, budget_id, name, event_type, script, enabled, priority, created_at, updated_at
+		SELECT id, budget_id, name, event_type, script, enabled, priority, sort_order, created_at, updated_at
 		FROM automation_hooks
 		WHERE budget_id = ?
-		ORDER BY priority ASC, created_at ASC, id ASC
+		ORDER BY sort_order ASC, lower(name) ASC, id ASC
 	`, budgetID)
 	if err != nil {
 		return nil, err
@@ -63,7 +63,7 @@ func (v *Vault) ListAutomationHooks(budgetID string) ([]AutomationHook, error) {
 	for rows.Next() {
 		var h AutomationHook
 		var enabledInt int
-		if err := rows.Scan(&h.ID, &h.BudgetID, &h.Name, &h.EventType, &h.Script, &enabledInt, &h.Priority, &h.CreatedAt, &h.UpdatedAt); err != nil {
+		if err := rows.Scan(&h.ID, &h.BudgetID, &h.Name, &h.EventType, &h.Script, &enabledInt, &h.Priority, &h.SortOrder, &h.CreatedAt, &h.UpdatedAt); err != nil {
 			return nil, err
 		}
 		h.Enabled = enabledInt != 0
@@ -107,10 +107,14 @@ func (v *Vault) SaveAutomationHook(budgetID, id, name, eventType, script string,
 
 	if id == "" {
 		id = uuid.NewString()
+		var sortOrder int
+		if err := v.db.QueryRow(`SELECT COALESCE(MAX(sort_order), -1) + 1 FROM automation_hooks WHERE budget_id = ?`, budgetID).Scan(&sortOrder); err != nil {
+			return nil, err
+		}
 		if _, err := v.db.Exec(`
-			INSERT INTO automation_hooks (id, budget_id, name, event_type, script, enabled, priority, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, id, budgetID, name, ev, script, enabledInt, priority, now, now); err != nil {
+			INSERT INTO automation_hooks (id, budget_id, name, event_type, script, enabled, priority, sort_order, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, id, budgetID, name, ev, script, enabledInt, priority, sortOrder, now, now); err != nil {
 			return nil, err
 		}
 		return &AutomationHook{
@@ -121,13 +125,15 @@ func (v *Vault) SaveAutomationHook(budgetID, id, name, eventType, script string,
 			Script:    script,
 			Enabled:   enabled,
 			Priority:  priority,
+			SortOrder: sortOrder,
 			CreatedAt: now,
 			UpdatedAt: now,
 		}, nil
 	}
 
 	var createdAt string
-	err = v.db.QueryRow(`SELECT created_at FROM automation_hooks WHERE id = ? AND budget_id = ?`, id, budgetID).Scan(&createdAt)
+	var sortOrder int
+	err = v.db.QueryRow(`SELECT created_at, sort_order FROM automation_hooks WHERE id = ? AND budget_id = ?`, id, budgetID).Scan(&createdAt, &sortOrder)
 	if err == sql.ErrNoRows {
 		return nil, fmt.Errorf("automation hook not found")
 	}
@@ -150,6 +156,7 @@ func (v *Vault) SaveAutomationHook(budgetID, id, name, eventType, script string,
 		Script:    script,
 		Enabled:   enabled,
 		Priority:  priority,
+		SortOrder: sortOrder,
 		CreatedAt: createdAt,
 		UpdatedAt: now,
 	}, nil
@@ -343,7 +350,7 @@ func (v *Vault) runAutomationHooksForTx(eventType string, saved *Transaction, hc
 		SELECT id, name, script, priority
 		FROM automation_hooks
 		WHERE budget_id = ? AND event_type = ? AND enabled = 1
-		ORDER BY priority ASC, created_at ASC, id ASC
+		ORDER BY priority ASC, sort_order ASC, id ASC
 		LIMIT ?
 	`, saved.BudgetID, eventType, maxHooksPerEvent)
 	if err != nil {
@@ -563,7 +570,7 @@ func (v *Vault) runAutomationHooksForBatch(eventType string, txs []Transaction, 
 		SELECT id, script
 		FROM automation_hooks
 		WHERE budget_id = ? AND event_type = ? AND enabled = 1
-		ORDER BY priority ASC, created_at ASC, id ASC
+		ORDER BY priority ASC, sort_order ASC, id ASC
 		LIMIT ?
 	`, budgetID, eventType, maxHooksPerEvent)
 	if err != nil {

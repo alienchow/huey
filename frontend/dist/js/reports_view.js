@@ -9,7 +9,8 @@
  */
 
 import { api } from './api.js';
-import { escapeHtml, formatMoney, formatMonthLabel, currentYearMonth } from './format.js';
+import { escapeHtml, escapeAttr, formatMoney, formatMonthLabel, currentYearMonth } from './format.js';
+import { getMascotSrc } from './theme.js';
 import { createAllocationViewController } from './allocation_view.js';
 import {
   resolveTimeframePreset,
@@ -129,7 +130,7 @@ export function createReportsViewController() {
       closeActiveTimeframePopover();
       container.innerHTML = `
         <div class="empty-state-panel" data-testid="reports-empty-state">
-          <img src="assets/huey-mascot.png" alt="Huey mascot" class="empty-mascot" />
+          <img src="${escapeAttr(getMascotSrc())}" alt="Huey mascot" class="empty-mascot" data-huey-mascot />
           <h2 class="empty-title">No Budget Selected</h2>
           <p class="empty-desc">Create a budget or import a legacy budget file to view analytics.</p>
         </div>

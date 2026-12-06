@@ -160,21 +160,78 @@ func syncCanonicalFXRate(q sqlQuerier, ex sqlExecer, baseCurrency, cc string, ra
 	return saveMetaJSON(ex, metaKeyFXCanonicalUSD, canon)
 }
 
+// referencedAnchorCurrencies returns the set of uppercase currency codes still referenced
+// in fx_budget_anchor_v1 (monthly budgets & category targets) or fx_tx_anchor_v2 (transactions).
+func referencedAnchorCurrencies(q sqlQuerier) map[string]bool {
+	refs := make(map[string]bool)
+	ba := loadBudgetAnchor(q)
+	for _, entry := range ba.Budgets {
+		if c := strings.ToUpper(strings.TrimSpace(entry.Currency)); c != "" {
+			refs[c] = true
+		}
+	}
+	for _, entry := range ba.Targets {
+		if c := strings.ToUpper(strings.TrimSpace(entry.Currency)); c != "" {
+			refs[c] = true
+		}
+	}
+	txAnchors := make(map[string]fxTxAnchorEntry)
+	if loadMetaJSON(q, metaKeyFXTxAnchor, &txAnchors) {
+		for _, entry := range txAnchors {
+			if c := strings.ToUpper(strings.TrimSpace(entry.Base)); c != "" {
+				refs[c] = true
+			}
+		}
+	}
+	return refs
+}
+
+// deleteCanonicalFXRate removes a tracked currency from the canonical USD-anchored table,
+// retaining USD (the canonical pivot) and any currency still referenced by historical budget/tx anchors.
+func deleteCanonicalFXRate(q sqlQuerier, ex sqlExecer, cc string) error {
+	code := strings.ToUpper(strings.TrimSpace(cc))
+	if code == "" || code == "USD" {
+		return nil
+	}
+	canon := make(map[string]float64)
+	if !loadMetaJSON(q, metaKeyFXCanonicalUSD, &canon) || len(canon) == 0 {
+		return nil
+	}
+	if _, ok := canon[code]; !ok {
+		return nil
+	}
+	if referencedAnchorCurrencies(q)[code] {
+		return nil
+	}
+	delete(canon, code)
+	return saveMetaJSON(ex, metaKeyFXCanonicalUSD, canon)
+}
+
 // resetCanonicalFXFromRates rebuilds the canonical USD-anchored table from a fresh live-FX refresh.
-func resetCanonicalFXFromRates(ex sqlExecer, baseCurrency string, rates map[string]float64) error {
+// Uses fetchedRates["USD"] first so removing USD from tracked fx_rates never corrupts baseInUSD,
+// and preserves canonical entries for any currency still referenced in historical budget/tx anchors
+// without re-inserting untracked currencies into fx_rates.
+func resetCanonicalFXFromRates(q sqlQuerier, ex sqlExecer, baseCurrency string, rates, fetchedRates map[string]float64) error {
 	base := strings.ToUpper(strings.TrimSpace(baseCurrency))
 	if base == "" {
 		base = "USD"
 	}
+	prevCanon := make(map[string]float64)
+	loadMetaJSON(q, metaKeyFXCanonicalUSD, &prevCanon)
+
 	baseInUSD := 1.0
 	if base != "USD" {
-		if usdToBase, ok := rates["USD"]; ok && ValidateFXRate(usdToBase) == nil {
+		if usdToBase, ok := fetchedRates["USD"]; ok && ValidateFXRate(usdToBase) == nil {
 			baseInUSD = 1.0 / usdToBase
+		} else if usdToBase, ok := rates["USD"]; ok && ValidateFXRate(usdToBase) == nil {
+			baseInUSD = 1.0 / usdToBase
+		} else if prev, ok := prevCanon[base]; ok && ValidateFXRate(prev) == nil {
+			baseInUSD = prev
 		} else if d, ok := defaultUSDPerUnit[base]; ok && d > 0 {
 			baseInUSD = d
 		}
 	}
-	canon := make(map[string]float64, len(rates)+1)
+	canon := make(map[string]float64, len(rates)+4)
 	canon["USD"] = 1.0
 	canon[base] = baseInUSD
 	for cc, r := range rates {
@@ -183,6 +240,20 @@ func resetCanonicalFXFromRates(ex sqlExecer, baseCurrency string, rates map[stri
 			continue
 		}
 		canon[u] = r * baseInUSD
+	}
+	// Preserve (and refresh when fetched) canonical USD rates for any untracked currency still referenced by historical anchors.
+	for refCC := range referencedAnchorCurrencies(q) {
+		if refCC == "USD" || refCC == base {
+			continue
+		}
+		if _, exists := canon[refCC]; exists {
+			continue
+		}
+		if fr, ok := fetchedRates[refCC]; ok && ValidateFXRate(fr) == nil {
+			canon[refCC] = fr * baseInUSD
+		} else if pr, ok := prevCanon[refCC]; ok && ValidateFXRate(pr) == nil {
+			canon[refCC] = pr
+		}
 	}
 	return saveMetaJSON(ex, metaKeyFXCanonicalUSD, canon)
 }

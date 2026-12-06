@@ -186,4 +186,29 @@ func TestHueyCLIAgenticCommands(t *testing.T) {
 	mustOK("categories", "create", "--name", "CLI Cat B", "--group", "Everyday")
 	mustOK("categories", "move", "--category", "CLI Cat B", "--master", "Everyday", "--index", "0")
 	mustOK("categories", "reorder-master", "--master", "Everyday", "--index", "0")
+
+	// 9. Import match CLI parity (tx matches)
+	mustOK("tx", "matches")
+
+	// 10. Tracked currencies CLI parity (fx add / fx remove)
+	mustOK("fx", "add", "--currency", "CAD", "--rate", "0.97")
+	mustOK("fx", "remove", "--currency", "CAD")
+
+	// 11. Account Reconciliation CLI parity
+	recBytes := mustOK("accounts", "reconcile", "--account", acc.Name, "--balance", "50.00", "--date", "2026-12-05", "--category", "Groceries")
+	var recRes vault.ReconcileAccountResult
+	if err := json.Unmarshal(recBytes, &recRes); err != nil || recRes.StatementBalanceMinor != 5000 {
+		t.Fatalf("accounts reconcile unexpected: %s", string(recBytes))
+	}
+
+	// 12. Plugin export (.star) CLI parity across parsers, hooks, and price-fetchers
+	expHook := mustOK("hook", "save", "--name", "ExportHook", "--event", "on_transaction_added", "--script", "def on_event(tx, ctx):\n    return {}\n")
+	var eh vault.AutomationHook
+	_ = json.Unmarshal(expHook, &eh)
+	outStar := filepath.Join(tmpDir, "exported_hook.star")
+	mustOK("hook", "export", "--id", "ExportHook", "--out", outStar)
+	if raw, err := os.ReadFile(outStar); err != nil || !strings.Contains(string(raw), "def on_event") {
+		t.Fatalf("hook export file unexpected: err=%v raw=%q", err, string(raw))
+	}
+	mustOK("hook", "delete", "--id", eh.ID)
 }

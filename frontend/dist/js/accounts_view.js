@@ -22,6 +22,8 @@ import {
   snapZeroCents,
 } from './format.js';
 import { openModal, confirmDialog, showToast, openAccountModal } from './ui.js';
+import { getMascotSrc } from './theme.js';
+import { triggerHueyHop } from './huey_anim.js';
 import { renderScheduledPanelHtml, bindScheduledPanelEvents } from './scheduled_ui.js';
 import {
   isValidYM,
@@ -44,6 +46,321 @@ const CAT_IMMEDIATE_INCOME = 'Category/__ImmediateIncome__';
 const CAT_DEFERRED_INCOME = 'Category/__DeferredIncome__';
 const PAGE_SIZE = 200;
 const RECONCILED_LOCK_SVG = `<svg class="clr-lock-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="16" height="11" x="4" y="11" rx="2" ry="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
+const STORAGE_KEY_REGISTER_COL_WIDTHS = 'huey_register_col_widths';
+const REGISTER_COL_MIN_WIDTHS = {
+  date: 90,
+  account: 100,
+  payee: 100,
+  category: 100,
+  memo: 100,
+  amount: 110,
+};
+const REGISTER_COL_MAX_WIDTH = 900;
+
+function loadRegisterColWidths() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_REGISTER_COL_WIDTHS);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    const clean = {};
+    for (const [k, minW] of Object.entries(REGISTER_COL_MIN_WIDTHS)) {
+      const v = Number(parsed[k]);
+      if (Number.isFinite(v) && v >= minW && v <= REGISTER_COL_MAX_WIDTH) {
+        clean[k] = Math.round(v);
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function saveRegisterColWidths(widths) {
+  try {
+    if (!widths || Object.keys(widths).length === 0) {
+      localStorage.removeItem(STORAGE_KEY_REGISTER_COL_WIDTHS);
+      return;
+    }
+    localStorage.setItem(STORAGE_KEY_REGISTER_COL_WIDTHS, JSON.stringify(widths));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+const CLEARED_SORT_RANK = { Uncleared: 0, Cleared: 1, Reconciled: 2 };
+
+const TX_FLAG_OPTIONS = [
+  { value: 'Red', label: 'Red', color: '#E11D48' },
+  { value: 'Orange', label: 'Orange', color: '#EA580C' },
+  { value: 'Yellow', label: 'Yellow', color: '#D97706' },
+  { value: 'Green', label: 'Green', color: '#16A34A' },
+  { value: 'Blue', label: 'Blue', color: '#2563EB' },
+  { value: 'Purple', label: 'Purple', color: '#9333EA' },
+];
+
+const TX_FLAG_COLOR = Object.fromEntries(TX_FLAG_OPTIONS.map((f) => [f.value, f.color]));
+const TX_FLAG_RANK = Object.fromEntries(TX_FLAG_OPTIONS.map((f, idx) => [f.value, idx + 1]));
+
+function normalizeTxFlag(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return '';
+  const hit = TX_FLAG_OPTIONS.find((f) => f.value.toLowerCase() === s);
+  return hit ? hit.value : '';
+}
+
+function renderFlagIconSvg(flag, size = 14) {
+  const norm = normalizeTxFlag(flag);
+  const color = TX_FLAG_COLOR[norm] || '';
+  if (norm && color) {
+    return `<svg class="tx-flag-svg is-flagged" width="${size}" height="${size}" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.5C3 2.22 3.22 2 3.5 2H13.2C13.6 2 13.84 2.45 13.6 2.78L11.2 6.2L13.6 9.62C13.84 9.95 13.6 10.4 13.2 10.4H4.5V14.2C4.5 14.48 4.28 14.7 4 14.7H3.5C3.22 14.7 3 14.48 3 14.2V2.5Z" fill="${color}"/></svg>`;
+  }
+  return `<svg class="tx-flag-svg" width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 14.2V2.5H12.8L10.6 6.1L12.8 9.7H3.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
+
+function sortRegisterTransactions(txs, { key = 'date', dir = 'desc' } = {}) {
+  const list = Array.isArray(txs) ? [...txs] : [];
+  const mult = dir === 'asc' ? 1 : -1;
+  const cmpStr = (a, b) => String(a || '').localeCompare(String(b || ''), undefined, { numeric: true, sensitivity: 'base' });
+
+  list.sort((a, b) => {
+    let diff = 0;
+    if (key === 'flag') {
+      const fA = TX_FLAG_RANK[normalizeTxFlag(a.flag)] ?? 99;
+      const fB = TX_FLAG_RANK[normalizeTxFlag(b.flag)] ?? 99;
+      diff = fA - fB;
+    } else if (key === 'date') {
+      diff = String(a.date || '').localeCompare(String(b.date || ''));
+    } else if (key === 'account') {
+      diff = cmpStr(a.accountName, b.accountName);
+    } else if (key === 'payee') {
+      diff = cmpStr(a.payeeName, b.payeeName);
+    } else if (key === 'category') {
+      const catLabel = (t) => {
+        if (Array.isArray(t.subTransactions) && t.subTransactions.length > 0) {
+          return `Split (${t.subTransactions.length})`;
+        }
+        return t.categoryId ? (t.categoryName || '') : (t.transferAccountId ? 'Transfer' : '');
+      };
+      diff = cmpStr(catLabel(a), catLabel(b));
+    } else if (key === 'memo') {
+      diff = cmpStr(a.memo, b.memo);
+    } else if (key === 'amount') {
+      const amA = typeof a.amount === 'number' ? a.amount : (a.amountMinor || 0);
+      const amB = typeof b.amount === 'number' ? b.amount : (b.amountMinor || 0);
+      diff = amA - amB;
+    } else if (key === 'cleared') {
+      const rA = CLEARED_SORT_RANK[a.cleared || 'Uncleared'] ?? 0;
+      const rB = CLEARED_SORT_RANK[b.cleared || 'Uncleared'] ?? 0;
+      diff = rA - rB;
+    }
+    if (diff !== 0) return diff * mult;
+    // Deterministic tie-break: date then id
+    const dateTie = String(a.date || '').localeCompare(String(b.date || ''));
+    if (dateTie !== 0) return dateTie * (key === 'date' ? mult : -1);
+    return String(a.id || '').localeCompare(String(b.id || '')) * (key === 'date' ? mult : -1);
+  });
+  return list;
+}
+
+function registerColResizeHandleHtml(key, label) {
+  return `<span class="col-resize-handle" data-col-resize="${escapeAttr(key)}" data-testid="col-resize-${escapeAttr(key)}" role="separator" aria-orientation="vertical" aria-label="Resize ${escapeAttr(label)} column (double-click to reset)" title="Drag to resize · Double-click to reset"></span>`;
+}
+
+function resolveTransferTargetFromPayee(payeeName, accountsList, sourceAccountId) {
+  const m = String(payeeName || '').trim().match(/^Transfer\s*:\s*(.+)$/i);
+  if (!m) return null;
+  const want = m[1].trim().toLowerCase();
+  if (!want) return null;
+  return (accountsList || []).find(
+    (a) => a.id !== sourceAccountId && String(a.name || '').trim().toLowerCase() === want
+  ) || null;
+}
+
+function buildInlinePayeeOptions(payees, accountsList, sourceAccountId) {
+  const transferNames = (accountsList || [])
+    .filter((a) => a.id !== sourceAccountId && !a.hidden && a.name)
+    .map((a) => `Transfer : ${a.name}`);
+  return [...(payees || []), ...transferNames];
+}
+
+function nextClearedState(current) {
+  if (current === 'Uncleared') return 'Cleared';
+  if (current === 'Cleared') return 'Reconciled';
+  return 'Uncleared';
+}
+
+function currencyDecimalPlaces(ccy) {
+  const c = String(ccy || 'USD').toUpperCase();
+  if (c === 'JPY' || c === 'KRW' || c === 'VND' || c === 'IDR' || c === 'CLP' || c === 'HUF' || c === 'TWD') return 0;
+  if (c === 'BHD' || c === 'KWD' || c === 'OMR' || c === 'JOD' || c === 'TND') return 3;
+  return 2;
+}
+
+function milliToMinor(milli, dp = 2) {
+  const factor = Math.pow(10, 3 - dp);
+  return Math.round(milli / factor);
+}
+
+function minorToMilli(minor, dp = 2) {
+  const factor = Math.pow(10, 3 - dp);
+  return Math.round(minor * factor);
+}
+
+function confirmModifyReconciled() {
+  return confirmDialog({
+    title: 'Modify Reconciled Transaction?',
+    message: 'This transaction is reconciled. Changing it out of Reconciled status will affect your reconciled account balance.',
+    confirmLabel: 'Continue',
+    cancelLabel: 'Cancel',
+  });
+}
+
+async function promptBulkPayeeRenameIfNeeded(budgetId, oldTx, newPayeeName) {
+  const oldPayeeId = oldTx?.payeeId || '';
+  const oldName = String(oldTx?.payeeName || '').trim();
+  const newName = String(newPayeeName || '').trim();
+  if (!oldPayeeId || !oldName || !newName || oldName === newName) {
+    return { shouldUpdateAll: false, otherCount: 0, oldPayeeId, oldName, newName };
+  }
+  if (oldTx?.transferAccountId || /^Transfer\s*:/i.test(oldName) || /^Transfer\s*:/i.test(newName)) {
+    return { shouldUpdateAll: false, otherCount: 0, oldPayeeId, oldName, newName };
+  }
+  let otherCount = 0;
+  try {
+    const stats = await api.listPayeesWithStats(budgetId);
+    const stat = (stats || []).find((p) => p.id === oldPayeeId);
+    otherCount = Math.max(0, Number(stat?.txCount || 0) - 1);
+  } catch {
+    return { shouldUpdateAll: false, otherCount: 0, oldPayeeId, oldName, newName };
+  }
+  if (otherCount < 1) {
+    return { shouldUpdateAll: false, otherCount: 0, oldPayeeId, oldName, newName };
+  }
+  const totalCount = otherCount + 1;
+  const shouldUpdateAll = await confirmDialog({
+    title: 'Update All Matching Payees?',
+    kicker: 'BULK PAYEE UPDATE',
+    message: `There ${otherCount === 1 ? 'is 1 other transaction' : `are ${otherCount} other transactions`} with payee "${oldName}". Update all of them to "${newName}"?`,
+    confirmLabel: `Update All (${totalCount})`,
+    cancelLabel: 'Only This Transaction',
+    testId: 'bulk-payee-rename-modal',
+  });
+  return { shouldUpdateAll: Boolean(shouldUpdateAll), otherCount, totalCount, oldPayeeId, oldName, newName };
+}
+
+async function applyBulkPayeeRename(budgetId, decision) {
+  if (!decision?.shouldUpdateAll) return;
+  if (decision.oldName.toLowerCase() === decision.newName.toLowerCase()) {
+    await api.renamePayee(budgetId, decision.oldPayeeId, decision.newName);
+  }
+  await api.mergePayeesIntoName(budgetId, [decision.oldPayeeId], decision.newName);
+}
+
+let activeContextMenuCleanup = null;
+
+export function closeActiveTxContextMenu() {
+  if (typeof activeContextMenuCleanup === 'function') {
+    const fn = activeContextMenuCleanup;
+    activeContextMenuCleanup = null;
+    fn();
+  }
+}
+
+function getRowEditableControls(row, selectors) {
+  if (!row) return [];
+  const controls = [];
+  for (const sel of selectors) {
+    const el = row.querySelector(sel);
+    if (!el || el.disabled) continue;
+    if (el.tagName === 'SELECT') {
+      const trig = el.closest('.huey-select-wrap')?.querySelector('.huey-select-trigger');
+      if (trig && !trig.disabled) {
+        controls.push(trig);
+      } else if (!el.disabled) {
+        controls.push(el);
+      }
+    } else {
+      const payeeWrap = el.closest?.('.payee-ac-tag-wrap.is-confirmed');
+      const tagSlot = payeeWrap?.querySelector('.payee-ac-tag-slot');
+      controls.push(tagSlot || el);
+    }
+  }
+  return controls;
+}
+
+function focusRowControl(el) {
+  if (!el || typeof el.focus !== 'function') return;
+  el.focus();
+  if (el.id === 'ie-amount' || el.id === 'qa-outflow-input' || el.id === 'qa-inflow-input') {
+    el.select?.();
+  }
+}
+
+function resolveRowControlTarget(target, controls) {
+  if (!target) return -1;
+  const direct = controls.indexOf(target);
+  if (direct >= 0) return direct;
+  const wrap = target.closest?.('.huey-select-wrap');
+  if (wrap) {
+    const trig = wrap.querySelector('.huey-select-trigger');
+    if (trig) return controls.indexOf(trig);
+  }
+  const payeeWrap = target.closest?.('.payee-ac-tag-wrap');
+  if (payeeWrap) {
+    const slot = payeeWrap.querySelector('.payee-ac-tag-slot');
+    if (slot && controls.includes(slot)) return controls.indexOf(slot);
+    const inp = payeeWrap.querySelector('input');
+    if (inp && controls.includes(inp)) return controls.indexOf(inp);
+  }
+  return -1;
+}
+
+function stepRowColumn(row, selectors, currentTarget, delta) {
+  const controls = getRowEditableControls(row, selectors);
+  const idx = resolveRowControlTarget(currentTarget, controls);
+  if (idx < 0) return false;
+  const nextIdx = idx + delta;
+  if (nextIdx < 0 || nextIdx >= controls.length) return false;
+  focusRowControl(controls[nextIdx]);
+  return true;
+}
+
+function findLastCategoryForPayee(payeeName, accountId, loadedTxs, excludeTxId = '') {
+  const want = String(payeeName || '').trim().toLowerCase();
+  if (!want || /^Transfer\s*:/i.test(want)) return '';
+  let bestCat = '';
+  let bestDate = '';
+  for (const t of loadedTxs || []) {
+    if (!t || t.id === excludeTxId) continue;
+    if (accountId && t.accountId !== accountId) continue;
+    if (!t.categoryId || t.categoryId === 'Category/__Split__') continue;
+    if (t.transferAccountId) continue;
+    if (String(t.payeeName || '').trim().toLowerCase() !== want) continue;
+    const d = String(t.date || '');
+    if (!bestCat || d > bestDate) {
+      bestCat = t.categoryId;
+      bestDate = d;
+    }
+  }
+  return bestCat;
+}
+
+function txNeedsCategory(tx, accountsList) {
+  if (!tx) return false;
+  if (tx.categoryId) return false;
+  if (Array.isArray(tx.subTransactions) && tx.subTransactions.length > 0) return false;
+  const srcAcc = (accountsList || []).find((a) => a.id === tx.accountId);
+  // Off-budget account legs never require a budget category.
+  if (srcAcc && !srcAcc.onBudget) return false;
+  if (tx.transferAccountId) {
+    const peerAcc = (accountsList || []).find((a) => a.id === tx.transferAccountId);
+    // On-Budget <-> On-Budget transfers do NOT need a category;
+    // On-Budget <-> Off-Budget transfers DO need a category on the on-budget leg.
+    return Boolean(peerAcc && !peerAcc.onBudget);
+  }
+  return Boolean(srcAcc ? srcAcc.onBudget : true);
+}
 
 function getRateToBase(fxRates, ccy, baseCcy) {
   const code = (ccy || baseCcy || 'USD').toUpperCase();
@@ -156,6 +473,7 @@ function hydrateInlineSplitLines(tx, accounts, fxRates, baseCcy) {
       }
       return {
         id: st.id || '',
+        flag: st.flag || '',
         categoryId: st.categoryId || '',
         payeeName: st.payeeName || '',
         transferAccountId: transferAccId,
@@ -183,6 +501,8 @@ export function createAccountsViewController() {
   let searchDropdownOpen = false;
   let searchDropdownActiveIdx = -1;
   let categoryFilter = '';
+  let needsCategoryFilter = false;
+  let needsCategoryCount = 0;
   let timeframe = { mode: 'all', from: '', through: '', preset: 'all' };
   let availableMonths = [];
   let loadedTransactions = [];
@@ -199,9 +519,14 @@ export function createAccountsViewController() {
   const selectedTxIds = new Set();
   let lastCheckedTxId = null;
   let inlineDrawerTxId = null;
+  let inlineEdit = null;
   const inlineDrafts = new Map();
   let searchDebounce = null;
   let localSeq = 0;
+  let colWidths = loadRegisterColWidths();
+  let sortState = { key: 'date', dir: 'desc' };
+  let lastResizeEndTs = 0;
+  const closeActiveContextMenu = closeActiveTxContextMenu;
 
   function createQuickAddState(mode, ctx, activeAccount) {
     const accounts = ctx.accounts || [];
@@ -246,7 +571,7 @@ export function createAccountsViewController() {
     if (!budget) {
       container.innerHTML = `
         <div class="empty-state-panel" data-testid="accounts-empty-state">
-          <img src="assets/huey-mascot.png" alt="Huey mascot" class="empty-mascot" />
+          <img src="${escapeAttr(getMascotSrc())}" alt="Huey mascot" class="empty-mascot" data-huey-mascot />
           <h2 class="empty-title">No Budget Yet</h2>
           <p class="empty-desc">Create a budget or import a legacy budget file to view accounts and transactions.</p>
           <div class="empty-actions">
@@ -268,11 +593,13 @@ export function createAccountsViewController() {
       searchDropdownOpen = false;
       searchDropdownActiveIdx = -1;
       categoryFilter = '';
+      needsCategoryFilter = false;
       timeframe = { mode: 'all', from: '', through: '', preset: 'all' };
       expandedSplits.clear();
       selectedTxIds.clear();
       lastCheckedTxId = null;
       inlineDrawerTxId = null;
+      inlineEdit = null;
       inlineDrafts.clear();
       quickAdd = null;
     }
@@ -286,6 +613,7 @@ export function createAccountsViewController() {
       searchDropdownOpen = false;
       searchDropdownActiveIdx = -1;
       categoryFilter = pendingFilter.categoryId || '';
+      needsCategoryFilter = false;
       timeframe = isValidYM(pendingFilter.month)
         ? { mode: 'range', from: pendingFilter.month, through: pendingFilter.month, preset: 'custom' }
         : { mode: 'all', from: '', through: '', preset: 'all' };
@@ -293,14 +621,17 @@ export function createAccountsViewController() {
       selectedTxIds.clear();
       lastCheckedTxId = null;
       inlineDrawerTxId = null;
+      inlineEdit = null;
       inlineDrafts.clear();
       quickAdd = null;
     }
     if (lastAccountId !== (selectedAccountId || '')) {
+      needsCategoryFilter = false;
       expandedSplits.clear();
       selectedTxIds.clear();
       lastCheckedTxId = null;
       inlineDrawerTxId = null;
+      inlineEdit = null;
       inlineDrafts.clear();
       quickAdd = null;
     }
@@ -318,13 +649,14 @@ export function createAccountsViewController() {
       : '';
     const effectiveSearch = [
       tfToken,
+      needsCategoryFilter ? 'is:needscategory' : '',
       ...searchChips.map(formatChipToken),
       searchQuery.trim(),
     ].filter(Boolean).join(' ');
 
     const offset = resetPagination ? 0 : loadedTransactions.length;
     try {
-      const [res, schedRes] = await Promise.all([
+      const [res, schedRes, needsCatRes] = await Promise.all([
         api.listTransactions(
           budget.id,
           selectedAccountId || '',
@@ -334,9 +666,13 @@ export function createAccountsViewController() {
           offset
         ),
         api.listScheduledTransactions(budget.id, selectedAccountId || '').catch(() => []),
+        api.listTransactions(budget.id, selectedAccountId || '', 'is:needscategory', '', 1, 0).catch(() => null),
       ]);
       if (stale()) return;
-      const rows = Array.isArray(res?.transactions) ? res.transactions : [];
+      const rawRows = Array.isArray(res?.transactions) ? res.transactions : [];
+      const rows = needsCategoryFilter
+        ? rawRows.filter((r) => txNeedsCategory(r, accounts))
+        : rawRows;
       if (resetPagination) {
         loadedTransactions = rows;
       } else {
@@ -348,6 +684,12 @@ export function createAccountsViewController() {
       }
       scheduledTransactions = Array.isArray(schedRes) ? schedRes : [];
       totalCount = Number(res?.totalCount || 0);
+      const loadedNeedsCatCount = loadedTransactions.filter((r) => txNeedsCategory(r, accounts)).length;
+      if (needsCatRes && typeof needsCatRes.totalCount === 'number' && needsCatRes.totalCount > 0) {
+        needsCategoryCount = needsCatRes.totalCount;
+      } else {
+        needsCategoryCount = loadedNeedsCatCount;
+      }
       totalInflow = Number(res?.totalInflow || 0);
       totalOutflow = Number(res?.totalOutflow || 0);
       listCurrencyCode = res?.currencyCode || activeAccount?.currencyCode || budget.currencyCode || 'USD';
@@ -368,6 +710,7 @@ export function createAccountsViewController() {
   function draw(container, ctx, activeAccount) {
     closeActiveTimeframePopover();
     closeActivePayeeAutocomplete();
+    closeActiveContextMenu();
     const prevScrollTop = container.scrollTop;
     const prevSchedScrollTop = container.querySelector('.scheduled-table-wrap')?.scrollTop || 0;
     const { budget, accounts, categoryGroups, fxRates } = ctx;
@@ -411,12 +754,19 @@ export function createAccountsViewController() {
     }).join('');
 
     const quickAddHtml = quickAdd ? renderQuickAddRows(quickAdd, !activeAccount, baseCcy, ctx) : '';
+    const selectedMatchIds = selectedTxIds.size > 0
+      ? [...new Set(
+          loadedTransactions
+            .filter((t) => Boolean(t.matchedTxId) && (selectedTxIds.has(t.id) || selectedTxIds.has(t.matchedTxId)))
+            .map((t) => t.id)
+        )]
+      : [];
 
     const rowsHtml = loadedTransactions.length > 0
-      ? loadedTransactions.map((tx) => renderTxRow(tx, displayCcy, !activeAccount, baseCcy, ctx)).join('')
+      ? buildOrderedRegisterRowsHtml(loadedTransactions, displayCcy, !activeAccount, baseCcy, ctx)
       : (quickAdd ? '' : `
         <tr>
-          <td colspan="${activeAccount ? 7 : 8}" class="table-empty-cell" data-testid="register-empty-row">
+          <td colspan="${activeAccount ? 8 : 9}" class="table-empty-cell" data-testid="register-empty-row">
             ${hasFilters
               ? 'No transactions match the current filters.'
               : 'No transactions in this ledger yet. Click <strong>+ Add a new transaction</strong> below to record one.'}
@@ -459,9 +809,29 @@ export function createAccountsViewController() {
           </div>
 
           <div class="view-header-actions">
+            ${(needsCategoryCount > 0 || needsCategoryFilter) ? `
+              <div class="tx-needs-cat-banner ${needsCategoryFilter ? 'is-active' : ''}" data-testid="needs-cat-banner">
+                <span class="tx-needs-cat-icon" aria-hidden="true">ⓘ</span>
+                <span class="tx-needs-cat-text">
+                  <strong>${formatCount(needsCategoryCount)}</strong> transaction${needsCategoryCount === 1 ? '' : 's'} need${needsCategoryCount === 1 ? 's' : ''} a category
+                </span>
+                <button
+                  type="button"
+                  class="tx-needs-cat-toggle-btn"
+                  id="needs-cat-filter-btn"
+                  data-testid="needs-cat-filter-btn"
+                  aria-pressed="${needsCategoryFilter ? 'true' : 'false'}"
+                >${needsCategoryFilter ? 'Showing · Clear' : 'Show'}</button>
+              </div>
+            ` : ''}
             ${activeAccount ? `
-              <button type="button" class="btn btn-secondary btn-sm" id="edit-active-account-btn" data-testid="edit-account-btn">Edit Account</button>
-              <button type="button" class="btn btn-ghost btn-sm text-red" id="delete-active-account-btn" data-testid="delete-account-btn">Delete</button>
+              <button type="button" class="btn btn-reconcile btn-sm" id="reconcile-active-account-btn" data-testid="reconcile-account-btn">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+                <span>Reconcile</span>
+              </button>
+              <button type="button" class="btn btn-secondary btn-sm btn-icon-only" id="edit-active-account-btn" data-testid="edit-account-btn" title="Edit Account" aria-label="Edit Account">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+              </button>
             ` : ''}
           </div>
         </header>
@@ -563,6 +933,11 @@ export function createAccountsViewController() {
                 ${buildCategorySelectOptions(categoryGroups || [], '').replace('<option value="">— Select Category —</option>', '')}
               </select>
               <button type="button" class="btn btn-secondary btn-sm" id="bulk-payee-btn" data-testid="bulk-payee-btn">Set Payee</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="bulk-flag-btn" data-testid="bulk-flag-btn">Flag ▾</button>
+              ${selectedMatchIds.length > 0 ? `
+                <button type="button" class="btn btn-primary btn-xs" id="bulk-approve-matches-btn" data-testid="bulk-approve-matches-btn">Approve Merges (${selectedMatchIds.length})</button>
+                <button type="button" class="btn btn-ghost btn-xs" id="bulk-reject-matches-btn" data-testid="bulk-reject-matches-btn">Keep Separate (${selectedMatchIds.length})</button>
+              ` : ''}
             </div>
             <div class="tx-bulk-right">
               <button type="button" class="btn btn-danger-outline btn-sm" id="bulk-delete-btn" data-testid="bulk-delete-btn">Delete Selected</button>
@@ -586,13 +961,14 @@ export function createAccountsViewController() {
                     ${loadedTransactions.length > 0 && selectedTxIds.size === loadedTransactions.length ? 'checked' : ''}
                   />
                 </th>
-                <th class="col-date">DATE</th>
-                ${!activeAccount ? '<th class="col-account">ACCOUNT</th>' : ''}
-                <th class="col-payee">PAYEE</th>
-                <th class="col-category">CATEGORY</th>
-                <th class="col-memo">MEMO</th>
-                <th class="col-num col-amount">${activeAccount ? `AMOUNT (${escapeHtml(displayCcy)})` : 'AMOUNT (NATIVE)'}</th>
-                <th class="col-cleared">CLR</th>
+                <th class="col-flag th-sortable ${sortState.key === 'flag' ? 'is-sorted' : ''}" data-sort-col="flag" data-testid="sort-col-flag" aria-sort="${sortState.key === 'flag' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}" title="Sort by Flag">${renderFlagIconSvg('', 12)}<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'flag' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span></th>
+                <th class="col-date th-sortable ${sortState.key === 'date' ? 'is-sorted' : ''}" data-col-key="date" data-sort-col="date" data-testid="sort-col-date" aria-sort="${sortState.key === 'date' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}"${colWidths.date ? ` style="width: ${colWidths.date}px;"` : ''}>DATE<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'date' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span>${registerColResizeHandleHtml('date', 'Date')}</th>
+                ${!activeAccount ? `<th class="col-account th-sortable ${sortState.key === 'account' ? 'is-sorted' : ''}" data-col-key="account" data-sort-col="account" data-testid="sort-col-account" aria-sort="${sortState.key === 'account' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}"${colWidths.account ? ` style="width: ${colWidths.account}px;"` : ''}>ACCOUNT<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'account' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span>${registerColResizeHandleHtml('account', 'Account')}</th>` : ''}
+                <th class="col-payee th-sortable ${sortState.key === 'payee' ? 'is-sorted' : ''}" data-col-key="payee" data-sort-col="payee" data-testid="sort-col-payee" aria-sort="${sortState.key === 'payee' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}"${colWidths.payee ? ` style="width: ${colWidths.payee}px;"` : ''}>PAYEE<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'payee' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span>${registerColResizeHandleHtml('payee', 'Payee')}</th>
+                <th class="col-category th-sortable ${sortState.key === 'category' ? 'is-sorted' : ''}" data-col-key="category" data-sort-col="category" data-testid="sort-col-category" aria-sort="${sortState.key === 'category' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}"${colWidths.category ? ` style="width: ${colWidths.category}px;"` : ''}>CATEGORY<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'category' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span>${registerColResizeHandleHtml('category', 'Category')}</th>
+                <th class="col-memo th-sortable ${sortState.key === 'memo' ? 'is-sorted' : ''}" data-col-key="memo" data-sort-col="memo" data-testid="sort-col-memo" aria-sort="${sortState.key === 'memo' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}"${colWidths.memo ? ` style="width: ${colWidths.memo}px;"` : ''}>MEMO<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'memo' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span>${registerColResizeHandleHtml('memo', 'Memo')}</th>
+                <th class="col-num col-amount th-sortable ${sortState.key === 'amount' ? 'is-sorted' : ''}" data-col-key="amount" data-sort-col="amount" data-testid="sort-col-amount" aria-sort="${sortState.key === 'amount' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}"${colWidths.amount ? ` style="width: ${colWidths.amount}px;"` : ''}>${activeAccount ? `AMOUNT (${escapeHtml(displayCcy)})` : 'AMOUNT (NATIVE)'}<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'amount' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span>${registerColResizeHandleHtml('amount', 'Amount')}</th>
+                <th class="col-cleared th-sortable ${sortState.key === 'cleared' ? 'is-sorted' : ''}" data-sort-col="cleared" data-testid="sort-col-cleared" aria-sort="${sortState.key === 'cleared' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}">CLR<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'cleared' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span></th>
               </tr>
             </thead>
             <tbody data-testid="register-tbody">
@@ -613,11 +989,10 @@ export function createAccountsViewController() {
           </div>
         </div>
 
-        <!-- Collapsible Scheduled Transactions Panel (above Bottom Bar) -->
-        ${scheduledPanelHtml}
-
-        <!-- Legacy-Style Register Bottom Bar -->
-        <footer class="register-bottom-bar" data-testid="register-bottom-bar">
+        <!-- Sticky Bottom Dock: Upward-Expanding Scheduled Drawer + Register Bottom Bar -->
+        <div class="register-bottom-dock" data-testid="register-bottom-dock">
+          ${scheduledPanelHtml}
+          <footer class="register-bottom-bar" data-testid="register-bottom-bar">
           <div class="register-bottom-actions">
             <button
               type="button"
@@ -659,6 +1034,7 @@ export function createAccountsViewController() {
             </span>
           </div>
         </footer>
+        </div>
       </div>
     `;
 
@@ -676,7 +1052,7 @@ export function createAccountsViewController() {
     const accountsList = ctx.accounts || [];
     const categoryGroups = ctx.categoryGroups || [];
     const payees = ctx.payees || [];
-    const colSpan = showAccountCol ? 8 : 7;
+    const colSpan = showAccountCol ? 9 : 8;
 
     const srcAcc = accountsList.find((a) => a.id === qa.accountId) || accountsList[0] || null;
     const srcCcy = (srcAcc?.currencyCode || baseCcy).toUpperCase();
@@ -714,7 +1090,7 @@ export function createAccountsViewController() {
       catCellHtml = `<span class="cat-badge cat-badge-transfer">Transfer</span>`;
     } else {
       catCellHtml = `
-        <select class="select select-sm qa-input" id="qa-category-select" data-testid="qa-category-select" aria-label="Category">
+        <select class="select select-sm qa-input" id="qa-category-select" data-enter-advance="1" data-testid="qa-category-select" aria-label="Category">
           ${buildCategorySelectOptions(categoryGroups, qa.categoryId)}
         </select>
       `;
@@ -826,6 +1202,7 @@ export function createAccountsViewController() {
     return `
       <tr class="tx-quick-add-row" data-testid="tx-quick-add-row">
         <td class="col-select"></td>
+        <td class="col-flag"></td>
         <td class="col-date">
           <input type="date" class="input input-sm mono-text qa-input" id="qa-date-input" value="${escapeAttr(qa.date)}" data-testid="qa-date-input" aria-label="Transaction date" />
         </td>
@@ -887,7 +1264,100 @@ export function createAccountsViewController() {
     `;
   }
 
-  function renderTxRow(tx, displayCcy, showAccountCol, baseCcy, ctx) {
+  function renderMatchActionRowHtml(importedTx, showAccountCol) {
+    const colSpan = showAccountCol ? 9 : 8;
+    return `
+      <tr class="tx-match-action-row tx-match-pair-bottom" data-match-imported-id="${escapeAttr(importedTx.id)}" data-testid="tx-match-actions-${escapeAttr(importedTx.id)}">
+        <td colspan="${colSpan}">
+          <div class="tx-match-action-inner">
+            <div class="tx-match-action-left">
+              <span class="swiss-tag tx-match-badge">IMPORT MATCH</span>
+            </div>
+            <div class="tx-match-action-btns">
+              <button
+                type="button"
+                class="btn btn-secondary btn-xs"
+                data-reject-match="${escapeAttr(importedTx.id)}"
+                data-testid="tx-reject-match-${escapeAttr(importedTx.id)}"
+              >Keep Separate</button>
+              <button
+                type="button"
+                class="btn btn-primary btn-xs"
+                data-approve-match="${escapeAttr(importedTx.id)}"
+                data-testid="tx-approve-match-${escapeAttr(importedTx.id)}"
+              >Approve Merge</button>
+            </div>
+          </div>
+        </td>
+      </tr>
+    `;
+  }
+
+  function buildOrderedRegisterRowsHtml(txs, displayCcy, showAccountCol, baseCcy, ctx) {
+    const sortedTxs = sortRegisterTransactions(txs, sortState);
+    const byId = new Map();
+    const matchesByTarget = new Map();
+    for (const tx of sortedTxs) {
+      byId.set(tx.id, tx);
+    }
+    for (const tx of sortedTxs) {
+      const targetId = tx.matchedTxId || '';
+      if (targetId && byId.has(targetId) && targetId !== tx.id) {
+        if (!matchesByTarget.has(targetId)) matchesByTarget.set(targetId, []);
+        matchesByTarget.get(targetId).push(tx);
+      }
+    }
+
+    const emitted = new Set();
+    const parts = [];
+
+    const emitPairedGroup = (targetTx, candidates) => {
+      emitted.add(targetTx.id);
+      for (const c of candidates) emitted.add(c.id);
+      parts.push(renderTxRow(targetTx, displayCcy, showAccountCol, baseCcy, ctx, {
+        extraRowClass: 'tx-match-pair-top',
+        matchRole: 'existing',
+      }));
+      for (const cand of candidates) {
+        parts.push(renderTxRow(cand, displayCcy, showAccountCol, baseCcy, ctx, {
+          extraRowClass: 'tx-match-pair-mid',
+          matchRole: 'candidate',
+        }));
+        parts.push(renderMatchActionRowHtml(cand, showAccountCol));
+      }
+    };
+
+    for (const tx of sortedTxs) {
+      if (emitted.has(tx.id)) continue;
+      const targetId = tx.matchedTxId || '';
+      if (targetId && byId.has(targetId) && targetId !== tx.id) {
+        const targetTx = byId.get(targetId);
+        if (!emitted.has(targetTx.id)) {
+          emitPairedGroup(targetTx, matchesByTarget.get(targetId) || [tx]);
+          continue;
+        }
+      }
+      if (matchesByTarget.has(tx.id)) {
+        emitPairedGroup(tx, matchesByTarget.get(tx.id));
+        continue;
+      }
+      if (targetId) {
+        emitted.add(tx.id);
+        parts.push(renderTxRow(tx, displayCcy, showAccountCol, baseCcy, ctx, {
+          extraRowClass: 'tx-match-pair-top',
+          matchRole: 'candidate',
+        }));
+        parts.push(renderMatchActionRowHtml(tx, showAccountCol));
+        continue;
+      }
+      emitted.add(tx.id);
+      parts.push(renderTxRow(tx, displayCcy, showAccountCol, baseCcy, ctx));
+    }
+
+    return parts.join('');
+  }
+
+  function renderTxRow(tx, displayCcy, showAccountCol, baseCcy, ctx, matchOpts = null) {
     const accountsList = ctx.accounts || [];
     const rowCcy = (tx.accountCurrency || displayCcy || baseCcy).toUpperCase();
     const isOutflow = tx.amount < 0;
@@ -913,20 +1383,47 @@ export function createAccountsViewController() {
       ? `<span class="fx-badge-inline" title="Point-in-time FX: 1 ${escapeAttr(rowCcy)} = ${escapeAttr(formatFxRate(legRate))} ${escapeAttr(tx.transferCurrency)} (Counterpart: ${escapeAttr(formatMoney(tx.transferAmount || 0, tx.transferCurrency))})">FX ${escapeHtml(formatFxRate(legRate))}</span>`
       : '';
 
+    const needsCategory = txNeedsCategory(tx, accountsList);
+    const hasAssignedCategory = Boolean(tx.categoryId && tx.categoryName);
     const catDisplay = hasSplits
       ? `<button type="button" class="split-toggle-btn" data-toggle-split="${escapeAttr(tx.id)}">
            ${isSplitExpanded ? '▾' : '▸'} Split (${tx.subTransactions.length})
          </button>`
-      : (tx.categoryName
+      : (hasAssignedCategory
           ? `<span class="cat-badge">${escapeHtml(tx.categoryName)}</span>`
-          : (isTransfer ? `<span class="cat-badge cat-badge-transfer">Transfer</span>${fxTag}` : '<span class="text-muted">—</span>'));
+          : (needsCategory
+              ? `<button type="button" class="tx-needs-cat-pill" data-needs-cat-edit="${escapeAttr(tx.id)}" data-testid="tx-needs-cat-pill-${escapeAttr(tx.id)}" title="Click to assign a budget category inline"><span aria-hidden="true">ⓘ</span> This needs a category</button>${fxTag}`
+              : (isTransfer
+                  ? `${fxTag}`
+                  : '<span class="text-muted">—</span>')));
 
     const amountFormatted = formatMoney(tx.amount, rowCcy, { showCode: showAccountCol, showPlus: isInflow });
-    const colSpan = showAccountCol ? 8 : 7;
+    const colSpan = showAccountCol ? 9 : 8;
 
     const isSelected = selectedTxIds.has(tx.id);
+    const extraRowClass = matchOpts?.extraRowClass || '';
+    const isMatchCandidate = matchOpts?.matchRole === 'candidate';
+    const isEditing = Boolean(inlineEdit && inlineEdit.txId === tx.id);
+
+    if (isEditing) {
+      const editSrcAcc = accountsList.find((a) => a.id === inlineEdit.accountId) || null;
+      const editRowCcy = (editSrcAcc?.currencyCode || rowCcy || baseCcy).toUpperCase();
+      const editRowHtml = renderInlineEditRow(tx, inlineEdit, showAccountCol, editRowCcy, baseCcy, ctx, matchOpts);
+      let belowHtml = '';
+      if (inlineEdit.splitOpen) {
+        belowHtml = renderInlineDrawerRow(tx, editRowCcy, colSpan, baseCcy, ctx);
+      } else {
+        belowHtml = renderInlineEditActionBar(tx, inlineEdit, editRowCcy, colSpan, baseCcy, ctx);
+      }
+      if (matchOpts) {
+        belowHtml = belowHtml.replace('class="tx-inline-drawer-row', 'class="tx-inline-drawer-row tx-match-pair-mid');
+      }
+      return editRowHtml + belowHtml;
+    }
+
+    const txFlagNorm = normalizeTxFlag(tx.flag);
     const mainRow = `
-      <tr class="tx-row tx-row-clickable ${isDrawerOpen ? 'tx-row-expanded' : ''} ${isSelected ? 'tx-row-selected' : ''}" data-tx-id="${escapeAttr(tx.id)}" data-testid="tx-row-${escapeAttr(tx.id)}" title="${isTransfer ? 'Click to inspect transfer details' : 'Click row to break down or edit sub-transactions inline'}">
+      <tr class="tx-row tx-row-clickable ${isDrawerOpen ? 'tx-row-expanded' : ''} ${isSelected ? 'tx-row-selected' : ''} ${extraRowClass}" data-tx-id="${escapeAttr(tx.id)}" data-testid="tx-row-${escapeAttr(tx.id)}" title="Click any cell to edit inline">
         <td class="col-select">
           <input
             type="checkbox"
@@ -937,12 +1434,24 @@ export function createAccountsViewController() {
             ${isSelected ? 'checked' : ''}
           />
         </td>
+        <td class="col-flag">
+          <button
+            type="button"
+            class="tx-flag-btn ${txFlagNorm ? 'is-flagged' : ''}"
+            data-tx-flag="${escapeAttr(tx.id)}"
+            data-flag="${escapeAttr(txFlagNorm)}"
+            data-testid="tx-flag-${escapeAttr(tx.id)}"
+            title="${txFlagNorm ? `Flag: ${escapeAttr(txFlagNorm)} (click to change)` : 'Add flag'}"
+            aria-label="${txFlagNorm ? `Flag ${escapeAttr(txFlagNorm)}` : 'Set flag'}"
+          >${renderFlagIconSvg(txFlagNorm)}</button>
+        </td>
         <td class="col-date mono-text tabular-num">${escapeHtml(tx.date)}</td>
         ${showAccountCol ? `<td class="col-account" title="${escapeAttr(tx.accountName || '')}">${escapeHtml(tx.accountName || '')}</td>` : ''}
         <td class="col-payee">
           <div class="payee-cell">
-            ${isTransfer ? '<span class="transfer-arrow" title="Transfer">⇄</span>' : ''}
-            <span>${escapeHtml(tx.payeeName || '—')}</span>
+            ${isTransfer ? '<span class="transfer-arrow" title="Transfer" aria-label="Transfer"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3l4 4-4 4"/><path d="M21 7H3"/><path d="M7 21l-4-4 4-4"/><path d="M3 17h18"/></svg></span>' : ''}
+            <span class="payee-cell-text" title="${escapeAttr(tx.payeeName || '')}">${escapeHtml(tx.payeeName || '—')}</span>
+            ${isMatchCandidate ? `<span class="swiss-tag tx-match-badge" data-testid="tx-match-badge-${escapeAttr(tx.id)}">IMPORT MATCH</span>` : ''}
             ${tx.categoryName && isCrossCcyTransfer ? fxTag : ''}
           </div>
         </td>
@@ -990,9 +1499,23 @@ export function createAccountsViewController() {
           ? `<span class="cat-badge">${escapeHtml(st.categoryName)}</span>`
           : (isSubTransfer ? `<span class="cat-badge cat-badge-transfer">Transfer</span>` : '<span class="text-muted">—</span>');
 
+        const subFlagNorm = normalizeTxFlag(st.flag);
         return `
-          <tr class="tx-split-subrow" data-testid="tx-split-subrow-${escapeAttr(st.id || '')}">
+          <tr class="tx-split-subrow ${matchOpts ? 'tx-match-pair-mid' : ''}" data-testid="tx-split-subrow-${escapeAttr(st.id || '')}">
             <td class="col-select"></td>
+            <td class="col-flag">
+              ${st.id ? `
+                <button
+                  type="button"
+                  class="tx-flag-btn tx-sub-flag-btn ${subFlagNorm ? 'is-flagged' : ''}"
+                  data-sub-flag="${escapeAttr(st.id)}"
+                  data-flag="${escapeAttr(subFlagNorm)}"
+                  data-testid="sub-tx-flag-${escapeAttr(st.id)}"
+                  title="${subFlagNorm ? `Sub-transaction flag: ${escapeAttr(subFlagNorm)} (click to change)` : 'Flag sub-transaction'}"
+                  aria-label="${subFlagNorm ? `Sub-transaction flag ${escapeAttr(subFlagNorm)}` : 'Set sub-transaction flag'}"
+                >${renderFlagIconSvg(subFlagNorm, 13)}</button>
+              ` : ''}
+            </td>
             <td class="col-date"></td>
             ${showAccountCol ? '<td></td>' : ''}
             <td class="split-indent">
@@ -1012,7 +1535,10 @@ export function createAccountsViewController() {
 
     // Inline expandable quick-add sub-transactions drawer (opened by clicking the transaction row)
     if (isDrawerOpen) {
-      extraRows += renderInlineDrawerRow(tx, rowCcy, colSpan, baseCcy, ctx);
+      const drawerHtml = renderInlineDrawerRow(tx, rowCcy, colSpan, baseCcy, ctx);
+      extraRows += matchOpts
+        ? drawerHtml.replace('class="tx-inline-drawer-row"', 'class="tx-inline-drawer-row tx-match-pair-mid"')
+        : drawerHtml;
     }
 
     return mainRow + extraRows;
@@ -1066,20 +1592,206 @@ export function createAccountsViewController() {
     `;
   }
 
+  function createInlineEditState(tx, focusCol, accountsList) {
+    const targetAcc = tx.transferAccountId
+      ? (accountsList || []).find((a) => a.id === tx.transferAccountId)
+      : null;
+    const initPayee = tx.transferAccountId
+      ? `Transfer : ${targetAcc?.name || String(tx.payeeName || '').replace(/^Transfer\s*:\s*/i, '')}`
+      : (tx.payeeName || '');
+    return {
+      txId: tx.id,
+      focusCol: focusCol || 'payee',
+      date: tx.date || todayISO(),
+      accountId: tx.accountId || '',
+      payeeName: initPayee,
+      categoryId: tx.categoryId || '',
+      memo: tx.memo || '',
+      amountStr: milliunitsToDecimalInput(tx.amount || 0),
+      cleared: tx.cleared || 'Uncleared',
+      splitOpen: false,
+      saving: false,
+      error: '',
+    };
+  }
+
+  function renderInlineEditRow(tx, ie, showAccountCol, rowCcy, baseCcy, ctx, matchOpts) {
+    const accountsList = ctx.accounts || [];
+    const categoryGroups = ctx.categoryGroups || [];
+    const isSelected = selectedTxIds.has(tx.id);
+    const extraRowClass = matchOpts?.extraRowClass || '';
+    const hasSplits = Array.isArray(tx.subTransactions) && tx.subTransactions.length > 0;
+
+    const srcAcc = accountsList.find((a) => a.id === ie.accountId) || null;
+    const targetAcc = resolveTransferTargetFromPayee(ie.payeeName, accountsList, ie.accountId);
+    const transferNeedsCat = Boolean(targetAcc) && Boolean(srcAcc) && Boolean(srcAcc.onBudget) !== Boolean(targetAcc.onBudget);
+    const catDisabled = Boolean(targetAcc) && !transferNeedsCat;
+
+    const activeAccounts = accountsList.filter((a) => !a.hidden || a.id === ie.accountId);
+    const accOpts = activeAccounts
+      .map((a) => `<option value="${escapeAttr(a.id)}" ${ie.accountId === a.id ? 'selected' : ''}>${escapeHtml(a.name)} (${escapeHtml((a.currencyCode || baseCcy).toUpperCase())})</option>`)
+      .join('');
+
+    const clearedState = ie.cleared || 'Uncleared';
+    const clearedContent = clearedState === 'Reconciled' ? RECONCILED_LOCK_SVG : (clearedState === 'Cleared' ? 'C' : 'U');
+    const clearedClass = clearedState === 'Reconciled'
+      ? 'clr-reconciled'
+      : (clearedState === 'Cleared' ? 'clr-cleared' : 'clr-uncleared');
+
+    const catCellHtml = (hasSplits && !targetAcc)
+      ? `<button type="button" class="split-toggle-btn ie-split-pill" data-ie-toggle-split data-testid="ie-split-pill">${ie.splitOpen ? '▾' : '▸'} Split (${tx.subTransactions.length})</button>`
+      : `<select class="select select-sm ie-input" id="ie-category" data-ie-field="category" data-enter-advance="1" data-testid="ie-category" aria-label="Category" ${catDisabled ? 'disabled data-cat-not-needed="1"' : ''}>
+           ${catDisabled
+             ? '<option value="" selected>Category not needed</option>'
+             : buildCategorySelectOptions(categoryGroups, ie.categoryId)}
+         </select>`;
+
+    const ieFlagNorm = normalizeTxFlag(tx.flag);
+    return `
+      <tr class="tx-row tx-row-editing ${isSelected ? 'tx-row-selected' : ''} ${extraRowClass}" data-tx-id="${escapeAttr(tx.id)}" data-testid="tx-row-${escapeAttr(tx.id)}">
+        <td class="col-select">
+          <input
+            type="checkbox"
+            class="tx-select-cb"
+            data-select-tx="${escapeAttr(tx.id)}"
+            data-testid="tx-select-${escapeAttr(tx.id)}"
+            aria-label="Select transaction"
+            ${isSelected ? 'checked' : ''}
+          />
+        </td>
+        <td class="col-flag">
+          <button
+            type="button"
+            class="tx-flag-btn ${ieFlagNorm ? 'is-flagged' : ''}"
+            data-tx-flag="${escapeAttr(tx.id)}"
+            data-flag="${escapeAttr(ieFlagNorm)}"
+            data-testid="tx-flag-${escapeAttr(tx.id)}"
+            title="${ieFlagNorm ? `Flag: ${escapeAttr(ieFlagNorm)} (click to change)` : 'Add flag'}"
+            aria-label="${ieFlagNorm ? `Flag ${escapeAttr(ieFlagNorm)}` : 'Set flag'}"
+          >${renderFlagIconSvg(ieFlagNorm)}</button>
+        </td>
+        <td class="col-date">
+          <input
+            type="date"
+            class="input input-sm mono-text ie-input"
+            id="ie-date"
+            data-ie-field="date"
+            data-testid="ie-date"
+            aria-label="Date"
+            value="${escapeAttr(ie.date)}"
+          />
+        </td>
+        ${showAccountCol ? `
+          <td class="col-account">
+            <select class="select select-sm ie-input" id="ie-account" data-ie-field="account" data-enter-advance="1" data-testid="ie-account" aria-label="Account">
+              ${accOpts}
+            </select>
+          </td>
+        ` : ''}
+        <td class="col-payee">
+          <input
+            type="text"
+            class="input input-sm ie-input"
+            id="ie-payee"
+            data-ie-field="payee"
+            data-testid="ie-payee"
+            aria-label="Payee"
+            placeholder="Payee or Transfer : Account"
+            value="${escapeAttr(ie.payeeName)}"
+          />
+        </td>
+        <td class="col-category">${catCellHtml}</td>
+        <td class="col-memo">
+          <input
+            type="text"
+            class="input input-sm ie-input"
+            id="ie-memo"
+            data-ie-field="memo"
+            data-testid="ie-memo"
+            aria-label="Memo"
+            placeholder="Memo"
+            value="${escapeAttr(ie.memo)}"
+          />
+        </td>
+        <td class="col-num col-amount">
+          <input
+            type="text"
+            inputmode="decimal"
+            class="input input-sm mono-num ie-input ie-amount-input"
+            id="ie-amount"
+            data-ie-field="amount"
+            data-testid="ie-amount"
+            aria-label="Amount (${escapeAttr(rowCcy)})"
+            placeholder="-0.00"
+            value="${escapeAttr(ie.amountStr)}"
+          />
+        </td>
+        <td class="col-cleared">
+          <button
+            type="button"
+            class="cleared-chip ${clearedClass}"
+            data-ie-toggle-cleared
+            data-testid="ie-cleared"
+            title="Status: ${escapeAttr(clearedState)}. Click to cycle U → C → Reconciled."
+            aria-label="${escapeAttr(clearedState)}"
+          >${clearedContent}</button>
+        </td>
+      </tr>
+    `;
+  }
+
+  function renderInlineEditActionBar(tx, ie, rowCcy, colSpan, baseCcy, ctx) {
+    const accountsList = ctx.accounts || [];
+    const targetAcc = resolveTransferTargetFromPayee(ie.payeeName, accountsList, ie.accountId);
+    const isTransfer = Boolean(targetAcc);
+    const frozenFXHtml = renderFrozenFXBarHtml(tx, rowCcy, baseCcy, ctx.fxRates);
+    const trashIconSvg = `<svg class="tx-trash-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>`;
+
+    return `
+      <tr class="tx-inline-drawer-row tx-inline-edit-bar-row" data-testid="tx-inline-drawer-${escapeAttr(tx.id)}">
+        <td colspan="${colSpan}">
+          <div class="ie-action-bar-wrap">
+            <div class="ie-action-bar">
+              <div class="ie-action-bar-left">
+                <span class="inline-error ${ie.error ? '' : 'hidden'}" id="ie-error" data-testid="ie-error">${escapeHtml(ie.error || '')}</span>
+                <span class="ie-transfer-hint ${isTransfer ? '' : 'hidden'}" data-testid="ie-transfer-hint">${isTransfer ? `<span class="swiss-pill swiss-pill-red">TRANSFER</span> ⇄ ${escapeHtml(targetAcc.name)} (${escapeHtml((targetAcc.currencyCode || baseCcy).toUpperCase())})` : ''}</span>
+              </div>
+              <div class="ie-action-bar-right">
+                <button type="button" class="btn btn-primary btn-sm" data-ie-save data-testid="ie-save-btn" ${ie.saving ? 'disabled' : ''}>${ie.saving ? 'Saving…' : 'Save'}</button>
+                <button type="button" class="btn btn-ghost btn-sm" data-ie-cancel data-testid="ie-cancel-btn">Cancel</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-ie-toggle-split data-testid="ie-split-btn" ${isTransfer ? 'disabled title="Transfers cannot be split"' : ''}>Split</button>
+                <button type="button" class="btn btn-danger-outline btn-sm tx-drawer-delete-btn" data-delete-tx="${escapeAttr(tx.id)}" data-testid="tx-delete-${escapeAttr(tx.id)}" title="Delete transaction" aria-label="Delete transaction">${trashIconSvg}</button>
+              </div>
+            </div>
+            ${frozenFXHtml}
+          </div>
+        </td>
+      </tr>
+    `;
+  }
+
   function renderInlineDrawerRow(tx, rowCcy, colSpan, baseCcy, ctx) {
     const accountsList = ctx.accounts || [];
     const categoryGroups = ctx.categoryGroups || [];
     const payees = ctx.payees || [];
-    const isTransfer = Boolean(tx.transferAccountId);
+    const activeIe = (inlineEdit && inlineEdit.txId === tx.id) ? inlineEdit : null;
+    const effAccountId = activeIe ? (activeIe.accountId || tx.accountId) : tx.accountId;
+    const effParsedAmt = activeIe ? parseMoneyToMilliunits(activeIe.amountStr) : null;
+    const effAmount = (effParsedAmt !== null) ? effParsedAmt : (tx.amount || 0);
+    const effPayeeName = activeIe ? activeIe.payeeName : (tx.payeeName || '');
+    const effTargetAcc = activeIe
+      ? resolveTransferTargetFromPayee(activeIe.payeeName, accountsList, effAccountId)
+      : (tx.transferAccountId ? accountsList.find((a) => a.id === tx.transferAccountId) : null);
+    const isTransfer = Boolean(effTargetAcc);
     const frozenFXHtml = renderFrozenFXBarHtml(tx, rowCcy, baseCcy, ctx.fxRates);
 
     const trashIconSvg = `<svg class="tx-trash-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>`;
     const deleteBtnHtml = `<button type="button" class="btn btn-danger-outline btn-sm tx-drawer-delete-btn" data-delete-tx="${escapeAttr(tx.id)}" data-testid="tx-delete-${escapeAttr(tx.id)}" title="Delete transaction" aria-label="Delete transaction">${trashIconSvg}</button>`;
 
     if (isTransfer) {
-      const targetAcc = accountsList.find((a) => a.id === tx.transferAccountId);
+      const targetAcc = effTargetAcc;
       const targetCcy = (tx.transferCurrency || targetAcc?.currencyCode || rowCcy).toUpperCase();
-      const rate = (tx.transferAmount && tx.amount) ? Math.abs(tx.transferAmount) / Math.abs(tx.amount) : (tx.exchangeRate || 1);
+      const rate = (tx.transferAmount && effAmount) ? Math.abs(tx.transferAmount) / Math.abs(effAmount) : (tx.exchangeRate || 1);
       return `
         <tr class="tx-inline-drawer-row" data-testid="tx-inline-drawer-${escapeAttr(tx.id)}">
           <td colspan="${colSpan}">
@@ -1087,7 +1799,7 @@ export function createAccountsViewController() {
               <div class="inline-drawer-transfer-top">
                 <div class="inline-drawer-transfer-info">
                   <span class="swiss-pill swiss-pill-red">TRANSFER</span>
-                  <span>Counterparty: <strong>${escapeHtml(targetAcc?.name || tx.payeeName || 'Account')}</strong> (${escapeHtml(targetCcy)})</span>
+                  <span>Counterparty: <strong>${escapeHtml(targetAcc?.name || effPayeeName || 'Account')}</strong> (${escapeHtml(targetCcy)})</span>
                   ${targetCcy !== rowCcy ? `<span class="mono-text">· 1 ${escapeHtml(rowCcy)} = ${escapeHtml(formatFxRate(rate))} ${escapeHtml(targetCcy)} (${escapeHtml(formatMoney(tx.transferAmount || 0, targetCcy))})</span>` : ''}
                 </div>
                 <div class="inline-drawer-actions">
@@ -1104,8 +1816,8 @@ export function createAccountsViewController() {
     }
 
     const lines = inlineDrafts.get(tx.id) || [];
-    const srcAcc = accountsList.find((a) => a.id === tx.accountId) || null;
-    const parentAbs = Math.abs(tx.amount || 0);
+    const srcAcc = accountsList.find((a) => a.id === effAccountId) || null;
+    const parentAbs = Math.abs(effAmount);
     let allocated = 0;
     for (const ln of lines) {
       const v = parseMoneyToMilliunits(ln.amountStr);
@@ -1175,7 +1887,7 @@ export function createAccountsViewController() {
               <input
                 type="text"
                 class="input input-sm"
-                placeholder="Sub-payee (optional, e.g. Wise)…"
+                placeholder="Sub-payee (optional)…"
                 value="${escapeAttr(line.payeeName || '')}"
                 data-inline-payee="${idx}"
                 data-testid="inline-split-payee-${idx}"
@@ -1226,7 +1938,7 @@ export function createAccountsViewController() {
             <div class="inline-drawer-header">
               <div class="inline-drawer-title-group">
                 <span class="micro-label">INLINE SUB-TRANSACTIONS · ${escapeHtml(rowCcy)}</span>
-                <span class="inline-drawer-sub">${escapeHtml(tx.payeeName || 'Transaction')} (${tx.amount < 0 ? 'Outflow' : 'Inflow'})</span>
+                <span class="inline-drawer-sub">${escapeHtml(effPayeeName || 'Transaction')} (${effAmount < 0 ? 'Outflow' : 'Inflow'})</span>
               </div>
               <div class="inline-drawer-metrics">
                 <span class="inline-metric"><span class="micro-label">TOTAL</span> <strong class="tabular-num" data-testid="inline-split-total">${escapeHtml(formatMoney(parentAbs, rowCcy))}</strong></span>
@@ -1248,7 +1960,7 @@ export function createAccountsViewController() {
               </div>
               <div class="inline-drawer-actions">
                 ${deleteBtnHtml}
-                <button type="button" class="btn btn-secondary btn-sm" data-inline-open-modal="${escapeAttr(tx.id)}" data-testid="tx-edit-${escapeAttr(tx.id)}">Edit Details</button>
+                ${activeIe ? '' : `<button type="button" class="btn btn-secondary btn-sm" data-inline-open-modal="${escapeAttr(tx.id)}" data-testid="tx-edit-${escapeAttr(tx.id)}">Edit Details</button>`}
                 <button type="button" class="btn btn-ghost btn-sm" data-inline-cancel data-testid="inline-split-cancel">Cancel</button>
                 <button type="button" class="btn btn-primary btn-sm" data-inline-save="${escapeAttr(tx.id)}" data-testid="inline-split-save">Save Split</button>
               </div>
@@ -1498,6 +2210,7 @@ export function createAccountsViewController() {
       searchDropdownOpen = false;
       searchDropdownActiveIdx = -1;
       categoryFilter = '';
+      needsCategoryFilter = false;
       timeframe = { mode: 'all', from: '', through: '', preset: 'all' };
       render(container, ctx, { preserveFilters: true, resetPagination: true });
     });
@@ -1508,6 +2221,7 @@ export function createAccountsViewController() {
 
     // Legacy-Style Register Bottom Bar buttons
     container.querySelector('#add-tx-inline-btn')?.addEventListener('click', () => {
+      inlineEdit = null;
       inlineDrawerTxId = null;
       quickAdd = createQuickAddState('tx', ctx, activeAccount);
       draw(container, ctx, activeAccount);
@@ -1515,6 +2229,7 @@ export function createAccountsViewController() {
     });
 
     container.querySelector('#add-transfer-inline-btn')?.addEventListener('click', () => {
+      inlineEdit = null;
       inlineDrawerTxId = null;
       quickAdd = createQuickAddState('transfer', ctx, activeAccount);
       draw(container, ctx, activeAccount);
@@ -1550,6 +2265,7 @@ export function createAccountsViewController() {
       openAccountModal({
         account: activeAccount,
         currencyCode: activeAccount.currencyCode || budget.currencyCode,
+        fxRates: ctx.fxRates,
         onSave: async (payload) => {
           await api.updateAccount(
             budget.id,
@@ -1563,26 +2279,13 @@ export function createAccountsViewController() {
           showToast(`Updated account "${payload.name}" (${payload.currencyCode})`, 'success');
           await onDataMutated();
         },
+        onDelete: async () => {
+          await api.deleteAccount(budget.id, activeAccount.id);
+          showToast(`Deleted account "${activeAccount.name}"`, 'info');
+          onSelectAccount(null);
+          await onDataMutated();
+        },
       });
-    });
-
-    container.querySelector('#delete-active-account-btn')?.addEventListener('click', async () => {
-      if (!activeAccount) return;
-      const ok = await confirmDialog({
-        title: 'Delete Account',
-        message: `Permanently delete "${activeAccount.name}" and all of its transactions? This cannot be undone.`,
-        confirmLabel: 'Delete Account',
-        danger: true,
-      });
-      if (!ok) return;
-      try {
-        await api.deleteAccount(budget.id, activeAccount.id);
-        showToast(`Deleted account "${activeAccount.name}"`, 'info');
-        onSelectAccount(null);
-        await onDataMutated();
-      } catch (err) {
-        showToast(err.message || 'Failed to delete account', 'error');
-      }
     });
 
     container.querySelectorAll('[data-toggle-split]').forEach((btn) => {
@@ -1613,14 +2316,23 @@ export function createAccountsViewController() {
       });
     }
 
+    const getVisibleTxOrderIds = () =>
+      Array.from(container.querySelectorAll('tr.tx-row[data-tx-id]'))
+        .map((r) => r.getAttribute('data-tx-id'))
+        .filter(Boolean);
+
     container.querySelectorAll('[data-select-tx]').forEach((cb) => {
+      cb.addEventListener('mousedown', (e) => {
+        if (e.shiftKey) e.preventDefault();
+      });
       cb.addEventListener('click', (e) => {
         e.stopPropagation();
         const txId = cb.getAttribute('data-select-tx');
         if (!txId) return;
         const checked = Boolean(cb.checked);
         if (e.shiftKey && lastCheckedTxId) {
-          const ids = loadedTransactions.map((t) => t.id);
+          window.getSelection?.()?.removeAllRanges();
+          const ids = getVisibleTxOrderIds();
           const a = ids.indexOf(lastCheckedTxId);
           const b = ids.indexOf(txId);
           if (a >= 0 && b >= 0) {
@@ -1646,10 +2358,37 @@ export function createAccountsViewController() {
       draw(container, ctx, activeAccount);
     });
 
+    container.querySelector('#reconcile-active-account-btn')?.addEventListener('click', () => {
+      if (!activeAccount) return;
+      openReconcileAccountModal({
+        budget,
+        account: activeAccount,
+        categoryGroups,
+        loadedTxs: loadedTransactions,
+        onReconciled: async () => {
+          triggerHueyHop();
+          await onDataMutated();
+        },
+      });
+    });
+
     container.querySelector('#bulk-cleared-select')?.addEventListener('change', async (e) => {
       const val = e.target.value;
       if (!val || selectedTxIds.size === 0) return;
       const ids = [...selectedTxIds];
+      if (val !== 'Reconciled') {
+        const hasReconciled = ids.some((id) => {
+          const t = loadedTransactions.find((x) => x.id === id);
+          return t && t.cleared === 'Reconciled';
+        });
+        if (hasReconciled) {
+          const ok = await confirmModifyReconciled();
+          if (!ok) {
+            e.target.value = '';
+            return;
+          }
+        }
+      }
       try {
         const updated = await api.bulkUpdateTransactions(budget.id, ids, { cleared: val });
         selectedTxIds.clear();
@@ -1728,6 +2467,87 @@ export function createAccountsViewController() {
       });
     });
 
+    // Import Duplicate Match: Approve Merge & Keep Separate
+    container.querySelectorAll('[data-approve-match]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const importedId = btn.getAttribute('data-approve-match');
+        if (!importedId) return;
+        const row = btn.closest('tr');
+        row?.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+        try {
+          await api.approveImportMatch(budget.id, importedId);
+          showToast('Import match merged', 'success');
+          await onDataMutated();
+          triggerHueyHop();
+        } catch (err) {
+          showToast(err.message || 'Failed to merge import match', 'error');
+          row?.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+        }
+      });
+    });
+
+    container.querySelectorAll('[data-reject-match]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const importedId = btn.getAttribute('data-reject-match');
+        if (!importedId) return;
+        const row = btn.closest('tr');
+        row?.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+        try {
+          await api.rejectImportMatch(budget.id, importedId);
+          showToast('Kept as separate transactions', 'info');
+          await onDataMutated();
+        } catch (err) {
+          showToast(err.message || 'Failed to unlink import match', 'error');
+          row?.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+        }
+      });
+    });
+
+    container.querySelector('#bulk-approve-matches-btn')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const matchIds = [...new Set(
+        loadedTransactions
+          .filter((t) => Boolean(t.matchedTxId) && (selectedTxIds.has(t.id) || selectedTxIds.has(t.matchedTxId)))
+          .map((t) => t.id)
+      )];
+      if (matchIds.length === 0) return;
+      btn.disabled = true;
+      try {
+        const count = await api.bulkApproveImportMatches(budget.id, matchIds);
+        selectedTxIds.clear();
+        lastCheckedTxId = null;
+        showToast(`Approved ${count} import merge${count === 1 ? '' : 's'}`, 'success');
+        await onDataMutated();
+        triggerHueyHop();
+      } catch (err) {
+        showToast(err.message || 'Bulk approve merges failed', 'error');
+        btn.disabled = false;
+      }
+    });
+
+    container.querySelector('#bulk-reject-matches-btn')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const matchIds = [...new Set(
+        loadedTransactions
+          .filter((t) => Boolean(t.matchedTxId) && (selectedTxIds.has(t.id) || selectedTxIds.has(t.matchedTxId)))
+          .map((t) => t.id)
+      )];
+      if (matchIds.length === 0) return;
+      btn.disabled = true;
+      try {
+        const count = await api.bulkRejectImportMatches(budget.id, matchIds);
+        selectedTxIds.clear();
+        lastCheckedTxId = null;
+        showToast(`Kept ${count} pair${count === 1 ? '' : 's'} separate`, 'info');
+        await onDataMutated();
+      } catch (err) {
+        showToast(err.message || 'Bulk keep separate failed', 'error');
+        btn.disabled = false;
+      }
+    });
+
     container.querySelector('#bulk-delete-btn')?.addEventListener('click', async () => {
       if (selectedTxIds.size === 0) return;
       const ids = [...selectedTxIds];
@@ -1749,29 +2569,776 @@ export function createAccountsViewController() {
       }
     });
 
-    // Click anywhere on a transaction row (outside buttons/controls) to toggle inline sub-transaction drawer
-    container.querySelectorAll('tr.tx-row-clickable').forEach((row) => {
-      row.addEventListener('click', (e) => {
-        if (e.target.closest('button, a, input, select, label, .col-select')) return;
-        const txId = row.getAttribute('data-tx-id');
-        if (!txId) return;
-        const tx = loadedTransactions.find((t) => t.id === txId);
-        if (!tx) return;
+    // Draggable / Resizable Ledger Columns (WKWebView-safe Pointer Events + dblclick reset)
+    container.querySelectorAll('.register-table .col-resize-handle').forEach((handle) => {
+      handle.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
 
-        if (inlineDrawerTxId === txId) {
-          inlineDrawerTxId = null;
-        } else {
-          inlineDrawerTxId = txId;
-          if (!tx.transferAccountId) {
-            inlineDrafts.set(txId, hydrateInlineSplitLines(tx, accounts, fxRates, budget.currencyCode));
+      handle.addEventListener('dblclick', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        lastResizeEndTs = Date.now();
+        colWidths = {};
+        saveRegisterColWidths(colWidths);
+        container.querySelectorAll('.register-table thead th[data-col-key]').forEach((th) => {
+          th.style.width = '';
+        });
+      });
+
+      handle.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const key = handle.getAttribute('data-col-resize');
+        const th = handle.closest('th');
+        const table = handle.closest('table');
+        if (!key || !th || !table) return;
+
+        const isMemo = key === 'memo';
+        const memoTh = table.querySelector('thead th[data-col-key="memo"]');
+        const amountTh = isMemo ? table.querySelector('thead th[data-col-key="amount"]') : null;
+        const targetKey = (isMemo && amountTh) ? 'amount' : key;
+        const targetTh = (isMemo && amountTh) ? amountTh : th;
+        const minW = REGISTER_COL_MIN_WIDTHS[targetKey] || 90;
+        const startX = e.clientX;
+        const startWidth = Math.round(targetTh.getBoundingClientRect().width);
+        const startMemoWidth = memoTh ? Math.round(memoTh.getBoundingClientRect().width) : 0;
+        let latestWidth = startWidth;
+
+        handle.classList.add('is-resizing');
+        document.body.classList.add('is-resizing-col');
+        const guideEl = document.createElement('div');
+        guideEl.className = 'col-resize-guide';
+        guideEl.setAttribute('data-testid', 'col-resize-guide');
+        document.body.appendChild(guideEl);
+        const updateGuide = () => {
+          const tRect = table.getBoundingClientRect();
+          const colRect = th.getBoundingClientRect();
+          guideEl.style.left = `${Math.round(colRect.right - 1)}px`;
+          guideEl.style.top = `${Math.round(tRect.top)}px`;
+          guideEl.style.height = `${Math.max(0, Math.round(tRect.height))}px`;
+        };
+        updateGuide();
+        try {
+          handle.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore if capture unsupported
+        }
+
+        const onPointerMove = (moveEv) => {
+          const dx = moveEv.clientX - startX;
+          if (isMemo && amountTh) {
+            // Dragging memo's right border right (+dx) grows memo by shrinking amount (clamped >= 110px);
+            // dragging left (-dx) shrinks memo (clamped >= 100px) by growing amount.
+            const maxShrinkAmount = startWidth - REGISTER_COL_MIN_WIDTHS.amount;
+            const maxGrowAmount = Math.max(0, startMemoWidth - REGISTER_COL_MIN_WIDTHS.memo);
+            const clampedDx = Math.max(-maxGrowAmount, Math.min(maxShrinkAmount, dx));
+            latestWidth = Math.max(minW, Math.min(REGISTER_COL_MAX_WIDTH, Math.round(startWidth - clampedDx)));
+            targetTh.style.width = `${latestWidth}px`;
+            // Keep memo fluid (`auto`) so the table always fills 100% of the viewport width.
+            th.style.width = '';
+          } else {
+            // Cap positive widening so fluid MEMO never collapses below its 100px minimum.
+            const maxGrow = memoTh ? Math.max(0, startMemoWidth - REGISTER_COL_MIN_WIDTHS.memo) : REGISTER_COL_MAX_WIDTH;
+            const clampedDx = Math.min(maxGrow, dx);
+            latestWidth = Math.max(minW, Math.min(REGISTER_COL_MAX_WIDTH, Math.round(startWidth + clampedDx)));
+            targetTh.style.width = `${latestWidth}px`;
           }
+          updateGuide();
+        };
+
+        const finish = (upEv) => {
+          lastResizeEndTs = Date.now();
+          guideEl.remove();
+          handle.classList.remove('is-resizing');
+          document.body.classList.remove('is-resizing-col');
+          window.removeEventListener('pointermove', onPointerMove);
+          window.removeEventListener('pointerup', finish);
+          window.removeEventListener('pointercancel', finish);
+          try {
+            if (upEv && typeof handle.releasePointerCapture === 'function') {
+              handle.releasePointerCapture(upEv.pointerId);
+            }
+          } catch {
+            // ignore
+          }
+          if (latestWidth !== startWidth) {
+            if (isMemo && amountTh) {
+              delete colWidths.memo;
+            }
+            colWidths[targetKey] = latestWidth;
+            saveRegisterColWidths(colWidths);
+          }
+        };
+
+        window.addEventListener('pointermove', onPointerMove);
+        window.addEventListener('pointerup', finish);
+        window.addEventListener('pointercancel', finish);
+      });
+    });
+
+    // Clickable Column Sorting (▲ / ▼) on all register columns (#418)
+    container.querySelectorAll('.register-table thead th[data-sort-col]').forEach((th) => {
+      th.addEventListener('click', (e) => {
+        if (e.target.closest('.col-resize-handle')) return;
+        if (Date.now() - lastResizeEndTs < 250) return;
+        const key = th.getAttribute('data-sort-col');
+        if (!key) return;
+        if (sortState.key === key) {
+          sortState = { key, dir: sortState.dir === 'asc' ? 'desc' : 'asc' };
+        } else {
+          sortState = { key, dir: key === 'date' || key === 'amount' ? 'desc' : 'asc' };
         }
         draw(container, ctx, activeAccount);
       });
     });
 
-    // Bind inline sub-transaction drawer events when a drawer is open
-    if (inlineDrawerTxId) {
+    // 1-Click "Needs a category" Quick-Filter Pill toggle (#359)
+    container.querySelector('#needs-cat-filter-btn')?.addEventListener('click', () => {
+      needsCategoryFilter = !needsCategoryFilter;
+      render(container, ctx, { resetPagination: true });
+    });
+
+    // Clicking "ⓘ This needs a category" pill opens inline edit focused directly on CATEGORY
+    container.querySelectorAll('[data-needs-cat-edit]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const txId = btn.getAttribute('data-needs-cat-edit');
+        const tx = loadedTransactions.find((t) => t.id === txId);
+        if (!tx) return;
+        inlineEdit = createInlineEditState(tx, 'category', accounts);
+        inlineDrawerTxId = txId;
+        draw(container, ctx, activeAccount);
+      });
+    });
+
+    // Theme-Native Fixed-Positioned Flag Picker Popover (single, bulk, & sub-transaction)
+    const openFlagPickerPopover = (anchorEl, { currentFlag = '', subtitle = '', onPick }) => {
+      closeActiveContextMenu();
+      const normCurrent = normalizeTxFlag(currentFlag);
+      const pop = document.createElement('div');
+      pop.className = 'tx-context-menu tx-flag-popover';
+      pop.setAttribute('role', 'menu');
+      pop.setAttribute('data-testid', 'tx-flag-popover');
+      pop.innerHTML = `
+        ${subtitle ? `<div class="tx-ctx-header">${escapeHtml(subtitle)}</div>` : ''}
+        ${TX_FLAG_OPTIONS.map((f) => `
+          <button type="button" class="tx-ctx-item tx-flag-opt ${normCurrent === f.value ? 'is-active' : ''}" role="menuitem" data-pick-flag="${escapeAttr(f.value)}" data-testid="flag-opt-${escapeAttr(f.value.toLowerCase())}">
+            <span class="tx-flag-opt-left">
+              <span class="tx-flag-swatch" style="background:${f.color};"></span>
+              <span>${escapeHtml(f.label)}</span>
+            </span>
+            ${normCurrent === f.value ? '<span class="tx-flag-check" aria-hidden="true">✓</span>' : ''}
+          </button>
+        `).join('')}
+        <div class="tx-ctx-sep"></div>
+        <button type="button" class="tx-ctx-item tx-flag-opt" role="menuitem" data-pick-flag="" data-testid="flag-opt-none">
+          <span class="tx-flag-opt-left">
+            <span class="tx-flag-swatch tx-flag-swatch-none"></span>
+            <span>Remove Flag</span>
+          </span>
+        </button>
+      `;
+      document.body.appendChild(pop);
+
+      const pad = 8;
+      const aRect = anchorEl.getBoundingClientRect();
+      const pRect = pop.getBoundingClientRect();
+      let left = aRect.left;
+      if (left + pRect.width > window.innerWidth - pad) {
+        left = Math.max(pad, window.innerWidth - pRect.width - pad);
+      }
+      let top = aRect.bottom + 4;
+      if (top + pRect.height > window.innerHeight - pad && aRect.top - pRect.height - 4 >= pad) {
+        top = aRect.top - pRect.height - 4;
+      }
+      pop.style.left = `${Math.round(left)}px`;
+      pop.style.top = `${Math.round(top)}px`;
+
+      const onOutside = (ev) => {
+        if (pop.contains(ev.target) || anchorEl.contains(ev.target)) return;
+        closeActiveContextMenu();
+      };
+      const onKey = (ev) => {
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          closeActiveContextMenu();
+        }
+      };
+      const onScroll = (ev) => {
+        if (pop.contains(ev.target)) return;
+        closeActiveContextMenu();
+      };
+      const onResize = () => closeActiveContextMenu();
+
+      activeContextMenuCleanup = () => {
+        pop.remove();
+        document.removeEventListener('mousedown', onOutside, true);
+        document.removeEventListener('keydown', onKey, true);
+        document.removeEventListener('scroll', onScroll, true);
+        window.removeEventListener('resize', onResize);
+      };
+
+      document.addEventListener('mousedown', onOutside, true);
+      document.addEventListener('keydown', onKey, true);
+      document.addEventListener('scroll', onScroll, true);
+      window.addEventListener('resize', onResize);
+
+      pop.querySelectorAll('[data-pick-flag]').forEach((btn) => {
+        btn.addEventListener('click', async (ev) => {
+          ev.stopPropagation();
+          const val = btn.getAttribute('data-pick-flag') || '';
+          closeActiveContextMenu();
+          if (typeof onPick === 'function') await onPick(val);
+        });
+      });
+    };
+
+    container.querySelector('#bulk-flag-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const ids = [...selectedTxIds];
+      if (ids.length === 0) return;
+      openFlagPickerPopover(e.currentTarget, {
+        currentFlag: '',
+        subtitle: `Flag ${ids.length} selected`,
+        onPick: async (flagVal) => {
+          try {
+            const updated = await api.bulkUpdateTransactions(budget.id, ids, { flag: flagVal });
+            selectedTxIds.clear();
+            lastCheckedTxId = null;
+            showToast(
+              flagVal
+                ? `Flagged ${updated} transaction${updated === 1 ? '' : 's'} as ${flagVal}`
+                : `Removed flag from ${updated} transaction${updated === 1 ? '' : 's'}`,
+              'success'
+            );
+            await onDataMutated();
+          } catch (err) {
+            showToast(err.message || 'Bulk flag update failed', 'error');
+          }
+        },
+      });
+    });
+
+    container.querySelectorAll('[data-tx-flag]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const txId = btn.getAttribute('data-tx-flag');
+        if (!txId) return;
+        const currentFlag = btn.getAttribute('data-flag') || '';
+        const isBulkTarget = selectedTxIds.size > 1 && selectedTxIds.has(txId);
+        const ids = isBulkTarget ? [...selectedTxIds] : [txId];
+        openFlagPickerPopover(btn, {
+          currentFlag: isBulkTarget ? '' : currentFlag,
+          subtitle: isBulkTarget ? `Flag ${ids.length} selected` : '',
+          onPick: async (flagVal) => {
+            try {
+              if (isBulkTarget) {
+                const updated = await api.bulkUpdateTransactions(budget.id, ids, { flag: flagVal });
+                selectedTxIds.clear();
+                lastCheckedTxId = null;
+                showToast(
+                  flagVal
+                    ? `Flagged ${updated} transaction${updated === 1 ? '' : 's'} as ${flagVal}`
+                    : `Removed flag from ${updated} transaction${updated === 1 ? '' : 's'}`,
+                  'success'
+                );
+              } else {
+                await api.setTransactionFlag(budget.id, txId, flagVal);
+              }
+              await onDataMutated();
+            } catch (err) {
+              showToast(err.message || 'Failed to update flag', 'error');
+            }
+          },
+        });
+      });
+    });
+
+    container.querySelectorAll('[data-sub-flag]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const subId = btn.getAttribute('data-sub-flag');
+        if (!subId) return;
+        const currentFlag = btn.getAttribute('data-flag') || '';
+        openFlagPickerPopover(btn, {
+          currentFlag,
+          subtitle: 'Sub-transaction flag',
+          onPick: async (flagVal) => {
+            try {
+              await api.setSubTransactionFlag(budget.id, subId, flagVal);
+              await onDataMutated();
+            } catch (err) {
+              showToast(err.message || 'Failed to update sub-transaction flag', 'error');
+            }
+          },
+        });
+      });
+    });
+
+    // Theme-Native Right-Click Context Menu for Single & Bulk Transaction Actions (#433)
+    const openTxContextMenu = (clientX, clientY) => {
+      closeActiveContextMenu();
+      const ids = [...selectedTxIds];
+      if (ids.length === 0) return;
+
+      const selectedTxs = ids
+        .map((id) => loadedTransactions.find((t) => t.id === id))
+        .filter(Boolean);
+      if (selectedTxs.length === 0) return;
+
+      const count = selectedTxs.length;
+      const matchIds = [...new Set(
+        loadedTransactions
+          .filter((t) => Boolean(t.matchedTxId) && (selectedTxIds.has(t.id) || selectedTxIds.has(t.matchedTxId)))
+          .map((t) => t.id)
+      )];
+      const hasReconciled = selectedTxs.some((t) => t.cleared === 'Reconciled');
+      const anyNotCleared = selectedTxs.some((t) => t.cleared !== 'Cleared');
+      const anyNotUncleared = selectedTxs.some((t) => t.cleared !== 'Uncleared');
+      const openAccounts = (accounts || []).filter((a) => !a.hidden);
+      const singleAccId = new Set(selectedTxs.map((t) => t.accountId)).size === 1 ? selectedTxs[0].accountId : '';
+      const moveTargets = openAccounts.filter((a) => a.id !== singleAccId);
+
+      // Build flat searchable category entries for Categorize As submenu
+      const catEntries = [
+        { id: '', label: '(No Category)', group: '' },
+        { id: CAT_IMMEDIATE_INCOME, label: 'Income: Available This Month', group: 'Income' },
+        { id: CAT_DEFERRED_INCOME, label: 'Income: Available Next Month', group: 'Income' },
+      ];
+      for (const g of categoryGroups || []) {
+        for (const c of g.categories || []) {
+          if (c.hidden) continue;
+          catEntries.push({ id: c.id, label: c.name, group: g.name });
+        }
+      }
+
+      const menu = document.createElement('div');
+      menu.className = 'tx-context-menu';
+      menu.setAttribute('role', 'menu');
+      menu.setAttribute('data-testid', 'tx-context-menu');
+      menu.innerHTML = `
+        <div class="tx-ctx-header" data-testid="tx-ctx-header">${count} selected transaction${count === 1 ? '' : 's'}</div>
+        ${anyNotCleared ? `<button type="button" class="tx-ctx-item" role="menuitem" data-ctx-action="mark-cleared" data-testid="tx-ctx-mark-cleared">Mark as Cleared</button>` : ''}
+        ${anyNotUncleared ? `<button type="button" class="tx-ctx-item" role="menuitem" data-ctx-action="mark-uncleared" data-testid="tx-ctx-mark-uncleared">Mark as Uncleared</button>` : ''}
+        ${matchIds.length > 0 ? `
+          <div class="tx-ctx-sep"></div>
+          <button type="button" class="tx-ctx-item" role="menuitem" data-ctx-action="approve-matches" data-testid="tx-ctx-approve-matches">Approve Merge (${matchIds.length})</button>
+          <button type="button" class="tx-ctx-item" role="menuitem" data-ctx-action="reject-matches" data-testid="tx-ctx-reject-matches">Keep Separate (${matchIds.length})</button>
+        ` : ''}
+        <div class="tx-ctx-sep"></div>
+        <button type="button" class="tx-ctx-item tx-ctx-item-sub" role="menuitem" aria-haspopup="menu" data-ctx-sub="flag" data-testid="tx-ctx-flag">
+          <span>Flag</span><span class="tx-ctx-arrow" aria-hidden="true">▸</span>
+        </button>
+        <button type="button" class="tx-ctx-item tx-ctx-item-sub" role="menuitem" aria-haspopup="menu" data-ctx-sub="category" data-testid="tx-ctx-categorize">
+          <span>Categorize As</span><span class="tx-ctx-arrow" aria-hidden="true">▸</span>
+        </button>
+        ${moveTargets.length > 0 ? `
+          <button type="button" class="tx-ctx-item tx-ctx-item-sub" role="menuitem" aria-haspopup="menu" data-ctx-sub="account" data-testid="tx-ctx-move-account">
+            <span>Move to Account</span><span class="tx-ctx-arrow" aria-hidden="true">▸</span>
+          </button>
+        ` : ''}
+        ${count === 1 ? `
+          <button type="button" class="tx-ctx-item" role="menuitem" data-ctx-action="edit-inline" data-testid="tx-ctx-edit-inline">Edit Inline</button>
+        ` : ''}
+        <div class="tx-ctx-sep"></div>
+        <button type="button" class="tx-ctx-item tx-ctx-item-danger" role="menuitem" data-ctx-action="delete" data-testid="tx-ctx-delete">Delete</button>
+      `;
+
+      document.body.appendChild(menu);
+
+      // Position viewport-safe (flip leftward/upward if near edges)
+      const pad = 8;
+      const mRect = menu.getBoundingClientRect();
+      let left = clientX;
+      let top = clientY;
+      if (left + mRect.width > window.innerWidth - pad) {
+        left = Math.max(pad, clientX - mRect.width);
+      }
+      if (top + mRect.height > window.innerHeight - pad) {
+        top = Math.max(pad, window.innerHeight - mRect.height - pad);
+      }
+      menu.style.left = `${Math.round(left)}px`;
+      menu.style.top = `${Math.round(top)}px`;
+
+      let submenu = null;
+      const closeSubmenu = () => {
+        if (submenu) {
+          submenu.remove();
+          submenu = null;
+        }
+        menu.querySelectorAll('.tx-ctx-item-sub.is-open').forEach((b) => b.classList.remove('is-open'));
+      };
+
+      const positionSubmenu = (anchorBtn, subEl) => {
+        const aRect = anchorBtn.getBoundingClientRect();
+        const sRect = subEl.getBoundingClientRect();
+        let sLeft = aRect.right + 4;
+        if (sLeft + sRect.width > window.innerWidth - pad) {
+          sLeft = Math.max(pad, aRect.left - sRect.width - 4);
+        }
+        let sTop = aRect.top - 4;
+        if (sTop + sRect.height > window.innerHeight - pad) {
+          sTop = Math.max(pad, window.innerHeight - sRect.height - pad);
+        }
+        subEl.style.left = `${Math.round(sLeft)}px`;
+        subEl.style.top = `${Math.round(sTop)}px`;
+      };
+
+      const openFlagSubmenu = (anchorBtn) => {
+        closeSubmenu();
+        anchorBtn.classList.add('is-open');
+        submenu = document.createElement('div');
+        submenu.className = 'tx-context-menu tx-ctx-submenu tx-ctx-flag-submenu';
+        submenu.setAttribute('role', 'menu');
+        submenu.setAttribute('data-testid', 'tx-ctx-flag-submenu');
+        submenu.innerHTML = `
+          <div class="tx-ctx-sub-list">
+            ${TX_FLAG_OPTIONS.map((f) => `
+              <button type="button" class="tx-ctx-item tx-ctx-flag-opt" role="menuitem" data-ctx-pick-flag="${escapeAttr(f.value)}" data-testid="tx-ctx-flag-opt-${escapeAttr(f.value.toLowerCase())}">
+                <span class="tx-flag-opt-left">
+                  <span class="tx-flag-swatch" style="background:${f.color};"></span>
+                  <span>${escapeHtml(f.label)}</span>
+                </span>
+              </button>
+            `).join('')}
+            <div class="tx-ctx-sep"></div>
+            <button type="button" class="tx-ctx-item tx-ctx-flag-opt" role="menuitem" data-ctx-pick-flag="" data-testid="tx-ctx-flag-opt-none">
+              <span class="tx-flag-opt-left">
+                <span class="tx-flag-swatch tx-flag-swatch-none"></span>
+                <span>Remove Flag</span>
+              </span>
+            </button>
+          </div>
+        `;
+        document.body.appendChild(submenu);
+        positionSubmenu(anchorBtn, submenu);
+
+        submenu.querySelectorAll('[data-ctx-pick-flag]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const flagVal = btn.getAttribute('data-ctx-pick-flag') || '';
+            closeActiveContextMenu();
+            try {
+              const updated = await api.bulkUpdateTransactions(budget.id, ids, { flag: flagVal });
+              selectedTxIds.clear();
+              lastCheckedTxId = null;
+              showToast(
+                flagVal
+                  ? `Flagged ${updated} transaction${updated === 1 ? '' : 's'} as ${flagVal}`
+                  : `Removed flag from ${updated} transaction${updated === 1 ? '' : 's'}`,
+                'success'
+              );
+              await onDataMutated();
+            } catch (err) {
+              showToast(err.message || 'Failed to update flag', 'error');
+            }
+          });
+        });
+      };
+
+      const openCategorySubmenu = (anchorBtn) => {
+        closeSubmenu();
+        anchorBtn.classList.add('is-open');
+        submenu = document.createElement('div');
+        submenu.className = 'tx-context-menu tx-ctx-submenu';
+        submenu.setAttribute('role', 'menu');
+        submenu.setAttribute('data-testid', 'tx-ctx-category-submenu');
+        submenu.innerHTML = `
+          <div class="tx-ctx-search-wrap">
+            <input type="text" class="input input-sm tx-ctx-search" placeholder="Filter categories…" data-testid="tx-ctx-cat-search" />
+          </div>
+          <div class="tx-ctx-sub-list" data-ctx-cat-list></div>
+        `;
+        document.body.appendChild(submenu);
+
+        const listEl = submenu.querySelector('[data-ctx-cat-list]');
+        const searchInp = submenu.querySelector('.tx-ctx-search');
+
+        const renderCats = (q = '') => {
+          const needle = q.trim().toLowerCase();
+          const filtered = needle
+            ? catEntries.filter((c) => c.label.toLowerCase().includes(needle) || c.group.toLowerCase().includes(needle))
+            : catEntries;
+          if (filtered.length === 0) {
+            listEl.innerHTML = '<div class="tx-ctx-empty">No matching categories</div>';
+            return;
+          }
+          let html = '';
+          let lastGroup = null;
+          for (const item of filtered.slice(0, 120)) {
+            if (item.group && item.group !== lastGroup) {
+              html += `<div class="tx-ctx-group-label">${escapeHtml(item.group)}</div>`;
+              lastGroup = item.group;
+            }
+            html += `<button type="button" class="tx-ctx-item" role="menuitem" data-ctx-pick-cat="${escapeAttr(item.id)}" data-testid="tx-ctx-cat-opt-${escapeAttr(item.id || 'none')}">${escapeHtml(item.label)}</button>`;
+          }
+          listEl.innerHTML = html;
+          listEl.querySelectorAll('[data-ctx-pick-cat]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              const catId = btn.getAttribute('data-ctx-pick-cat') || '';
+              closeActiveContextMenu();
+              try {
+                const updated = await api.bulkUpdateTransactions(budget.id, ids, { categoryId: catId });
+                selectedTxIds.clear();
+                lastCheckedTxId = null;
+                showToast(`Categorized ${updated} transaction${updated === 1 ? '' : 's'}`, 'success');
+                await onDataMutated();
+              } catch (err) {
+                showToast(err.message || 'Failed to categorize transactions', 'error');
+              }
+            });
+          });
+        };
+
+        renderCats('');
+        positionSubmenu(anchorBtn, submenu);
+        searchInp?.addEventListener('input', (ev) => renderCats(ev.target.value));
+        searchInp?.focus();
+      };
+
+      const openAccountSubmenu = (anchorBtn) => {
+        closeSubmenu();
+        anchorBtn.classList.add('is-open');
+        submenu = document.createElement('div');
+        submenu.className = 'tx-context-menu tx-ctx-submenu';
+        submenu.setAttribute('role', 'menu');
+        submenu.setAttribute('data-testid', 'tx-ctx-account-submenu');
+        submenu.innerHTML = `
+          <div class="tx-ctx-sub-list">
+            ${moveTargets.map((a) => `
+              <button type="button" class="tx-ctx-item" role="menuitem" data-ctx-pick-acc="${escapeAttr(a.id)}" data-testid="tx-ctx-acc-opt-${escapeAttr(a.id)}">
+                ${escapeHtml(a.name)} <span class="mono-meta">(${escapeHtml((a.currencyCode || baseCcy).toUpperCase())})</span>
+              </button>
+            `).join('')}
+          </div>
+        `;
+        document.body.appendChild(submenu);
+        positionSubmenu(anchorBtn, submenu);
+
+        submenu.querySelectorAll('[data-ctx-pick-acc]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const targetAccId = btn.getAttribute('data-ctx-pick-acc');
+            if (!targetAccId) return;
+            closeActiveContextMenu();
+            if (hasReconciled) {
+              const ok = await confirmModifyReconciled();
+              if (!ok) return;
+            }
+            try {
+              const moved = await api.bulkUpdateTransactions(budget.id, ids, { accountId: targetAccId });
+              selectedTxIds.clear();
+              lastCheckedTxId = null;
+              const targetName = moveTargets.find((a) => a.id === targetAccId)?.name || 'account';
+              showToast(`Moved ${moved} transaction${moved === 1 ? '' : 's'} to ${targetName}`, 'success');
+              await onDataMutated();
+            } catch (err) {
+              showToast(err.message || 'Failed to move transactions', 'error');
+            }
+          });
+        });
+      };
+
+      const onOutsideMouseDown = (ev) => {
+        if (menu.contains(ev.target) || (submenu && submenu.contains(ev.target))) return;
+        closeActiveContextMenu();
+      };
+      const onKeyDown = (ev) => {
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          closeActiveContextMenu();
+        }
+      };
+      const onScroll = (ev) => {
+        if (menu.contains(ev.target) || (submenu && submenu.contains(ev.target))) return;
+        closeActiveContextMenu();
+      };
+      const onResize = () => closeActiveContextMenu();
+
+      activeContextMenuCleanup = () => {
+        closeSubmenu();
+        menu.remove();
+        document.removeEventListener('mousedown', onOutsideMouseDown, true);
+        document.removeEventListener('keydown', onKeyDown, true);
+        document.removeEventListener('scroll', onScroll, true);
+        window.removeEventListener('resize', onResize);
+      };
+
+      document.addEventListener('mousedown', onOutsideMouseDown, true);
+      document.addEventListener('keydown', onKeyDown, true);
+      document.addEventListener('scroll', onScroll, true);
+      window.addEventListener('resize', onResize);
+
+      const flagSubBtn = menu.querySelector('[data-ctx-sub="flag"]');
+      const catSubBtn = menu.querySelector('[data-ctx-sub="category"]');
+      const accSubBtn = menu.querySelector('[data-ctx-sub="account"]');
+      flagSubBtn?.addEventListener('click', (ev) => openFlagSubmenu(ev.currentTarget));
+      flagSubBtn?.addEventListener('mouseenter', (ev) => openFlagSubmenu(ev.currentTarget));
+      catSubBtn?.addEventListener('click', (ev) => openCategorySubmenu(ev.currentTarget));
+      catSubBtn?.addEventListener('mouseenter', (ev) => openCategorySubmenu(ev.currentTarget));
+      accSubBtn?.addEventListener('click', (ev) => openAccountSubmenu(ev.currentTarget));
+      accSubBtn?.addEventListener('mouseenter', (ev) => openAccountSubmenu(ev.currentTarget));
+      menu.querySelectorAll('.tx-ctx-item:not([data-ctx-sub])').forEach((btn) => {
+        btn.addEventListener('mouseenter', () => closeSubmenu());
+      });
+
+      menu.querySelectorAll('[data-ctx-action]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const action = btn.getAttribute('data-ctx-action');
+          closeActiveContextMenu();
+          if (action === 'mark-cleared' || action === 'mark-uncleared') {
+            const nextStatus = action === 'mark-cleared' ? 'Cleared' : 'Uncleared';
+            if (hasReconciled) {
+              const ok = await confirmModifyReconciled();
+              if (!ok) return;
+            }
+            try {
+              const updated = await api.bulkUpdateTransactions(budget.id, ids, { cleared: nextStatus });
+              selectedTxIds.clear();
+              lastCheckedTxId = null;
+              showToast(`Updated ${updated} transaction${updated === 1 ? '' : 's'} to ${nextStatus}`, 'success');
+              await onDataMutated();
+            } catch (err) {
+              showToast(err.message || 'Status update failed', 'error');
+            }
+          } else if (action === 'approve-matches') {
+            try {
+              const n = await api.bulkApproveImportMatches(budget.id, matchIds);
+              selectedTxIds.clear();
+              lastCheckedTxId = null;
+              showToast(`Approved ${n} import merge${n === 1 ? '' : 's'}`, 'success');
+              await onDataMutated();
+              triggerHueyHop();
+            } catch (err) {
+              showToast(err.message || 'Approve merge failed', 'error');
+            }
+          } else if (action === 'reject-matches') {
+            try {
+              const n = await api.bulkRejectImportMatches(budget.id, matchIds);
+              selectedTxIds.clear();
+              lastCheckedTxId = null;
+              showToast(`Kept ${n} pair${n === 1 ? '' : 's'} separate`, 'info');
+              await onDataMutated();
+            } catch (err) {
+              showToast(err.message || 'Keep separate failed', 'error');
+            }
+          } else if (action === 'edit-inline' && selectedTxs.length === 1) {
+            const t = selectedTxs[0];
+            inlineEdit = createInlineEditState(t, 'payee', accounts);
+            inlineDrawerTxId = t.id;
+            draw(container, ctx, activeAccount);
+          } else if (action === 'delete') {
+            const ok = await confirmDialog({
+              title: `Delete ${ids.length} Transaction${ids.length === 1 ? '' : 's'}`,
+              message: `Permanently delete ${ids.length} selected transaction${ids.length === 1 ? '' : 's'} (including any split lines and linked transfer peers)?`,
+              confirmLabel: 'Delete',
+              danger: true,
+            });
+            if (!ok) return;
+            try {
+              const deleted = await api.bulkDeleteTransactions(budget.id, ids);
+              selectedTxIds.clear();
+              lastCheckedTxId = null;
+              inlineEdit = null;
+              inlineDrawerTxId = null;
+              showToast(`Deleted ${deleted} transaction${deleted === 1 ? '' : 's'}`, 'info');
+              await onDataMutated();
+            } catch (err) {
+              showToast(err.message || 'Delete failed', 'error');
+            }
+          }
+        });
+      });
+    };
+
+    container.querySelectorAll('tr.tx-row[data-tx-id]').forEach((row) => {
+      row.addEventListener('contextmenu', (e) => {
+        const txId = row.getAttribute('data-tx-id');
+        if (!txId) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (!selectedTxIds.has(txId)) {
+          selectedTxIds.clear();
+          selectedTxIds.add(txId);
+          lastCheckedTxId = txId;
+          draw(container, ctx, activeAccount);
+        }
+        openTxContextMenu(e.clientX, e.clientY);
+      });
+    });
+
+    // Click any cell on a transaction row (outside checkbox/CLR/buttons) to edit inline across all columns
+    // Shift+Click selects all visible rows between the last selected row and this row; Cmd/Ctrl+Click toggles selection.
+    container.querySelectorAll('tr.tx-row-clickable').forEach((row) => {
+      row.addEventListener('mousedown', (e) => {
+        if (e.shiftKey) e.preventDefault();
+      });
+      row.addEventListener('click', (e) => {
+        if (e.target.closest('button, a, input, select, label, .col-select, .col-flag, .col-cleared')) return;
+        const txId = row.getAttribute('data-tx-id');
+        if (!txId) return;
+        if (e.shiftKey) {
+          e.preventDefault();
+          window.getSelection?.()?.removeAllRanges();
+          const ids = getVisibleTxOrderIds();
+          if (lastCheckedTxId) {
+            const a = ids.indexOf(lastCheckedTxId);
+            const b = ids.indexOf(txId);
+            if (a >= 0 && b >= 0) {
+              const [lo, hi] = a < b ? [a, b] : [b, a];
+              for (let i = lo; i <= hi; i += 1) selectedTxIds.add(ids[i]);
+            } else {
+              selectedTxIds.add(txId);
+            }
+          } else {
+            selectedTxIds.add(txId);
+          }
+          lastCheckedTxId = txId;
+          draw(container, ctx, activeAccount);
+          return;
+        }
+        if (e.metaKey || e.ctrlKey) {
+          e.preventDefault();
+          if (selectedTxIds.has(txId)) selectedTxIds.delete(txId);
+          else selectedTxIds.add(txId);
+          lastCheckedTxId = txId;
+          draw(container, ctx, activeAccount);
+          return;
+        }
+        const tx = loadedTransactions.find((t) => t.id === txId);
+        if (!tx) return;
+
+        const td = e.target.closest('td');
+        let focusCol = 'payee';
+        if (td?.classList.contains('col-date')) focusCol = 'date';
+        else if (td?.classList.contains('col-account')) focusCol = 'account';
+        else if (td?.classList.contains('col-payee')) focusCol = 'payee';
+        else if (td?.classList.contains('col-category')) focusCol = 'category';
+        else if (td?.classList.contains('col-memo')) focusCol = 'memo';
+        else if (td?.classList.contains('col-amount')) focusCol = 'amount';
+
+        inlineEdit = createInlineEditState(tx, focusCol, accounts);
+        inlineDrawerTxId = txId;
+        draw(container, ctx, activeAccount);
+      });
+    });
+
+    // Bind inline full-row edit + drawer events when a row is being edited
+    if (inlineEdit) {
+      const openTx = loadedTransactions.find((t) => t.id === inlineEdit.txId);
+      const editRow = container.querySelector('tr.tx-row-editing');
+      const drawer = container.querySelector('tr.tx-inline-drawer-row');
+      if (openTx && editRow) {
+        bindInlineEditEvents(editRow, drawer, openTx, container, ctx, activeAccount);
+      }
+      if (openTx && drawer) {
+        bindInlineDrawerEvents(drawer, openTx, container, ctx, activeAccount);
+      }
+    } else if (inlineDrawerTxId) {
       const openTx = loadedTransactions.find((t) => t.id === inlineDrawerTxId);
       const drawer = container.querySelector('tr.tx-inline-drawer-row');
       if (openTx && drawer) {
@@ -1782,6 +3349,11 @@ export function createAccountsViewController() {
     container.querySelectorAll('[data-toggle-cleared]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const txId = btn.getAttribute('data-toggle-cleared');
+        const curState = btn.getAttribute('data-cleared-state') || loadedTransactions.find((t) => t.id === txId)?.cleared;
+        if (curState === 'Reconciled') {
+          const ok = await confirmModifyReconciled();
+          if (!ok) return;
+        }
         btn.disabled = true;
         try {
           const nextState = await api.toggleCleared(budget.id, txId);
@@ -1970,11 +3542,42 @@ export function createAccountsViewController() {
       draw(container, ctx, activeAccount);
     });
 
+    const applyQaPayeeCategoryAutoFill = () => {
+      const qaCatSel = container.querySelector('#qa-category-select');
+      if (!qaCatSel || qaCatSel.disabled || qa.categoryId) return;
+      const suggested = findLastCategoryForPayee(qa.payeeName, qa.accountId, loadedTransactions);
+      if (!suggested) return;
+      if (Array.from(qaCatSel.options).some((o) => o.value === suggested)) {
+        qa.categoryId = suggested;
+        qaCatSel.value = suggested;
+        qaCatSel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    };
+
     const qaPayeeInput = container.querySelector('#qa-payee-input');
-    attachPayeeAutocomplete(qaPayeeInput, ctx.payees);
+    attachPayeeAutocomplete(
+      qaPayeeInput,
+      buildInlinePayeeOptions(ctx.payees, ctx.accounts, qa.accountId),
+      {
+        onSelect: (val) => {
+          const targetAcc = resolveTransferTargetFromPayee(val, ctx.accounts, qa.accountId);
+          if (targetAcc) {
+            qa.mode = 'transfer';
+            qa.transferAccountId = targetAcc.id;
+            qa.payeeName = '';
+            syncPairFX(false);
+            draw(container, ctx, activeAccount);
+          } else {
+            qa.payeeName = val;
+            applyQaPayeeCategoryAutoFill();
+          }
+        },
+      }
+    );
     qaPayeeInput?.addEventListener('input', (e) => {
       qa.payeeName = e.target.value;
     });
+    qaPayeeInput?.addEventListener('blur', applyQaPayeeCategoryAutoFill);
 
     container.querySelector('#qa-category-select')?.addEventListener('change', (e) => {
       qa.categoryId = e.target.value;
@@ -2289,18 +3892,33 @@ export function createAccountsViewController() {
       let exchangeRate = 1;
       let transferAmount = 0;
 
-      if (isTransfer) {
-        if (!qa.transferAccountId || qa.transferAccountId === qa.accountId) {
+      // Fallback: if user typed "Transfer : <Account>" manually + Enter without clicking the menu
+      let effectiveIsTransfer = isTransfer;
+      let effectiveTransferAccountId = qa.transferAccountId;
+      let effectiveDst = dst;
+      let effectiveDstCcy = dstCcy;
+      if (!effectiveIsTransfer && !qa.splitEnabled) {
+        const manualTarget = resolveTransferTargetFromPayee(qa.payeeName, accounts, qa.accountId);
+        if (manualTarget) {
+          effectiveIsTransfer = true;
+          effectiveTransferAccountId = manualTarget.id;
+          effectiveDst = manualTarget;
+          effectiveDstCcy = (manualTarget.currencyCode || srcCcy).toUpperCase();
+        }
+      }
+
+      if (effectiveIsTransfer) {
+        if (!effectiveTransferAccountId || effectiveTransferAccountId === qa.accountId) {
           showErr('Select a different counterparty account.');
           return;
         }
-        const sameBudget = src && dst && Boolean(src.onBudget) === Boolean(dst.onBudget);
+        const sameBudget = src && effectiveDst && Boolean(src.onBudget) === Boolean(effectiveDst.onBudget);
         if (sameBudget) categoryId = '';
-        if (dstCcy !== srcCcy) {
-          const pr = parsePositiveRate(qa.fxRateStr);
-          const pt = parseMoneyToMilliunits(qa.fxTargetStr);
+        if (effectiveDstCcy !== srcCcy) {
+          const pr = isTransfer ? parsePositiveRate(qa.fxRateStr) : getCrossRate(fxRates, srcCcy, effectiveDstCcy, baseCcy);
+          const pt = isTransfer ? parseMoneyToMilliunits(qa.fxTargetStr) : Math.round(Math.abs(signedAmount) * (pr || 1));
           if (pr === null || pt === null || Math.abs(pt) === 0) {
-            showErr(`Enter valid positive FX rate & resolved ${dstCcy} amount.`);
+            showErr(`Enter valid positive FX rate & resolved ${effectiveDstCcy} amount.`);
             return;
           }
           exchangeRate = pr;
@@ -2319,17 +3937,17 @@ export function createAccountsViewController() {
           accountId: qa.accountId,
           date: qa.date || todayISO(),
           amount: signedAmount,
-          payeeName: isTransfer ? '' : qa.payeeName.trim(),
+          payeeName: effectiveIsTransfer ? '' : qa.payeeName.trim(),
           categoryId,
           memo: qa.memo.trim(),
           cleared: qa.cleared || 'Uncleared',
           flag: '',
-          transferAccountId: isTransfer ? qa.transferAccountId : '',
+          transferAccountId: effectiveIsTransfer ? effectiveTransferAccountId : '',
           exchangeRate,
           transferAmount,
           subTransactions: qa.splitEnabled ? subTransactions : [],
         });
-        showToast(isTransfer ? 'Transfer recorded' : 'Transaction recorded', 'success');
+        showToast(effectiveIsTransfer ? 'Transfer recorded' : 'Transaction recorded', 'success');
         if (keepOpen) {
           quickAdd = createQuickAddState(qa.mode, ctx, activeAccount);
           quickAdd.date = qa.date;
@@ -2351,19 +3969,403 @@ export function createAccountsViewController() {
     container.querySelector('#qa-save-btn')?.addEventListener('click', () => submitQuickAdd({ keepOpen: false }));
     container.querySelector('#qa-save-another-btn')?.addEventListener('click', () => submitQuickAdd({ keepOpen: true }));
 
-    // Enter to save, Escape to cancel on quick-add row inputs
+    // Keyboard-first column navigation on quick-add row:
+    // Enter advances column-by-column and saves on the final amount column; Tab/Shift+Tab step cleanly.
+    const QA_COL_SELECTORS = [
+      '#qa-date-input',
+      '#qa-account-select',
+      '#qa-payee-input',
+      '#qa-transfer-select',
+      '#qa-category-select',
+      '#qa-memo-input',
+      '#qa-outflow-input',
+      '#qa-inflow-input',
+    ];
+    const qaMainRow = container.querySelector('tr.tx-quick-add-row');
+    if (qaMainRow) {
+      qaMainRow.addEventListener('huey-payee-commit', (e) => {
+        stepRowColumn(qaMainRow, QA_COL_SELECTORS, e.target, +1);
+      });
+      qaMainRow.addEventListener('huey-select-commit', (e) => {
+        stepRowColumn(qaMainRow, QA_COL_SELECTORS, e.target, +1);
+      });
+      qaMainRow.addEventListener('huey-select-tab', (e) => {
+        if (stepRowColumn(qaMainRow, QA_COL_SELECTORS, e.target, e.detail?.shiftKey ? -1 : +1)) {
+          e.preventDefault();
+        }
+      });
+    }
+
     const qaRows = container.querySelectorAll('tr.tx-quick-add-row, tr.tx-quick-add-bar');
     qaRows.forEach((tr) => {
       tr.addEventListener('keydown', (e) => {
+        const hasOpenPopup = Boolean(document.querySelector('.huey-select-popover, .payee-ac-menu'));
         if (e.key === 'Escape') {
+          if (hasOpenPopup) return;
           e.preventDefault();
           cancelQuickAdd();
+        } else if (e.key === 'Tab' && tr === qaMainRow) {
+          if (stepRowColumn(qaMainRow, QA_COL_SELECTORS, e.target, e.shiftKey ? -1 : +1)) {
+            e.preventDefault();
+          }
         } else if (e.key === 'Enter' && e.target.tagName === 'INPUT') {
+          if (hasOpenPopup) return;
           e.preventDefault();
-          submitQuickAdd({ keepOpen: false });
+          const isAmountField = e.target.id === 'qa-outflow-input' || e.target.id === 'qa-inflow-input';
+          if (isAmountField || !qaMainRow || !stepRowColumn(qaMainRow, QA_COL_SELECTORS, e.target, +1)) {
+            submitQuickAdd({ keepOpen: false });
+          }
         }
       });
     });
+  }
+
+  function bindInlineEditEvents(editRow, drawer, tx, container, ctx, activeAccount) {
+    const { budget, accounts, payees, fxRates, onDataMutated } = ctx;
+    const baseCcy = (budget.currencyCode || 'USD').toUpperCase();
+    const ie = inlineEdit;
+    if (!ie) return;
+
+    const dateInput = editRow.querySelector('#ie-date');
+    const accSelect = editRow.querySelector('#ie-account');
+    const payeeInput = editRow.querySelector('#ie-payee');
+    const catSelect = editRow.querySelector('#ie-category');
+    const memoInput = editRow.querySelector('#ie-memo');
+    const amtInput = editRow.querySelector('#ie-amount');
+    const clrBtn = editRow.querySelector('[data-ie-toggle-cleared]');
+
+    const syncTransferUi = () => {
+      const srcAcc = (accounts || []).find((a) => a.id === ie.accountId) || null;
+      const targetAcc = resolveTransferTargetFromPayee(ie.payeeName, accounts, ie.accountId);
+      const needsCat = !targetAcc || (Boolean(srcAcc) && Boolean(srcAcc.onBudget) !== Boolean(targetAcc.onBudget));
+      const hasExistingSplits = Array.isArray(tx.subTransactions) && tx.subTransactions.length > 0;
+      const hasSplitPill = Boolean(editRow.querySelector('[data-ie-toggle-split]'));
+      if (hasExistingSplits && Boolean(targetAcc) === hasSplitPill) {
+        ie.focusCol = 'payee';
+        draw(container, ctx, activeAccount);
+        return;
+      }
+      if (catSelect) {
+        catSelect.disabled = !needsCat;
+        if (!needsCat) {
+          catSelect.dataset.catNotNeeded = '1';
+          catSelect.innerHTML = '<option value="" selected>Category not needed</option>';
+          catSelect.value = '';
+          ie.categoryId = '';
+          catSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        } else if (catSelect.dataset.catNotNeeded === '1' || catSelect.options.length <= 1) {
+          delete catSelect.dataset.catNotNeeded;
+          catSelect.innerHTML = buildCategorySelectOptions(ctx.categoryGroups || [], ie.categoryId);
+          catSelect.value = ie.categoryId || '';
+          catSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      }
+      const splitBtn = drawer?.querySelector('[data-ie-toggle-split]');
+      if (splitBtn) {
+        splitBtn.disabled = Boolean(targetAcc);
+      }
+      const transferHint = drawer?.querySelector('[data-testid="ie-transfer-hint"]');
+      if (transferHint) {
+        if (targetAcc) {
+          const dstCcy = (targetAcc.currencyCode || baseCcy).toUpperCase();
+          transferHint.innerHTML = `<span class="swiss-pill swiss-pill-red">TRANSFER</span> ⇄ ${escapeHtml(targetAcc.name)} (${escapeHtml(dstCcy)})`;
+          transferHint.classList.remove('hidden');
+        } else {
+          transferHint.innerHTML = '';
+          transferHint.classList.add('hidden');
+        }
+      }
+    };
+
+    const applyInlinePayeeCategoryAutoFill = () => {
+      if (!catSelect || catSelect.disabled || ie.categoryId) return;
+      const suggested = findLastCategoryForPayee(ie.payeeName, ie.accountId, loadedTransactions, tx.id);
+      if (!suggested) return;
+      if (Array.from(catSelect.options).some((o) => o.value === suggested)) {
+        ie.categoryId = suggested;
+        catSelect.value = suggested;
+        catSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    };
+
+    if (payeeInput) {
+      attachPayeeAutocomplete(
+        payeeInput,
+        buildInlinePayeeOptions(payees, accounts, ie.accountId),
+        {
+          onSelect: (val) => {
+            ie.payeeName = val;
+            syncTransferUi();
+            applyInlinePayeeCategoryAutoFill();
+          },
+        }
+      );
+      payeeInput.addEventListener('input', (e) => {
+        ie.payeeName = e.target.value;
+        syncTransferUi();
+      });
+      payeeInput.addEventListener('blur', applyInlinePayeeCategoryAutoFill);
+    }
+
+    dateInput?.addEventListener('input', (e) => { ie.date = e.target.value; });
+    accSelect?.addEventListener('change', (e) => {
+      ie.accountId = e.target.value;
+      ie.focusCol = 'account';
+      draw(container, ctx, activeAccount);
+    });
+    catSelect?.addEventListener('change', (e) => { ie.categoryId = e.target.value; });
+    memoInput?.addEventListener('input', (e) => { ie.memo = e.target.value; });
+    amtInput?.addEventListener('input', (e) => {
+      ie.amountStr = e.target.value;
+      if (ie.splitOpen && drawer) {
+        const parsed = parseMoneyToMilliunits(ie.amountStr);
+        if (parsed !== null) {
+          const srcAcc = (accounts || []).find((a) => a.id === ie.accountId) || null;
+          const rowCcy = (srcAcc?.currencyCode || tx.accountCurrency || baseCcy).toUpperCase();
+          const lines = inlineDrafts.get(tx.id) || [];
+          let alloc = 0;
+          for (const ln of lines) {
+            const v = parseMoneyToMilliunits(ln.amountStr);
+            if (v !== null) alloc += v;
+          }
+          const parentAbs = Math.abs(parsed);
+          const rem = parentAbs - alloc;
+          const totalEl = drawer.querySelector('[data-testid="inline-split-total"]');
+          const remEl = drawer.querySelector('[data-testid="inline-split-remaining"]');
+          if (totalEl) totalEl.textContent = formatMoney(parentAbs, rowCcy);
+          if (remEl) {
+            remEl.textContent = formatMoney(rem, rowCcy);
+            remEl.classList.remove('text-emerald', 'text-red', 'text-muted');
+            remEl.classList.add(rem === 0 && alloc > 0 ? 'text-emerald' : (rem !== 0 ? 'text-red' : 'text-muted'));
+          }
+        }
+      }
+    });
+
+    clrBtn?.addEventListener('click', async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (ie.cleared === 'Reconciled') {
+        const ok = await confirmModifyReconciled();
+        if (!ok) return;
+      }
+      ie.cleared = nextClearedState(ie.cleared);
+      const st = ie.cleared;
+      clrBtn.classList.remove('clr-uncleared', 'clr-cleared', 'clr-reconciled');
+      clrBtn.classList.add(st === 'Reconciled' ? 'clr-reconciled' : (st === 'Cleared' ? 'clr-cleared' : 'clr-uncleared'));
+      clrBtn.innerHTML = st === 'Reconciled' ? RECONCILED_LOCK_SVG : (st === 'Cleared' ? 'C' : 'U');
+      clrBtn.setAttribute('aria-label', st);
+      clrBtn.setAttribute('title', `Status: ${st}. Click to cycle U → C → Reconciled.`);
+    });
+
+    const cancelInlineEdit = () => {
+      closeActivePayeeAutocomplete();
+      inlineEdit = null;
+      inlineDrawerTxId = null;
+      inlineDrafts.delete(tx.id);
+      draw(container, ctx, activeAccount);
+    };
+
+    const showInlineErr = (msg) => {
+      ie.error = msg;
+      const errEl = drawer?.querySelector('#ie-error');
+      if (errEl) {
+        errEl.textContent = msg;
+        errEl.classList.remove('hidden');
+      }
+    };
+
+    const saveInlineEdit = async () => {
+      if (ie.saving) return;
+      const dateVal = String(ie.date || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateVal)) {
+        showInlineErr('Enter a valid date (YYYY-MM-DD).');
+        dateInput?.focus();
+        return;
+      }
+      const parsedAmount = parseMoneyToMilliunits(ie.amountStr);
+      if (parsedAmount === null) {
+        showInlineErr('Enter a valid numeric amount (e.g. -42.50 or 1200.00).');
+        amtInput?.focus();
+        return;
+      }
+
+      const srcAcc = (accounts || []).find((a) => a.id === ie.accountId) || null;
+      const targetAcc = resolveTransferTargetFromPayee(ie.payeeName, accounts, ie.accountId);
+      const isTransfer = Boolean(targetAcc);
+      const transferNeedsCat = isTransfer && Boolean(srcAcc) && Boolean(srcAcc.onBudget) !== Boolean(targetAcc.onBudget);
+
+      let exchangeRate = 1;
+      let transferAmount = 0;
+      if (isTransfer && srcAcc) {
+        const srcCcy = (srcAcc.currencyCode || baseCcy).toUpperCase();
+        const dstCcy = (targetAcc.currencyCode || srcCcy).toUpperCase();
+        if (srcCcy !== dstCcy) {
+          exchangeRate = (tx.transferAccountId === targetAcc.id && tx.exchangeRate > 0)
+            ? tx.exchangeRate
+            : getCrossRate(fxRates, srcCcy, dstCcy, baseCcy);
+          const resolvedAbs = Math.round(Math.abs(parsedAmount) * exchangeRate);
+          transferAmount = parsedAmount < 0 ? resolvedAbs : -resolvedAbs;
+        }
+      }
+
+      const hasExistingSplits = Array.isArray(tx.subTransactions) && tx.subTransactions.length > 0 && !isTransfer;
+      const payload = {
+        id: tx.id,
+        budgetId: budget.id,
+        accountId: ie.accountId || tx.accountId,
+        date: dateVal,
+        amount: parsedAmount,
+        payeeName: isTransfer ? '' : String(ie.payeeName || '').trim(),
+        categoryId: hasExistingSplits ? '' : (isTransfer && !transferNeedsCat ? '' : (ie.categoryId || '')),
+        memo: String(ie.memo || '').trim(),
+        cleared: ie.cleared || 'Uncleared',
+        flag: tx.flag || '',
+        transferAccountId: isTransfer ? targetAcc.id : '',
+        exchangeRate,
+        transferAmount,
+        subTransactions: hasExistingSplits ? tx.subTransactions : [],
+      };
+
+      ie.saving = true;
+      ie.error = '';
+      const saveBtn = drawer?.querySelector('[data-ie-save]');
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Saving…';
+      }
+      try {
+        closeActivePayeeAutocomplete();
+        const bulkPayeeDecision = !isTransfer
+          ? await promptBulkPayeeRenameIfNeeded(budget.id, tx, payload.payeeName)
+          : { shouldUpdateAll: false };
+        await api.saveTransaction(payload);
+        if (bulkPayeeDecision.shouldUpdateAll) {
+          await applyBulkPayeeRename(budget.id, bulkPayeeDecision);
+        }
+        inlineEdit = null;
+        inlineDrawerTxId = null;
+        inlineDrafts.delete(tx.id);
+        showToast(
+          bulkPayeeDecision.shouldUpdateAll
+            ? `Updated all ${bulkPayeeDecision.totalCount} transactions to "${bulkPayeeDecision.newName}"`
+            : 'Transaction updated',
+          'success'
+        );
+        await onDataMutated();
+      } catch (err) {
+        ie.saving = false;
+        showInlineErr(err.message || 'Failed to save transaction');
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Save';
+        }
+      }
+    };
+
+    const toggleSplitPanel = () => {
+      const targetAcc = resolveTransferTargetFromPayee(ie.payeeName, accounts, ie.accountId);
+      if (targetAcc) return;
+      ie.splitOpen = !ie.splitOpen;
+      if (ie.splitOpen) {
+        inlineDrafts.set(tx.id, hydrateInlineSplitLines(tx, accounts, fxRates, budget.currencyCode));
+      }
+      draw(container, ctx, activeAccount);
+    };
+
+    drawer?.querySelector('[data-ie-save]')?.addEventListener('click', saveInlineEdit);
+    drawer?.querySelector('[data-ie-cancel]')?.addEventListener('click', cancelInlineEdit);
+    drawer?.querySelector('[data-ie-toggle-split]')?.addEventListener('click', toggleSplitPanel);
+    editRow.querySelector('[data-ie-toggle-split]')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleSplitPanel();
+    });
+
+    const IE_COL_SELECTORS = [
+      '#ie-date',
+      '#ie-account',
+      '#ie-payee',
+      '#ie-category',
+      '#ie-memo',
+      '#ie-amount',
+    ];
+
+    editRow.addEventListener('huey-payee-commit', (e) => {
+      applyInlinePayeeCategoryAutoFill();
+      stepRowColumn(editRow, IE_COL_SELECTORS, e.target, +1);
+    });
+    editRow.addEventListener('huey-select-commit', (e) => {
+      stepRowColumn(editRow, IE_COL_SELECTORS, e.target, +1);
+    });
+    editRow.addEventListener('huey-select-tab', (e) => {
+      if (stepRowColumn(editRow, IE_COL_SELECTORS, e.target, e.detail?.shiftKey ? -1 : +1)) {
+        e.preventDefault();
+      }
+    });
+
+    const handleEditKeydown = (e) => {
+      const hasOpenPopup = Boolean(document.querySelector('.huey-select-popover, .payee-ac-menu'));
+      if (e.key === 'Escape') {
+        if (hasOpenPopup) return;
+        e.preventDefault();
+        e.stopPropagation();
+        cancelInlineEdit();
+      } else if (e.key === 'Tab' && e.currentTarget === editRow) {
+        if (stepRowColumn(editRow, IE_COL_SELECTORS, e.target, e.shiftKey ? -1 : +1)) {
+          e.preventDefault();
+        }
+      } else if (e.key === 'Enter') {
+        if (hasOpenPopup) return;
+        if (e.target.closest('button') && !e.target.classList.contains('huey-select-trigger')) return;
+        if (e.target.closest('[data-fx-override-input]') || e.target.closest('[data-testid="tx-inline-split-editor"]')) return;
+        e.preventDefault();
+        if (e.target.id === 'ie-amount') {
+          if (ie.splitOpen) {
+            drawer?.querySelector('[data-inline-save]')?.click();
+          } else {
+            saveInlineEdit();
+          }
+          return;
+        }
+        if (e.target.id === 'ie-payee') {
+          applyInlinePayeeCategoryAutoFill();
+        }
+        closeActivePayeeAutocomplete();
+        if (!stepRowColumn(editRow, IE_COL_SELECTORS, e.target, +1)) {
+          if (ie.splitOpen) {
+            drawer?.querySelector('[data-inline-save]')?.click();
+          } else {
+            saveInlineEdit();
+          }
+        }
+      }
+    };
+
+    editRow.addEventListener('keydown', handleEditKeydown);
+    drawer?.addEventListener('keydown', handleEditKeydown);
+
+    // Auto-focus the exact column the user clicked on entry
+    if (ie.focusCol) {
+      const col = ie.focusCol;
+      ie.focusCol = '';
+      window.requestAnimationFrame(() => {
+        if (!editRow.isConnected) return;
+        if (col === 'date') dateInput?.focus();
+        else if (col === 'account') {
+          const trig = accSelect?.closest('.huey-select-wrap')?.querySelector('.huey-select-trigger');
+          (trig || accSelect)?.focus();
+        } else if (col === 'payee') payeeInput?.focus();
+        else if (col === 'category') {
+          const trig = catSelect?.closest('.huey-select-wrap')?.querySelector('.huey-select-trigger');
+          (trig || catSelect || editRow.querySelector('[data-ie-toggle-split]'))?.focus();
+        } else if (col === 'memo') memoInput?.focus();
+        else if (col === 'amount') {
+          amtInput?.focus();
+          amtInput?.select?.();
+        }
+      });
+    }
   }
 
   function bindInlineDrawerEvents(drawer, tx, container, ctx, activeAccount) {
@@ -2374,12 +4376,14 @@ export function createAccountsViewController() {
     const lines = inlineDrafts.get(tx.id) || [];
 
     drawer.querySelector('[data-inline-cancel]')?.addEventListener('click', () => {
+      inlineEdit = null;
       inlineDrawerTxId = null;
       inlineDrafts.delete(tx.id);
       draw(container, ctx, activeAccount);
     });
 
     drawer.querySelector('[data-inline-open-modal]')?.addEventListener('click', () => {
+      inlineEdit = null;
       inlineDrawerTxId = null;
       openTransactionModal({
         tx,
@@ -2649,7 +4653,16 @@ export function createAccountsViewController() {
         return;
       }
 
-      const signMult = tx.amount < 0 ? -1 : 1;
+      const activeIe = (inlineEdit && inlineEdit.txId === tx.id) ? inlineEdit : null;
+      const effAccountId = activeIe ? (activeIe.accountId || tx.accountId) : tx.accountId;
+      const effDate = activeIe ? (String(activeIe.date || '').trim() || tx.date) : tx.date;
+      const effParsedAmt = activeIe ? parseMoneyToMilliunits(activeIe.amountStr) : null;
+      const effAmount = (effParsedAmt !== null) ? effParsedAmt : tx.amount;
+      const effPayeeName = activeIe ? String(activeIe.payeeName || '').trim() : (tx.payeeName || '');
+      const effMemo = activeIe ? String(activeIe.memo || '').trim() : (tx.memo || '');
+      const effCleared = activeIe ? (activeIe.cleared || 'Uncleared') : (tx.cleared || 'Uncleared');
+
+      const signMult = effAmount < 0 ? -1 : 1;
       const subTransactions = [];
       for (let i = 0; i < lines.length; i++) {
         const ln = lines[i];
@@ -2664,7 +4677,7 @@ export function createAccountsViewController() {
         }
         const signedLineAmt = lnAmt * signMult;
         if (ln.transferAccountId) {
-          if (ln.transferAccountId === tx.accountId) {
+          if (ln.transferAccountId === effAccountId) {
             if (errEl) {
               errEl.textContent = `${lnLabel}: transfer target must differ from source account.`;
               errEl.classList.remove('hidden');
@@ -2695,6 +4708,7 @@ export function createAccountsViewController() {
             amount: signedLineAmt,
             memo: (ln.memo || '').trim(),
             payeeName: '',
+            flag: ln.flag || '',
             transferAccountId: ln.transferAccountId,
             exchangeRate: subRate,
             transferAmount: subTargetAmt,
@@ -2713,6 +4727,7 @@ export function createAccountsViewController() {
             amount: signedLineAmt,
             memo: (ln.memo || '').trim(),
             payeeName: (ln.payeeName || '').trim(),
+            flag: ln.flag || '',
             transferAccountId: '',
             exchangeRate: 1,
             transferAmount: 0,
@@ -2721,9 +4736,9 @@ export function createAccountsViewController() {
       }
 
       const actualSum = subTransactions.reduce((acc, s) => acc + s.amount, 0);
-      if (actualSum !== tx.amount) {
+      if (actualSum !== effAmount) {
         if (errEl) {
-          errEl.textContent = `Sub-transactions sum (${formatMoney(actualSum, rowCcy)}) must equal transaction total (${formatMoney(tx.amount, rowCcy)}).`;
+          errEl.textContent = `Sub-transactions sum (${formatMoney(actualSum, rowCcy)}) must equal transaction total (${formatMoney(effAmount, rowCcy)}).`;
           errEl.classList.remove('hidden');
         }
         return;
@@ -2735,19 +4750,20 @@ export function createAccountsViewController() {
         await api.saveTransaction({
           id: tx.id,
           budgetId: budget.id,
-          accountId: tx.accountId,
-          date: tx.date,
-          amount: tx.amount,
-          payeeName: tx.payeeName || '',
+          accountId: effAccountId,
+          date: effDate,
+          amount: effAmount,
+          payeeName: effPayeeName,
           categoryId: 'Category/__Split__',
-          memo: tx.memo || '',
-          cleared: tx.cleared || 'Uncleared',
+          memo: effMemo,
+          cleared: effCleared,
           flag: tx.flag || '',
           transferAccountId: '',
           exchangeRate: 1,
           transferAmount: 0,
           subTransactions,
         });
+        inlineEdit = null;
         inlineDrawerTxId = null;
         inlineDrafts.delete(tx.id);
         expandedSplits.add(tx.id);
@@ -3015,6 +5031,7 @@ function openTransactionModal({ tx, budget, accounts, categoryGroups, payees, fx
             }
             return {
               id: st.id || '',
+              flag: st.flag || '',
               categoryId: st.categoryId || '',
               payeeName: st.payeeName || '',
               transferAccountId: transferAccId,
@@ -3290,7 +5307,7 @@ function openTransactionModal({ tx, budget, accounts, categoryGroups, payees, fx
                   <input
                     type="text"
                     class="input input-sm split-payee-input"
-                    placeholder="Sub-payee (optional, e.g. Wise)…"
+                    placeholder="Sub-payee (optional)…"
                     value="${escapeAttr(line.payeeName || '')}"
                     data-split-payee="${idx}"
                     data-testid="tx-split-payee-${idx}"
@@ -3442,12 +5459,25 @@ function openTransactionModal({ tx, budget, accounts, categoryGroups, payees, fx
         if (isTransfer && splitEnabled) {
           splitEnabled = false;
         }
-        const hideCategory = isTransfer && !needsCategoryForTransfer();
+        const disableCategory = isTransfer && !needsCategoryForTransfer();
         const showFX = isCrossCurrencyTransfer();
 
         payeeField.classList.toggle('hidden', isTransfer);
         transferField.classList.toggle('hidden', !isTransfer);
-        categoryField.classList.toggle('hidden', hideCategory);
+        categoryField.classList.remove('hidden');
+        if (categorySelect) {
+          categorySelect.disabled = disableCategory;
+          if (disableCategory) {
+            categorySelect.dataset.catNotNeeded = '1';
+            categorySelect.innerHTML = '<option value="" selected>Category not needed</option>';
+            categorySelect.value = '';
+            categorySelect.dispatchEvent(new Event('change', { bubbles: true }));
+          } else if (categorySelect.dataset.catNotNeeded === '1') {
+            delete categorySelect.dataset.catNotNeeded;
+            categorySelect.innerHTML = buildCategorySelectOptions(categoryGroups, tx?.categoryId || '');
+            categorySelect.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        }
         fxPanel.classList.toggle('hidden', !showFX);
 
         splitToggleBtn.classList.toggle('hidden', isTransfer);
@@ -3519,7 +5549,21 @@ function openTransactionModal({ tx, budget, accounts, categoryGroups, payees, fx
       });
 
       const txPayeeInput = card.querySelector('#tx-payee');
-      attachPayeeAutocomplete(txPayeeInput, payees);
+      attachPayeeAutocomplete(
+        txPayeeInput,
+        () => buildInlinePayeeOptions(payees, accounts, accountSelect.value),
+        {
+          onSelect: (val) => {
+            const targetAcc = resolveTransferTargetFromPayee(val, accounts, accountSelect.value);
+            if (targetAcc && transferAccountSelect) {
+              txType = 'transfer';
+              transferAccountSelect.value = targetAcc.id;
+              txPayeeInput.value = '';
+              syncTypeUI();
+            }
+          },
+        }
+      );
       txPayeeInput?.focus();
 
       card.querySelector('#tx-form')?.addEventListener('submit', async (e) => {
@@ -3527,6 +5571,13 @@ function openTransactionModal({ tx, budget, accounts, categoryGroups, payees, fx
         const date = card.querySelector('#tx-date').value;
         const accountId = accountSelect.value;
         const payeeName = card.querySelector('#tx-payee').value.trim();
+        const manualTransferTarget = (txType !== 'transfer' && !splitEnabled)
+          ? resolveTransferTargetFromPayee(payeeName, accounts, accountId)
+          : null;
+        if (manualTransferTarget && transferAccountSelect) {
+          txType = 'transfer';
+          transferAccountSelect.value = manualTransferTarget.id;
+        }
         const transferAccountId = txType === 'transfer' ? transferAccountSelect.value : '';
         const transferNeedsCat = txType === 'transfer' && needsCategoryForTransfer();
         const rawAmt = amountInput.value.trim();
@@ -3595,6 +5646,7 @@ function openTransactionModal({ tx, budget, accounts, categoryGroups, payees, fx
                 amount: signedLineAmt,
                 memo: (ln.memo || '').trim(),
                 payeeName: '',
+                flag: ln.flag || '',
                 transferAccountId: ln.transferAccountId,
                 exchangeRate: subExchangeRate,
                 transferAmount: subTransferAmount,
@@ -3612,6 +5664,7 @@ function openTransactionModal({ tx, budget, accounts, categoryGroups, payees, fx
                 amount: signedLineAmt,
                 memo: (ln.memo || '').trim(),
                 payeeName: (ln.payeeName || '').trim(),
+                flag: ln.flag || '',
                 transferAccountId: '',
                 exchangeRate: 1,
                 transferAmount: 0,
@@ -3680,6 +5733,11 @@ function openTransactionModal({ tx, budget, accounts, categoryGroups, payees, fx
           transferAmount = signedAmount < 0 ? Math.abs(parsedTarget) : -Math.abs(parsedTarget);
         }
 
+        if (tx?.cleared === 'Reconciled' && cleared !== 'Reconciled') {
+          const ok = await confirmModifyReconciled();
+          if (!ok) return;
+        }
+
         const payload = {
           id: tx?.id || '',
           budgetId: budget.id,
@@ -3701,8 +5759,19 @@ function openTransactionModal({ tx, budget, accounts, categoryGroups, payees, fx
         submitBtn.disabled = true;
         submitBtn.textContent = 'Saving…';
         try {
+          const bulkPayeeDecision = (isEdit && txType !== 'transfer')
+            ? await promptBulkPayeeRenameIfNeeded(budget.id, tx, payload.payeeName)
+            : { shouldUpdateAll: false };
           await api.saveTransaction(payload);
-          showToast(isEdit ? 'Transaction updated' : 'Transaction recorded', 'success');
+          if (bulkPayeeDecision.shouldUpdateAll) {
+            await applyBulkPayeeRename(budget.id, bulkPayeeDecision);
+          }
+          showToast(
+            bulkPayeeDecision.shouldUpdateAll
+              ? `Updated all ${bulkPayeeDecision.totalCount} transactions to "${bulkPayeeDecision.newName}"`
+              : (isEdit ? 'Transaction updated' : 'Transaction recorded'),
+            'success'
+          );
           close();
           await onSaved();
         } catch (err) {
@@ -3710,6 +5779,278 @@ function openTransactionModal({ tx, budget, accounts, categoryGroups, payees, fx
           errEl.classList.remove('hidden');
           submitBtn.disabled = false;
           submitBtn.textContent = isEdit ? 'Save Changes' : 'Save Transaction';
+        }
+      });
+    },
+  });
+}
+
+function formatMinorDecimal(minor, dp = 2) {
+  const scale = Math.pow(10, dp);
+  const val = (Number(minor) || 0) / scale;
+  const fixed = val.toFixed(dp);
+  return fixed === `-0.${'0'.repeat(dp)}` || fixed === '-0' ? (0).toFixed(dp) : fixed;
+}
+
+function parseMinorFromDecimal(raw, dp = 2) {
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+  let cleaned = s.replace(/\s+/g, '');
+  if (/^[+-]?\d+,\d{1,3}$/.test(cleaned)) {
+    cleaned = cleaned.replace(',', '.');
+  } else {
+    cleaned = cleaned.replace(/,/g, '');
+  }
+  if (!/^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(cleaned)) return null;
+  const num = Number.parseFloat(cleaned);
+  if (!Number.isFinite(num)) return null;
+  return Math.round(num * Math.pow(10, dp));
+}
+
+function openReconcileAccountModal({ budget, account, categoryGroups, onReconciled }) {
+  const ccy = (account.currencyCode || budget.currencyCode || 'USD').toUpperCase();
+  const dp = currencyDecimalPlaces(ccy);
+  const initDate = todayISO();
+  const isOnBudget = Boolean(account.onBudget);
+
+  let currentClearedMilli = account.clearedBalance || 0;
+  let currentClearedMinor = milliToMinor(currentClearedMilli, dp);
+  let fetchSeq = 0;
+  const initClearedDec = formatMinorDecimal(currentClearedMinor, dp);
+
+  openModal({
+    title: `Reconcile ${account.name}`,
+    width: 'md',
+    testId: 'reconcile-modal',
+    bodyHtml: `
+      <form id="reconcile-form" class="swiss-form" novalidate>
+        <div class="field-row">
+          <div class="field">
+            <label class="field-label" for="reconcile-date">STATEMENT DATE</label>
+            <input
+              id="reconcile-date"
+              type="date"
+              class="input mono-text"
+              value="${escapeAttr(initDate)}"
+              data-testid="reconcile-date-input"
+              required
+            />
+          </div>
+          <div class="field">
+            <label class="field-label" for="reconcile-balance">STATEMENT BALANCE (${escapeHtml(ccy)})</label>
+            <input
+              id="reconcile-balance"
+              type="text"
+              inputmode="decimal"
+              class="input mono-num"
+              value="${escapeAttr(initClearedDec)}"
+              placeholder="${escapeAttr((0).toFixed(dp))}"
+              data-testid="reconcile-balance-input"
+              required
+            />
+            <div class="reconcile-helper-row">
+              <button
+                type="button"
+                class="micro-link-btn"
+                id="reconcile-use-cleared-btn"
+                data-testid="reconcile-use-cleared-btn"
+              >Use cleared balance (${escapeHtml(formatMoney(currentClearedMilli, ccy))})</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="reconcile-summary" data-testid="reconcile-summary">
+          <div class="reconcile-summary-row">
+            <span>Cleared + Reconciled (≤ Date)</span>
+            <strong class="tabular-num" id="reconcile-sum-cleared" data-testid="reconcile-sum-cleared">${escapeHtml(formatMoney(currentClearedMilli, ccy))}</strong>
+          </div>
+          <div class="reconcile-summary-row">
+            <span>Statement Balance</span>
+            <strong class="tabular-num" id="reconcile-sum-stmt" data-testid="reconcile-sum-stmt">${escapeHtml(formatMoney(currentClearedMilli, ccy))}</strong>
+          </div>
+          <div class="reconcile-summary-row reconcile-summary-diff">
+            <span>Difference</span>
+            <strong class="tabular-num text-emerald" id="reconcile-sum-diff" data-testid="reconcile-sum-diff">${escapeHtml(formatMoney(0, ccy))}</strong>
+          </div>
+        </div>
+
+        <div class="reconcile-adj-box hidden" id="reconcile-adj-box" data-testid="reconcile-adj-box">
+          <div class="reconcile-adj-title">Reconciliation Balance Adjustment</div>
+          ${isOnBudget ? `
+            <div class="field">
+              <label class="field-label" for="reconcile-category">CATEGORY (REQUIRED)</label>
+              <select id="reconcile-category" class="select" data-testid="reconcile-category-select">
+                ${buildCategorySelectOptions(categoryGroups || [], '')}
+              </select>
+            </div>
+          ` : ''}
+          <div class="field">
+            <label class="field-label" for="reconcile-memo">MEMO</label>
+            <input
+              id="reconcile-memo"
+              type="text"
+              class="input"
+              value="Entered automatically by Huey"
+              placeholder="Entered automatically by Huey"
+              data-testid="reconcile-memo-input"
+            />
+          </div>
+        </div>
+
+        <div class="inline-error hidden" id="reconcile-error" data-testid="reconcile-error"></div>
+      </form>
+    `,
+    footerHtml: `
+      <button type="button" class="btn btn-ghost" data-modal-cancel data-testid="reconcile-cancel-btn">Cancel</button>
+      <button type="submit" form="reconcile-form" class="btn btn-primary" id="reconcile-submit-btn" data-testid="reconcile-submit-btn">Finish Reconciliation</button>
+    `,
+    onMount: (card, close) => {
+      const dateInput = card.querySelector('#reconcile-date');
+      const balInput = card.querySelector('#reconcile-balance');
+      const useClearedBtn = card.querySelector('#reconcile-use-cleared-btn');
+      const sumClearedEl = card.querySelector('#reconcile-sum-cleared');
+      const sumStmtEl = card.querySelector('#reconcile-sum-stmt');
+      const sumDiffEl = card.querySelector('#reconcile-sum-diff');
+      const adjBox = card.querySelector('#reconcile-adj-box');
+      const catSelect = card.querySelector('#reconcile-category');
+      const memoInput = card.querySelector('#reconcile-memo');
+      const errEl = card.querySelector('#reconcile-error');
+      const submitBtn = card.querySelector('#reconcile-submit-btn');
+
+      const syncSummary = () => {
+        const clearedMinor = currentClearedMinor;
+        const clearedMilli = minorToMilli(clearedMinor, dp);
+        const stmtMinor = parseMinorFromDecimal(balInput?.value ?? '', dp);
+
+        if (useClearedBtn) {
+          useClearedBtn.textContent = `Use cleared balance (${formatMoney(clearedMilli, ccy)})`;
+        }
+        if (sumClearedEl) sumClearedEl.textContent = formatMoney(clearedMilli, ccy);
+
+        if (stmtMinor === null) {
+          if (sumStmtEl) sumStmtEl.textContent = '—';
+          if (sumDiffEl) {
+            sumDiffEl.textContent = '—';
+            sumDiffEl.classList.remove('text-emerald', 'text-red');
+          }
+          adjBox?.classList.add('hidden');
+          if (submitBtn) submitBtn.textContent = 'Finish Reconciliation';
+          return { valid: false, clearedMinor, stmtMinor: 0, diffMinor: 0 };
+        }
+
+        const diffMinor = stmtMinor - clearedMinor;
+        const stmtMilli = minorToMilli(stmtMinor, dp);
+        const diffMilli = minorToMilli(diffMinor, dp);
+
+        if (sumStmtEl) sumStmtEl.textContent = formatMoney(stmtMilli, ccy);
+        if (sumDiffEl) {
+          sumDiffEl.textContent = formatMoney(diffMilli, ccy, { showPlus: diffMinor > 0 });
+          sumDiffEl.classList.remove('text-emerald', 'text-red');
+          sumDiffEl.classList.add(diffMinor === 0 ? 'text-emerald' : 'text-red');
+        }
+        adjBox?.classList.toggle('hidden', diffMinor === 0);
+        if (submitBtn) {
+          submitBtn.textContent = diffMinor === 0 ? 'Finish Reconciliation' : 'Create Adjustment & Reconcile';
+        }
+        return { valid: true, clearedMinor, stmtMinor, diffMinor };
+      };
+
+      // Fetch exact Cleared+Reconciled sum (<= StatementDate) directly from SQLite (independent of pagination/filters).
+      const refreshClearedAsOfDate = async (stmtDate) => {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(stmtDate)) return;
+        fetchSeq += 1;
+        const mySeq = fetchSeq;
+        try {
+          const res = await api.listTransactions(
+            budget.id,
+            account.id,
+            `to:${stmtDate} -status:uncleared`,
+            '',
+            1,
+            0
+          );
+          if (mySeq !== fetchSeq || !card.isConnected) return;
+          const totalMilli = Number(res?.totalInflow || 0) + Number(res?.totalOutflow || 0);
+          const prevDec = formatMinorDecimal(currentClearedMinor, dp);
+          currentClearedMilli = totalMilli;
+          currentClearedMinor = milliToMinor(totalMilli, dp);
+          // If the user hasn't edited the balance away from the previous cleared default, keep it synced.
+          if (balInput && balInput.value.trim() === prevDec) {
+            balInput.value = formatMinorDecimal(currentClearedMinor, dp);
+          }
+          syncSummary();
+        } catch {
+          // keep fallback balance on transient error
+        }
+      };
+
+      dateInput?.addEventListener('change', () => {
+        syncSummary();
+        refreshClearedAsOfDate((dateInput.value || '').trim());
+      });
+      balInput?.addEventListener('input', () => {
+        errEl?.classList.add('hidden');
+        syncSummary();
+      });
+      useClearedBtn?.addEventListener('click', () => {
+        if (balInput) balInput.value = formatMinorDecimal(currentClearedMinor, dp);
+        errEl?.classList.add('hidden');
+        syncSummary();
+      });
+
+      syncSummary();
+      refreshClearedAsOfDate(initDate);
+      balInput?.focus();
+      balInput?.select?.();
+
+      card.querySelector('#reconcile-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const stmtDate = (dateInput?.value || '').trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(stmtDate)) {
+          errEl.textContent = 'Enter a valid statement date (YYYY-MM-DD).';
+          errEl.classList.remove('hidden');
+          dateInput?.focus();
+          return;
+        }
+        const { valid, stmtMinor, diffMinor } = syncSummary();
+        if (!valid) {
+          errEl.textContent = 'Enter a valid numeric statement balance.';
+          errEl.classList.remove('hidden');
+          balInput?.focus();
+          return;
+        }
+        const categoryId = isOnBudget && diffMinor !== 0 ? (catSelect?.value || '') : '';
+        if (isOnBudget && diffMinor !== 0 && !categoryId) {
+          errEl.textContent = 'Select a category for the Reconciliation Balance Adjustment.';
+          errEl.classList.remove('hidden');
+          return;
+        }
+
+        errEl.classList.add('hidden');
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Reconciling…';
+        try {
+          const res = await api.reconcileAccount({
+            budgetId: budget.id,
+            accountId: account.id,
+            statementDate: stmtDate,
+            statementBalanceMinor: stmtMinor,
+            categoryId,
+            memo: (memoInput?.value || '').trim() || 'Entered automatically by Huey',
+            createAdjustment: diffMinor !== 0,
+          });
+          const cnt = Number(res?.reconciledCount || 0);
+          const msg = res?.adjustmentMinor
+            ? `Reconciled ${cnt} transaction${cnt === 1 ? '' : 's'} with balance adjustment`
+            : `Reconciled ${cnt} transaction${cnt === 1 ? '' : 's'}`;
+          showToast(msg, 'success');
+          close();
+          await onReconciled();
+        } catch (err) {
+          errEl.textContent = err.message || 'Reconciliation failed';
+          errEl.classList.remove('hidden');
+          submitBtn.disabled = false;
+          syncSummary();
         }
       });
     },

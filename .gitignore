@@ -4,12 +4,15 @@ Thumbs.db
 
 # Personal budgets & encrypted vaults (NEVER commit)
 YNAB/
+import/
 *.ynab4/
 *.y4backup
 *.huey.db
 *.huey.db-wal
 *.huey.db-shm
 *.salt
+*.xls
+*.xlsx
 backups/
 
 # Build artifacts & binaries

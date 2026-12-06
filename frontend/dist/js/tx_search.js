@@ -11,6 +11,7 @@ const FIELD_LABELS = {
   category: 'Category',
   account: 'Account',
   status: 'Status',
+  flag: 'Flag',
   memo: 'Memo',
   outflow: 'Outflow',
   inflow: 'Inflow',
@@ -219,9 +220,34 @@ export function buildSearchSuggestions(rawInput, { payees = [], categoryGroups =
     }
   }
 
+  // Flags
+  if (wantsField('flag')) {
+    const flags = [
+      { value: 'red', label: 'Red' },
+      { value: 'orange', label: 'Orange' },
+      { value: 'yellow', label: 'Yellow' },
+      { value: 'green', label: 'Green' },
+      { value: 'blue', label: 'Blue' },
+      { value: 'purple', label: 'Purple' },
+      { value: 'any', label: 'Any Flag' },
+      { value: 'none', label: 'Unflagged' },
+    ];
+    for (const fl of flags) {
+      if (explicitField === 'flag' ? (!term || matchesQuery(fl.label, term) || matchesQuery(fl.value, term)) : (term && (matchesQuery(fl.value, term) || matchesQuery('flag', term)))) {
+        items.push({
+          group: 'FLAGS',
+          kind: 'chip',
+          label: `${negated ? 'Exclude ' : ''}Flag: ${fl.label}`,
+          chip: { field: 'flag', value: fl.value, displayValue: fl.label, negated },
+        });
+      }
+    }
+  }
+
   // Quick Operator Hints (shown when input is empty or partially matches an operator)
   if (!explicitField) {
     const hints = [
+      { code: 'flag:red', desc: 'Filter by flag color (red..purple, any, none)', template: 'flag:' },
       { code: 'outflow:>50', desc: 'Outflow greater than 50', template: 'outflow:>' },
       { code: 'inflow:>100', desc: 'Inflow greater than 100', template: 'inflow:>' },
       { code: 'memo:...', desc: 'Filter by memo text', template: 'memo:' },
@@ -253,6 +279,7 @@ export function renderSearchDropdownHtml(suggestions, activeIdx = -1) {
       <code>memo:…</code>
       <code>-payee:…</code>
       <code>status:cleared</code>
+      <code>flag:red</code>
       <code>date:YYYY-MM-DD</code>
     </div>
   `;

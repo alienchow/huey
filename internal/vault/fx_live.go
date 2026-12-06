@@ -149,19 +149,23 @@ func (v *Vault) RefreshLiveFXRatesWith(ctx context.Context, client *http.Client,
 
 	tracked := make(map[string]bool)
 	tracked[normBase] = true
-	for _, cc := range defaultSeedOrder {
-		tracked[cc] = true
-	}
+	fxRowsCount := 0
 	if rows, qerr := v.db.Query(`SELECT currency_code FROM fx_rates`); qerr == nil {
 		for rows.Next() {
 			var cc string
 			if rows.Scan(&cc) == nil {
 				if n, nerr := NormalizeCurrencyCode(cc); nerr == nil {
 					tracked[n] = true
+					fxRowsCount++
 				}
 			}
 		}
 		rows.Close()
+	}
+	if fxRowsCount == 0 {
+		for _, cc := range defaultSeedOrder {
+			tracked[cc] = true
+		}
 	}
 	if rows, qerr := v.db.Query(`SELECT DISTINCT currency_code FROM investment_holdings`); qerr == nil {
 		for rows.Next() {
@@ -242,7 +246,7 @@ func (v *Vault) RefreshLiveFXRatesWith(ctx context.Context, client *http.Client,
 			}
 		}
 		if latestRates, lerr := LoadFXRatesMap(tx, normBase); lerr == nil {
-			if err := resetCanonicalFXFromRates(tx, normBase, latestRates); err != nil {
+			if err := resetCanonicalFXFromRates(tx, tx, normBase, latestRates, fetched); err != nil {
 				return err
 			}
 		}

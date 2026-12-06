@@ -105,6 +105,7 @@ func cmdTxBulkUpdate(v *vault.Vault, bud *vault.Budget, subArgs []string) (any, 
 	catRef := fs.String("category", "", "Category ID or name (or 'none' to clear)")
 	payee := fs.String("payee", "", "Payee name")
 	memo := fs.String("memo", "", "Memo text")
+	flagColor := fs.String("flag", "", "Flag color: Red|Orange|Yellow|Green|Blue|Purple|none")
 	if err := parseFlags(fs, subArgs); err != nil {
 		return nil, err
 	}
@@ -137,6 +138,15 @@ func cmdTxBulkUpdate(v *vault.Vault, bud *vault.Budget, subArgs []string) (any, 
 	if flagProvided(fs, "memo") {
 		m := *memo
 		patch.Memo = &m
+	}
+	if flagProvided(fs, "flag") {
+		raw := strings.TrimSpace(*flagColor)
+		if raw == "" || strings.EqualFold(raw, "none") || strings.EqualFold(raw, "clear") {
+			empty := ""
+			patch.Flag = &empty
+		} else {
+			patch.Flag = &raw
+		}
 	}
 	updated, err := v.BulkUpdateTransactions(bud.ID, ids, patch)
 	if err != nil {
@@ -336,6 +346,28 @@ func cmdHooks(v *vault.Vault, bud *vault.Budget, args []string, stdin io.Reader)
 		}
 		return map[string]any{"deleted": true, "id": strings.TrimSpace(*id)}, nil
 
+	case "export":
+		fs := newFlagSet("hook export")
+		ref := fs.String("id", "", "Hook ID or name (required)")
+		outPath := fs.String("out", "", "Optional output .star file path")
+		if err := parseFlags(fs, subArgs); err != nil {
+			return nil, err
+		}
+		q := strings.TrimSpace(*ref)
+		if q == "" {
+			return nil, errUsage("hook export requires --id")
+		}
+		list, err := v.ListAutomationHooks(bud.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, h := range list {
+			if h.ID == q || strings.EqualFold(h.Name, q) {
+				return exportPluginScript("automation_hook", h.ID, h.Name, h.Script, *outPath)
+			}
+		}
+		return nil, fmt.Errorf("automation hook %q not found", q)
+
 	case "test":
 		fs := newFlagSet("hook test")
 		scriptInline := fs.String("script", "", "Inline Starlark script")
@@ -474,6 +506,28 @@ func cmdPriceFetchers(v *vault.Vault, bud *vault.Budget, args []string, stdin io
 		}
 		return map[string]any{"deleted": true, "id": strings.TrimSpace(*id)}, nil
 
+	case "export":
+		fs := newFlagSet("price-fetchers export")
+		ref := fs.String("id", "", "Price fetcher ID or name (required)")
+		outPath := fs.String("out", "", "Optional output .star file path")
+		if err := parseFlags(fs, subArgs); err != nil {
+			return nil, err
+		}
+		q := strings.TrimSpace(*ref)
+		if q == "" {
+			return nil, errUsage("price-fetchers export requires --id")
+		}
+		list, err := v.ListPriceFetchers(bud.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, pf := range list {
+			if pf.ID == q || strings.EqualFold(pf.Name, q) {
+				return exportPluginScript("price_fetcher", pf.ID, pf.Name, pf.Script, *outPath)
+			}
+		}
+		return nil, fmt.Errorf("price fetcher %q not found", q)
+
 	case "test":
 		fs := newFlagSet("price-fetchers test")
 		scriptInline := fs.String("script", "", "Inline Starlark script")
@@ -563,4 +617,66 @@ func cmdBackup(v *vault.Vault, args []string) (any, error) {
 	default:
 		return nil, errUsage("unknown backup subcommand %q (expected list, create, restore, delete)", sub)
 	}
+}
+
+func cmdTxMatches(v *vault.Vault, bud *vault.Budget, subArgs []string) (any, error) {
+	if len(subArgs) > 0 {
+		fs := newFlagSet("transactions matches")
+		if err := parseFlags(fs, subArgs); err != nil {
+			return nil, err
+		}
+	}
+	return v.ListPendingImportMatches(bud.ID)
+}
+
+func cmdTxApproveMatch(v *vault.Vault, bud *vault.Budget, subArgs []string) (any, error) {
+	fs := newFlagSet("transactions approve-match")
+	id := fs.String("id", "", "Imported transaction ID with a pending match")
+	if err := parseFlags(fs, subArgs); err != nil {
+		return nil, err
+	}
+	tid := strings.TrimSpace(*id)
+	if tid == "" {
+		return nil, errUsage("transactions approve-match requires --id")
+	}
+	return v.ApproveImportMatch(bud.ID, tid)
+}
+
+func cmdTxRejectMatch(v *vault.Vault, bud *vault.Budget, subArgs []string) (any, error) {
+	fs := newFlagSet("transactions reject-match")
+	id := fs.String("id", "", "Imported transaction ID with a pending match")
+	if err := parseFlags(fs, subArgs); err != nil {
+		return nil, err
+	}
+	tid := strings.TrimSpace(*id)
+	if tid == "" {
+		return nil, errUsage("transactions reject-match requires --id")
+	}
+	if err := v.RejectImportMatch(bud.ID, tid); err != nil {
+		return nil, err
+	}
+	return map[string]any{"rejected": true, "id": tid}, nil
+}
+
+func exportPluginScript(kind, id, name, script, outPath string) (map[string]any, error) {
+	trimmedOut := strings.TrimSpace(outPath)
+	if trimmedOut != "" {
+		if err := os.WriteFile(trimmedOut, []byte(script), 0o600); err != nil {
+			return nil, fmt.Errorf("write %s: %w", trimmedOut, err)
+		}
+		return map[string]any{
+			"type":     kind,
+			"id":       id,
+			"name":     name,
+			"exported": true,
+			"path":     trimmedOut,
+			"bytes":    len(script),
+		}, nil
+	}
+	return map[string]any{
+		"type":   kind,
+		"id":     id,
+		"name":   name,
+		"script": script,
+	}, nil
 }

@@ -112,6 +112,53 @@ func TestBulkUpdateAndDeleteTransactions(t *testing.T) {
 	if remaining.TotalCount != 1 || remaining.Transactions[0].ID != tx2.ID {
 		t.Fatalf("expected only tx2 remaining, got %d", remaining.TotalCount)
 	}
+
+	// Off<->On transfer moved onto an On-Budget account becomes On<->On same-scope:
+	// category_id must be cleared on both legs and ToBeBudgeted + TotalAvailable == OnBudgetCash must hold.
+	accOff, err := v.CreateAccount(bud.ID, "Brokerage", "Investment", "USD", false, 0)
+	if err != nil {
+		t.Fatalf("CreateAccount off-budget: %v", err)
+	}
+	xferOnOff, err := v.SaveTransaction(SaveTransactionRequest{
+		BudgetID: bud.ID, AccountID: accChk.ID, Date: "2026-04-10",
+		Amount: -250_000, TransferAccountID: accOff.ID, CategoryID: catFood.ID, Cleared: "Cleared",
+	})
+	if err != nil {
+		t.Fatalf("SaveTransaction On<->Off transfer: %v", err)
+	}
+	// Move the off-budget counter-leg into accSav (On-Budget): now accChk <-> accSav (On<->On).
+	if n, err := v.BulkUpdateTransactions(bud.ID, []string{xferOnOff.TransferTxID}, BulkTransactionPatch{AccountID: &accSav.ID}); err != nil || n != 1 {
+		t.Fatalf("BulkUpdateTransactions move off-leg to on-budget: n=%d err=%v", n, err)
+	}
+	gotOnLeg, err := v.GetTransaction(bud.ID, xferOnOff.ID)
+	if err != nil {
+		t.Fatalf("GetTransaction on-leg: %v", err)
+	}
+	gotMovedLeg, err := v.GetTransaction(bud.ID, xferOnOff.TransferTxID)
+	if err != nil {
+		t.Fatalf("GetTransaction moved-leg: %v", err)
+	}
+	if gotOnLeg.CategoryID != "" || gotMovedLeg.CategoryID != "" {
+		t.Fatalf("expected On<->On transfer categories cleared, got onLeg=%q movedLeg=%q", gotOnLeg.CategoryID, gotMovedLeg.CategoryID)
+	}
+	bm, err := v.GetBudgetMonth(bud.ID, "2026-04")
+	if err != nil {
+		t.Fatalf("GetBudgetMonth: %v", err)
+	}
+	accs, err := v.ListAccounts(bud.ID)
+	if err != nil {
+		t.Fatalf("ListAccounts: %v", err)
+	}
+	var onBudgetCash int64
+	for _, a := range accs {
+		if a.OnBudget {
+			onBudgetCash += a.Balance
+		}
+	}
+	if bm.ToBeBudgeted+bm.TotalAvailable != onBudgetCash {
+		t.Fatalf("accounting identity violated: TBB(%d) + TotalAvailable(%d) != OnBudgetCash(%d)",
+			bm.ToBeBudgeted, bm.TotalAvailable, onBudgetCash)
+	}
 }
 
 func TestPayeeManagement(t *testing.T) {

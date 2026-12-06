@@ -126,6 +126,7 @@ type SubTransaction struct {
 	BaseAmountMinor   int64   `json:"baseAmountMinor,omitempty"`
 	BaseDecimalPlaces int     `json:"baseDecimalPlaces,omitempty"`
 	Memo              string  `json:"memo,omitempty"`
+	Flag              string  `json:"flag,omitempty"`
 	PayeeID           string  `json:"payeeId,omitempty"`
 	PayeeName         string  `json:"payeeName,omitempty"`
 	TransferAccountID string  `json:"transferAccountId,omitempty"`
@@ -162,6 +163,7 @@ type Transaction struct {
 	ExchangeRate      float64          `json:"exchangeRate"`
 	FXRate            float64          `json:"fxRate"`
 	TransferAmount    int64            `json:"transferAmount,omitempty"`
+	MatchedTxID       string           `json:"matchedTxId,omitempty"`
 	SubTransactions   []SubTransaction `json:"subTransactions,omitempty"`
 }
 
@@ -339,6 +341,8 @@ type BulkTransactionPatch struct {
 	CategoryID *string `json:"categoryId,omitempty"`
 	PayeeName  *string `json:"payeeName,omitempty"`
 	Memo       *string `json:"memo,omitempty"`
+	AccountID  *string `json:"accountId,omitempty"`
+	Flag       *string `json:"flag,omitempty"`
 }
 
 // PayeeStats summarizes a payee with usage statistics for Payee Management.
@@ -367,6 +371,7 @@ type AutomationHook struct {
 	Script    string `json:"script"`
 	Enabled   bool   `json:"enabled"`
 	Priority  int    `json:"priority"`
+	SortOrder int    `json:"sortOrder"`
 	CreatedAt string `json:"createdAt"`
 	UpdatedAt string `json:"updatedAt"`
 }

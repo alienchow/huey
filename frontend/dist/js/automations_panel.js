@@ -3,49 +3,67 @@
  * Mounted inside the Plugins view (`parsers_view.js`) under the "Event Automations" tab.
  * Features:
  *   - Hook list with enable/disable toggle, trigger event badge, and priority
- *   - Built-in starter templates: 7/11 Regex Payee Normalizer & Shopee + Account Auto-Category
+ *   - Built-in starter templates: Regex Payee Cleanup, Auto-Categorize & Memo by Amount
  *   - Sandboxed Starlark editor + live "Test Rule" runner with Before -> After mutation preview
  */
 
 import { api } from './api.js';
 import { escapeHtml, escapeAttr, todayISO, parseMoneyToMilliunits, formatMoney } from './format.js';
-import { confirmDialog, showToast } from './ui.js';
+import { confirmDialog, showToast, downloadStarlarkScript, bindPluginListOrderControls } from './ui.js';
 import { getMascotSrc } from './theme.js';
 
 const HOOK_TEMPLATES = {
-  sevenEleven: {
-    name: '7/11 Regex Payee Normalizer',
+  payeeCleanup: {
+    name: 'Regex Payee Cleanup',
     eventType: 'on_transaction_added',
     priority: 10,
-    script: `# Normalize 7-Eleven variants to "7/11" using RE2 regex
+    script: `# Normalize messy terminal payee variants using RE2 regex
 def handle(tx):
-    if re_match(r"(?i)(7-11|SEVEN\\s+ELEVEN|SEVEN\\s+ELEVENT|7\\s*-\\s*11)", tx["payee"]):
-        return {"payee": "7/11"}
+    if re_match(r"(?i)^coffee\\s+shop\\b", tx["payee"]):
+        return {"payee": "Coffee Shop"}
     return None
 `,
     sample: {
-      payee: 'SEVEN ELEVENT #0421',
+      payee: 'COFFEE SHOP #0421',
       account: 'Checking',
       category: '',
-      amount: '-8.50',
-      memo: 'Coffee & snack',
+      amount: '-5.50',
+      memo: 'Morning coffee',
     },
   },
-  shopeeAutoCat: {
-    name: 'Shopee + Account Auto-Category',
+  autoCategorize: {
+    name: 'Auto-Categorize',
     eventType: 'on_transaction_added',
     priority: 20,
-    script: `# Auto-categorize Shopee purchases on credit/checking cards
+    script: `# Auto-categorize uncategorized grocery transactions
 def handle(tx):
-    if re_search(r"(?i)shopee", tx["payee"]) and not tx["category"]:
-        return {"category": "Groceries", "memo": tx["memo"] or "Shopee order"}
+    if re_search(r"(?i)grocery\\s+mart", tx["payee"]) and not tx["category"]:
+        return {"category": "Groceries", "memo": tx["memo"] or "Auto-categorized"}
     return None
 `,
     sample: {
-      payee: 'SHOPEE SINGAPORE PTE',
-      account: 'Citi Rewards Visa',
+      payee: 'GROCERY MART DOWNTOWN',
+      account: 'Checking',
       category: '',
-      amount: '-42.90',
+      amount: '-48.90',
+      memo: '',
+    },
+  },
+  memoByAmount: {
+    name: 'Memo by Amount',
+    eventType: 'on_transaction_added',
+    priority: 30,
+    script: `# Flag large outflows (>= 500.00) with a review note in memo
+def handle(tx):
+    if tx["amount"] <= -500000 and not tx["memo"]:
+        return {"memo": "Large expense — review"}
+    return None
+`,
+    sample: {
+      payee: 'ELECTRONICS STORE',
+      account: 'Checking',
+      category: '',
+      amount: '-650.00',
       memo: '',
     },
   },
@@ -59,15 +77,16 @@ const EVENT_LABELS = {
 export function createAutomationsPanelController() {
   let hooks = [];
   let selectedHookId = '';
+  let sortDir = 'asc';
   let lastBudgetId = '';
   let draft = {
-    name: HOOK_TEMPLATES.sevenEleven.name,
+    name: HOOK_TEMPLATES.payeeCleanup.name,
     eventType: 'on_transaction_added',
     priority: 10,
     enabled: true,
-    script: HOOK_TEMPLATES.sevenEleven.script,
+    script: HOOK_TEMPLATES.payeeCleanup.script,
   };
-  let sample = { ...HOOK_TEMPLATES.sevenEleven.sample };
+  let sample = { ...HOOK_TEMPLATES.payeeCleanup.sample };
   let testResult = null;
   let testError = '';
   let localSeq = 0;
@@ -88,7 +107,7 @@ export function createAutomationsPanelController() {
         eventType: 'on_transaction_added',
         priority: 100,
         enabled: true,
-        script: HOOK_TEMPLATES.sevenEleven.script,
+        script: HOOK_TEMPLATES.payeeCleanup.script,
       };
     }
   }
@@ -143,7 +162,7 @@ export function createAutomationsPanelController() {
             <div class="hook-list-row ${isActive ? 'active' : ''}" data-hook-select="${escapeAttr(h.id)}" data-testid="hook-list-item-${escapeAttr(h.id)}">
               <div class="hook-list-main">
                 <div class="hook-list-top">
-                  <span class="hook-list-name">${escapeHtml(h.name)}</span>
+                  <span class="hook-list-name"><span class="plugin-drag-grip" aria-hidden="true">⋮⋮</span>${escapeHtml(h.name)}</span>
                   <span class="swiss-tag">${evShort}</span>
                 </div>
                 <div class="hook-list-meta mono-meta">Priority ${Number(h.priority || 100)} · ${h.enabled ? 'Enabled' : 'Paused'}</div>
@@ -212,7 +231,17 @@ export function createAutomationsPanelController() {
               <div>
                 <h2 class="panel-title">Automations (${hooks.length})</h2>
               </div>
-              <button type="button" class="btn btn-primary btn-xs" id="hook-new-btn" data-testid="hook-new-btn">+ New Hook</button>
+              <div class="plugin-list-header-actions">
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-xs"
+                  id="hook-sort-btn"
+                  data-testid="hook-sort-btn"
+                  title="Sort automations alphabetically (A–Z / Z–A)"
+                  ${hooks.length < 2 ? 'disabled' : ''}
+                >${sortDir === 'asc' ? 'A–Z' : 'Z–A'}</button>
+                <button type="button" class="btn btn-primary btn-xs" id="hook-new-btn" data-testid="hook-new-btn">+ New</button>
+              </div>
             </div>
             <div class="parsers-list-body">
               ${listHtml}
@@ -241,16 +270,18 @@ export function createAutomationsPanelController() {
               <div>
                 <h2 class="panel-title">${escapeHtml(draft.name || (selectedHookId ? 'Untitled Hook' : 'New Hook'))}</h2>
               </div>
-              <div class="panel-header-actions">
-                <button type="button" class="btn btn-secondary btn-xs" data-hook-template="sevenEleven" data-testid="hook-template-711">Template: 7/11 Regex</button>
-                <button type="button" class="btn btn-secondary btn-xs" data-hook-template="shopeeAutoCat" data-testid="hook-template-shopee">Template: Shopee Auto-Cat</button>
+              <div class="parser-tpl-bar">
+                <span class="micro-label">TEMPLATES</span>
+                <button type="button" class="btn btn-ghost btn-xs" data-hook-template="payeeCleanup" data-testid="hook-template-payee">Regex Payee Cleanup</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-hook-template="autoCategorize" data-testid="hook-template-autocat">Auto-Categorize</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-hook-template="memoByAmount" data-testid="hook-template-memo">Memo by Amount</button>
               </div>
             </div>
             <div class="panel-body hook-editor-body">
               <div class="hook-meta-grid">
                 <div class="field">
                   <label class="field-label" for="hook-name-input">HOOK NAME</label>
-                  <input id="hook-name-input" type="text" class="input input-sm" placeholder="e.g. 7/11 Payee Normalizer" value="${escapeAttr(draft.name)}" data-testid="hook-name-input" />
+                  <input id="hook-name-input" type="text" class="input input-sm" placeholder="e.g. Regex Payee Cleanup" value="${escapeAttr(draft.name)}" data-testid="hook-name-input" />
                 </div>
                 <div class="field">
                   <label class="field-label" for="hook-event-select">TRIGGER EVENT</label>
@@ -282,9 +313,12 @@ export function createAutomationsPanelController() {
                 <div>
                   ${selectedHookId ? `<button type="button" class="btn btn-danger-outline btn-sm" id="hook-delete-btn" data-testid="hook-delete-btn">Delete Hook</button>` : ''}
                 </div>
-                <button type="button" class="btn btn-primary btn-sm" id="hook-save-btn" data-testid="hook-save-btn">
-                  ${selectedHookId ? 'Save Changes' : 'Save Hook'}
-                </button>
+                <div class="parser-editor-footer-actions">
+                  <button type="button" class="btn btn-ghost btn-sm" id="hook-export-btn" data-testid="hook-export-btn">Export .star</button>
+                  <button type="button" class="btn btn-primary btn-sm" id="hook-save-btn" data-testid="hook-save-btn">
+                    ${selectedHookId ? 'Save Changes' : 'Save Hook'}
+                  </button>
+                </div>
               </div>
             </div>
           </section>
@@ -356,6 +390,32 @@ export function createAutomationsPanelController() {
       });
     });
 
+    // Shared Drag-and-Drop Reorder & A–Z / Z–A Sort (#417)
+    bindPluginListOrderControls({
+      container,
+      listSelector: '.parsers-list-body',
+      itemAttr: 'data-hook-select',
+      sortBtnSelector: '#hook-sort-btn',
+      sortDir,
+      onSort: async (nextDir) => {
+        try {
+          await api.sortPlugins(budget.id, 'hook', nextDir);
+          sortDir = nextDir;
+          await render(container, ctx, { keepSelection: true });
+        } catch (err) {
+          showToast(err.message || 'Failed to sort automations', 'error');
+        }
+      },
+      onReorder: async (pluginId, targetIndex) => {
+        try {
+          await api.reorderPlugin(budget.id, 'hook', pluginId, targetIndex);
+          await render(container, ctx, { keepSelection: true });
+        } catch (err) {
+          showToast(err.message || 'Failed to reorder automation', 'error');
+        }
+      },
+    });
+
     container.querySelector('#hook-new-btn')?.addEventListener('click', () => {
       selectedHookId = '';
       draft = {
@@ -363,7 +423,7 @@ export function createAutomationsPanelController() {
         eventType: 'on_transaction_added',
         priority: 100,
         enabled: true,
-        script: HOOK_TEMPLATES.sevenEleven.script,
+        script: HOOK_TEMPLATES.payeeCleanup.script,
       };
       testResult = null;
       testError = '';
@@ -398,6 +458,10 @@ export function createAutomationsPanelController() {
     container.querySelector('#hook-test-category')?.addEventListener('input', (e) => { sample.category = e.target.value; });
     container.querySelector('#hook-test-amount')?.addEventListener('input', (e) => { sample.amount = e.target.value; });
     container.querySelector('#hook-test-memo')?.addEventListener('input', (e) => { sample.memo = e.target.value; });
+
+    container.querySelector('#hook-export-btn')?.addEventListener('click', () => {
+      downloadStarlarkScript(draft.name, draft.script, 'automation_hook');
+    });
 
     container.querySelector('#hook-save-btn')?.addEventListener('click', async () => {
       const errEl = container.querySelector('#hook-editor-error');

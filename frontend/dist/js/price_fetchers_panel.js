@@ -3,44 +3,21 @@
  * Mounted inside the Plugins view (`parsers_view.js`) under the "Price Fetchers" tab.
  * Features:
  *   - Saved Price Fetcher list with themed Huey Snowfox empty state
- *   - Starter templates (Vanguard Institutional Fund 7503 & Generic JSON API)
+ *   - Starter templates (JSON API Price, HTML Page Regex & Static / Manual Price)
  *   - Starlark script editor + live "Test Fetch" runner (ticker, currency, params JSON -> price/currency)
  */
 
 import { api } from './api.js';
 import { escapeHtml, escapeAttr } from './format.js';
-import { confirmDialog, showToast } from './ui.js';
+import { confirmDialog, showToast, downloadStarlarkScript, bindPluginListOrderControls } from './ui.js';
 import { getMascotSrc } from './theme.js';
 
 const FETCHER_TEMPLATES = {
-  vanguard7503: {
-    name: 'Vanguard Institutional Fund 7503',
-    script: `# Fetch NAV for a Vanguard institutional fund (e.g. Fund 7503)
+  jsonApi: {
+    name: 'JSON API Price',
+    script: `# Fetch price from an HTTPS JSON endpoint
 def fetch(ticker, params, currency):
-    fund_id = params.get("fund_id") or ticker or "7503"
-    url = "https://investor.vanguard.com/investment-products/mutual-funds/profile/" + url_encode(fund_id)
-    body = http_get(url, {"Accept": "text/html"})
-    m = re_search(r'"navPrice"\\s*:\\s*([0-9]+\\.[0-9]+)', body)
-    if not m:
-        fail("NAV price not found in response")
-    return {
-        "price": parse_amount(m[0]),
-        "currency": currency or "USD",
-    }
-`,
-    sample: {
-      ticker: '7503',
-      currency: 'USD',
-      params: '{"fund_id": "7503"}',
-    },
-  },
-  genericJson: {
-    name: 'Generic JSON Quote API',
-    script: `# Fetch price from a JSON endpoint
-def fetch(ticker, params, currency):
-    base_url = params.get("url")
-    if not base_url:
-        fail("Set params.url to an HTTPS quote endpoint")
+    base_url = params.get("url") or "https://api.example.com/price"
     url = base_url + "?symbol=" + url_encode(ticker)
     body = http_get(url, {"Accept": "application/json"})
     data = json_parse(body)
@@ -50,9 +27,44 @@ def fetch(ticker, params, currency):
     }
 `,
     sample: {
-      ticker: 'VWRA',
+      ticker: 'VTI',
       currency: 'USD',
-      params: '{"url": "https://example.com/quote"}',
+      params: '{"url": "https://api.example.com/price"}',
+    },
+  },
+  htmlRegex: {
+    name: 'HTML Page Regex',
+    script: `# Extract a fund NAV or stock quote from an HTML page via regex
+def fetch(ticker, params, currency):
+    url = params.get("url") or ("https://example.com/quotes/" + url_encode(ticker))
+    body = http_get(url, {"Accept": "text/html"})
+    m = re_search(r'"price"\\s*:\\s*([0-9]+\\.[0-9]+)', body)
+    if not m:
+        fail("Price not found in response")
+    return {
+        "price": parse_amount(m[0]),
+        "currency": currency or "USD",
+    }
+`,
+    sample: {
+      ticker: 'AAPL',
+      currency: 'USD',
+      params: '{"url": "https://example.com/quotes/AAPL"}',
+    },
+  },
+  staticPrice: {
+    name: 'Static / Manual Price',
+    script: `# Return a fixed unit price configured in params (no network call)
+def fetch(ticker, params, currency):
+    return {
+        "price": parse_amount(str(params.get("price") or "100.00")),
+        "currency": currency or "USD",
+    }
+`,
+    sample: {
+      ticker: 'FUND-A',
+      currency: 'USD',
+      params: '{"price": "100.00"}',
     },
   },
 };
@@ -66,12 +78,13 @@ function formatPricePreview(price) {
 export function createPriceFetchersPanelController() {
   let fetchers = [];
   let selectedId = '';
+  let sortDir = 'asc';
   let lastBudgetId = '';
   let draft = {
-    name: FETCHER_TEMPLATES.vanguard7503.name,
-    script: FETCHER_TEMPLATES.vanguard7503.script,
+    name: FETCHER_TEMPLATES.jsonApi.name,
+    script: FETCHER_TEMPLATES.jsonApi.script,
   };
-  let sample = { ...FETCHER_TEMPLATES.vanguard7503.sample };
+  let sample = { ...FETCHER_TEMPLATES.jsonApi.sample };
   let testResult = null;
   let testError = '';
   let localSeq = 0;
@@ -86,7 +99,7 @@ export function createPriceFetchersPanelController() {
     } else {
       draft = {
         name: '',
-        script: FETCHER_TEMPLATES.vanguard7503.script,
+        script: FETCHER_TEMPLATES.jsonApi.script,
       };
     }
   }
@@ -139,7 +152,7 @@ export function createPriceFetchersPanelController() {
             <div class="hook-list-row ${isActive ? 'active' : ''}" data-pf-select="${escapeAttr(f.id)}" data-testid="pf-list-item-${escapeAttr(f.id)}">
               <div class="hook-list-main">
                 <div class="hook-list-top">
-                  <span class="hook-list-name">${escapeHtml(f.name)}</span>
+                  <span class="hook-list-name"><span class="plugin-drag-grip" aria-hidden="true">⋮⋮</span>${escapeHtml(f.name)}</span>
                   <span class="swiss-tag">HTTPS</span>
                 </div>
                 <div class="hook-list-meta mono-meta">Price plugin</div>
@@ -189,7 +202,17 @@ export function createPriceFetchersPanelController() {
               <div>
                 <h2 class="panel-title">Price Fetchers (${fetchers.length})</h2>
               </div>
-              <button type="button" class="btn btn-primary btn-xs" id="pf-new-btn" data-testid="pf-new-btn">+ New Fetcher</button>
+              <div class="plugin-list-header-actions">
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-xs"
+                  id="pf-sort-btn"
+                  data-testid="pf-sort-btn"
+                  title="Sort price fetchers alphabetically (A–Z / Z–A)"
+                  ${fetchers.length < 2 ? 'disabled' : ''}
+                >${sortDir === 'asc' ? 'A–Z' : 'Z–A'}</button>
+                <button type="button" class="btn btn-primary btn-xs" id="pf-new-btn" data-testid="pf-new-btn">+ New</button>
+              </div>
             </div>
             <div class="parsers-list-body">
               ${listHtml}
@@ -217,15 +240,17 @@ export function createPriceFetchersPanelController() {
               <div>
                 <h2 class="panel-title">${escapeHtml(draft.name || (selectedId ? 'Untitled Fetcher' : 'New Price Fetcher'))}</h2>
               </div>
-              <div class="panel-header-actions">
-                <button type="button" class="btn btn-secondary btn-xs" data-pf-template="vanguard7503" data-testid="pf-template-vanguard">Template: Vanguard 7503</button>
-                <button type="button" class="btn btn-secondary btn-xs" data-pf-template="genericJson" data-testid="pf-template-json">Template: JSON API</button>
+              <div class="parser-tpl-bar">
+                <span class="micro-label">TEMPLATES</span>
+                <button type="button" class="btn btn-ghost btn-xs" data-pf-template="jsonApi" data-testid="pf-template-json">JSON API Price</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-pf-template="htmlRegex" data-testid="pf-template-html">HTML Page Regex</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-pf-template="staticPrice" data-testid="pf-template-static">Static / Manual Price</button>
               </div>
             </div>
             <div class="panel-body hook-editor-body">
               <div class="field">
                 <label class="field-label" for="pf-name-input">FETCHER NAME</label>
-                <input id="pf-name-input" type="text" class="input input-sm" placeholder="e.g. Vanguard Institutional Fund 7503" value="${escapeAttr(draft.name)}" data-testid="pf-name-input" />
+                <input id="pf-name-input" type="text" class="input input-sm" placeholder="e.g. JSON API Price" value="${escapeAttr(draft.name)}" data-testid="pf-name-input" />
               </div>
 
               <div class="field">
@@ -239,9 +264,12 @@ export function createPriceFetchersPanelController() {
                 <div>
                   ${selectedId ? `<button type="button" class="btn btn-danger-outline btn-sm" id="pf-delete-btn" data-testid="pf-delete-btn">Delete Fetcher</button>` : ''}
                 </div>
-                <button type="button" class="btn btn-primary btn-sm" id="pf-save-btn" data-testid="pf-save-btn">
-                  ${selectedId ? 'Save Changes' : 'Save Fetcher'}
-                </button>
+                <div class="parser-editor-footer-actions">
+                  <button type="button" class="btn btn-ghost btn-sm" id="pf-export-btn" data-testid="pf-export-btn">Export .star</button>
+                  <button type="button" class="btn btn-primary btn-sm" id="pf-save-btn" data-testid="pf-save-btn">
+                    ${selectedId ? 'Save Changes' : 'Save Fetcher'}
+                  </button>
+                </div>
               </div>
             </div>
           </section>
@@ -289,12 +317,38 @@ export function createPriceFetchersPanelController() {
       });
     });
 
+    // Shared Drag-and-Drop Reorder & A–Z / Z–A Sort (#417)
+    bindPluginListOrderControls({
+      container,
+      listSelector: '.parsers-list-body',
+      itemAttr: 'data-pf-select',
+      sortBtnSelector: '#pf-sort-btn',
+      sortDir,
+      onSort: async (nextDir) => {
+        try {
+          await api.sortPlugins(budget.id, 'price_fetcher', nextDir);
+          sortDir = nextDir;
+          await render(container, ctx, { keepSelection: true });
+        } catch (err) {
+          showToast(err.message || 'Failed to sort price fetchers', 'error');
+        }
+      },
+      onReorder: async (pluginId, targetIndex) => {
+        try {
+          await api.reorderPlugin(budget.id, 'price_fetcher', pluginId, targetIndex);
+          await render(container, ctx, { keepSelection: true });
+        } catch (err) {
+          showToast(err.message || 'Failed to reorder price fetcher', 'error');
+        }
+      },
+    });
+
     // New fetcher
     container.querySelector('#pf-new-btn')?.addEventListener('click', () => {
       selectedId = '';
       draft = {
         name: '',
-        script: FETCHER_TEMPLATES.vanguard7503.script,
+        script: FETCHER_TEMPLATES.jsonApi.script,
       };
       testResult = null;
       testError = '';
@@ -341,6 +395,10 @@ export function createPriceFetchersPanelController() {
         scriptInput.selectionEnd = start + 4;
         draft.script = scriptInput.value;
       }
+    });
+
+    container.querySelector('#pf-export-btn')?.addEventListener('click', () => {
+      downloadStarlarkScript(nameInput?.value || draft.name, scriptInput?.value || draft.script, 'price_fetcher');
     });
 
     // Save fetcher

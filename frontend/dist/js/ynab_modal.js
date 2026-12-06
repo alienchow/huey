@@ -5,6 +5,7 @@
 import { api, isWailsRuntime } from './api.js';
 import { escapeHtml, escapeAttr, formatCount } from './format.js';
 import { openModal, closeModal, showToast, openPromptModal } from './ui.js';
+import { getMascotSrc } from './theme.js';
 
 /**
  * Renders the top Swiss notification banner when un-imported legacy budgets are detected.
@@ -98,7 +99,7 @@ export function openYNABImportModal({
         }).join('')
       : `
         <div class="empty-inline-box">
-          <img src="assets/huey-mascot.png" alt="Huey" class="empty-mascot-sm" />
+          <img src="${escapeAttr(getMascotSrc())}" alt="Huey" class="empty-mascot-sm" data-huey-mascot />
           <div>
             <div class="empty-inline-title">No legacy budgets detected</div>
             <div class="empty-inline-desc">Browse to any folder containing a legacy budget, or start a fresh native budget.</div>

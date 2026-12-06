@@ -121,7 +121,7 @@ func tokenizeSearchQuery(raw string) []parsedSearchToken {
 
 func isSupportedSearchKey(k string) bool {
 	switch k {
-	case "month", "from", "to", "date", "payee", "category", "cat", "memo", "account", "acct", "status", "outflow", "inflow", "amount":
+	case "month", "from", "to", "date", "payee", "category", "cat", "memo", "account", "acct", "status", "flag", "outflow", "inflow", "amount", "is":
 		return true
 	default:
 		return false
@@ -354,6 +354,25 @@ func parseTransactionSearch(raw string) parsedTxSearch {
 				addClause(tok.negated, "lower(t.cleared) = ?", "uncleared")
 			case "reconciled", "r":
 				addClause(tok.negated, "lower(t.cleared) = ?", "reconciled")
+			default:
+				out.bareTerms = append(out.bareTerms, tok.key+":"+tok.val)
+			}
+		case "flag":
+			fv := strings.ToLower(strings.TrimSpace(tok.val))
+			switch fv {
+			case "none", "blank", "empty", "unflagged":
+				addClause(tok.negated, "(t.flag = '' AND NOT EXISTS (SELECT 1 FROM sub_transactions st WHERE st.transaction_id = t.id AND st.flag != ''))")
+			case "any", "flagged", "*":
+				addClause(tok.negated, "(t.flag != '' OR EXISTS (SELECT 1 FROM sub_transactions st WHERE st.transaction_id = t.id AND st.flag != ''))")
+			case "red", "orange", "yellow", "green", "blue", "purple":
+				addClause(tok.negated, "(lower(t.flag) = ? OR EXISTS (SELECT 1 FROM sub_transactions st WHERE st.transaction_id = t.id AND lower(st.flag) = ?))", fv, fv)
+			default:
+				out.bareTerms = append(out.bareTerms, tok.key+":"+tok.val)
+			}
+		case "is":
+			switch strings.ToLower(strings.TrimSpace(tok.val)) {
+			case "needscategory", "uncategorized":
+				addClause(tok.negated, "(a.on_budget = 1 AND t.category_id = '' AND NOT EXISTS (SELECT 1 FROM sub_transactions st WHERE st.transaction_id = t.id) AND ((t.transfer_account_id = '' AND t.transfer_transaction_id = '') OR EXISTS (SELECT 1 FROM accounts ta2 WHERE ta2.id = t.transfer_account_id AND ta2.on_budget = 0)))")
 			default:
 				out.bareTerms = append(out.bareTerms, tok.key+":"+tok.val)
 			}

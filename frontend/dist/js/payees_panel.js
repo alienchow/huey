@@ -165,6 +165,7 @@ export function createPayeesPanelController() {
   let similarOnly = false;
   let visibleLimit = PAYEE_PAGE_SIZE;
   const selectedIds = new Set();
+  let lastCheckedPayeeId = null;
   let mergeTargetName = '';
   let renamingId = null;
   let renamingDraft = '';
@@ -205,6 +206,7 @@ export function createPayeesPanelController() {
       loadedBudgetId = budget.id;
       editablePayees = [];
       selectedIds.clear();
+      lastCheckedPayeeId = null;
       mergeTargetName = '';
       searchTerm = '';
       duplicatesOnly = false;
@@ -385,7 +387,16 @@ export function createPayeesPanelController() {
             <table class="swiss-table payees-table" data-testid="payees-table">
               <thead>
                 <tr>
-                  <th class="col-select"></th>
+                  <th class="col-select">
+                    <input
+                      type="checkbox"
+                      class="tx-select-cb"
+                      id="payees-select-all"
+                      data-testid="payees-select-all"
+                      aria-label="Select all visible payees"
+                      ${visibleRows.length > 0 && visibleRows.every((p) => selectedIds.has(p.id)) ? 'checked' : ''}
+                    />
+                  </th>
                   <th>PAYEE NAME</th>
                   <th class="col-num payee-col-count">TRANSACTIONS</th>
                   <th>LAST USED</th>
@@ -457,13 +468,97 @@ export function createPayeesPanelController() {
       draw(container, ctx);
     });
 
+    const getVisiblePayeeOrderIds = () =>
+      Array.from(container.querySelectorAll('tr.payee-mgr-row[data-payee-id]'))
+        .map((r) => r.getAttribute('data-payee-id'))
+        .filter(Boolean);
+
+    const selectAllCb = container.querySelector('#payees-select-all');
+    if (selectAllCb) {
+      const visIds = getVisiblePayeeOrderIds();
+      const visSelCount = visIds.filter((id) => selectedIds.has(id)).length;
+      selectAllCb.indeterminate = visSelCount > 0 && visSelCount < visIds.length;
+      selectAllCb.addEventListener('change', () => {
+        if (selectAllCb.checked) {
+          for (const id of visIds) selectedIds.add(id);
+        } else {
+          for (const id of visIds) selectedIds.delete(id);
+        }
+        lastCheckedPayeeId = null;
+        draw(container, ctx);
+      });
+    }
+
     container.querySelectorAll('[data-select-payee]').forEach((cb) => {
-      cb.addEventListener('change', () => {
+      cb.addEventListener('mousedown', (e) => {
+        if (e.shiftKey) e.preventDefault();
+      });
+      cb.addEventListener('click', (e) => {
+        e.stopPropagation();
         const id = cb.getAttribute('data-select-payee');
         if (!id) return;
-        if (cb.checked) selectedIds.add(id);
-        else selectedIds.delete(id);
+        const checked = Boolean(cb.checked);
+        if (e.shiftKey && lastCheckedPayeeId) {
+          window.getSelection?.()?.removeAllRanges();
+          const ids = getVisiblePayeeOrderIds();
+          const a = ids.indexOf(lastCheckedPayeeId);
+          const b = ids.indexOf(id);
+          if (a >= 0 && b >= 0) {
+            const [lo, hi] = a < b ? [a, b] : [b, a];
+            for (let i = lo; i <= hi; i += 1) {
+              if (checked) selectedIds.add(ids[i]);
+              else selectedIds.delete(ids[i]);
+            }
+          } else if (checked) {
+            selectedIds.add(id);
+          } else {
+            selectedIds.delete(id);
+          }
+        } else if (checked) {
+          selectedIds.add(id);
+        } else {
+          selectedIds.delete(id);
+        }
+        lastCheckedPayeeId = id;
         draw(container, ctx);
+      });
+    });
+
+    container.querySelectorAll('tr.payee-mgr-row[data-payee-id]').forEach((row) => {
+      row.addEventListener('mousedown', (e) => {
+        if (e.shiftKey) e.preventDefault();
+      });
+      row.addEventListener('click', (e) => {
+        if (e.target.closest('button, a, input, select, label, .col-select')) return;
+        const id = row.getAttribute('data-payee-id');
+        if (!id) return;
+        if (e.shiftKey) {
+          e.preventDefault();
+          window.getSelection?.()?.removeAllRanges();
+          const ids = getVisiblePayeeOrderIds();
+          if (lastCheckedPayeeId) {
+            const a = ids.indexOf(lastCheckedPayeeId);
+            const b = ids.indexOf(id);
+            if (a >= 0 && b >= 0) {
+              const [lo, hi] = a < b ? [a, b] : [b, a];
+              for (let i = lo; i <= hi; i += 1) selectedIds.add(ids[i]);
+            } else {
+              selectedIds.add(id);
+            }
+          } else {
+            selectedIds.add(id);
+          }
+          lastCheckedPayeeId = id;
+          draw(container, ctx);
+          return;
+        }
+        if (e.metaKey || e.ctrlKey) {
+          e.preventDefault();
+          if (selectedIds.has(id)) selectedIds.delete(id);
+          else selectedIds.add(id);
+          lastCheckedPayeeId = id;
+          draw(container, ctx);
+        }
       });
     });
 
@@ -485,6 +580,7 @@ export function createPayeesPanelController() {
 
     container.querySelector('#payee-merge-clear')?.addEventListener('click', () => {
       selectedIds.clear();
+      lastCheckedPayeeId = null;
       mergeTargetName = '';
       draw(container, ctx);
     });
@@ -508,6 +604,7 @@ export function createPayeesPanelController() {
       try {
         const moved = await api.mergePayeesIntoName(budget.id, sources, targetName);
         selectedIds.clear();
+        lastCheckedPayeeId = null;
         mergeTargetName = '';
         showToast(`Merged ${sources.length} payee${sources.length === 1 ? '' : 's'} into "${targetName}" (${moved} tx${moved === 1 ? '' : 's'} reassigned)`, 'success');
         if (typeof onDataMutated === 'function') await onDataMutated();

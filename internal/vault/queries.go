@@ -2396,7 +2396,7 @@ func (v *Vault) ListTransactions(budgetID, accountID, search, categoryID string,
 			t.payee_id, COALESCE(p.name, ''),
 			t.category_id, COALESCE(c.name, ''), COALESCE(mc.name, ''),
 			t.memo, t.cleared, t.flag, t.transfer_account_id, t.transfer_transaction_id,
-			COALESCE(ta.currency_code, ''), t.exchange_rate, t.fx_rate, COALESCE(tt.amount, st_link.amount, 0)
+			COALESCE(ta.currency_code, ''), t.exchange_rate, t.fx_rate, COALESCE(tt.amount, st_link.amount, 0), t.matched_tx_id
 		FROM transactions t
 		JOIN accounts a ON a.id = t.account_id
 		LEFT JOIN payees p ON p.id = t.payee_id
@@ -2429,7 +2429,7 @@ func (v *Vault) ListTransactions(budgetID, accountID, search, categoryID string,
 			&t.PayeeID, &t.PayeeName,
 			&t.CategoryID, &t.CategoryName, &t.MasterCatName,
 			&t.Memo, &t.Cleared, &t.Flag, &t.TransferAccountID, &t.TransferTxID,
-			&t.TransferCurrency, &t.ExchangeRate, &t.FXRate, &t.TransferAmount,
+			&t.TransferCurrency, &t.ExchangeRate, &t.FXRate, &t.TransferAmount, &t.MatchedTxID,
 		); err != nil {
 			return nil, err
 		}
@@ -2476,7 +2476,7 @@ func (v *Vault) ListTransactions(budgetID, accountID, search, categoryID string,
 			SELECT
 				st.id, st.transaction_id, st.category_id, COALESCE(c.name, ''),
 				st.amount, st.amount_minor, st.decimal_places, st.base_amount_minor, st.base_decimal_places,
-				st.memo, st.payee_id, COALESCE(sp.name, ''), st.transfer_account_id, st.transfer_transaction_id,
+				st.memo, st.flag, st.payee_id, COALESCE(sp.name, ''), st.transfer_account_id, st.transfer_transaction_id,
 				COALESCE(sta.currency_code, ''), st.exchange_rate, st.transfer_amount
 			FROM sub_transactions st
 			LEFT JOIN categories c ON c.id = st.category_id
@@ -2494,7 +2494,7 @@ func (v *Vault) ListTransactions(budgetID, accountID, search, categoryID string,
 			if err := sRows.Scan(
 				&st.ID, &st.TransactionID, &st.CategoryID, &st.CategoryName,
 				&st.Amount, &st.AmountMinor, &st.DecimalPlaces, &st.BaseAmountMinor, &st.BaseDecimalPlaces,
-				&st.Memo, &st.PayeeID, &st.PayeeName, &st.TransferAccountID, &st.TransferTxID,
+				&st.Memo, &st.Flag, &st.PayeeID, &st.PayeeName, &st.TransferAccountID, &st.TransferTxID,
 				&st.TransferCurrency, &st.ExchangeRate, &st.TransferAmount,
 			); err != nil {
 				return nil, err
@@ -2543,7 +2543,7 @@ func (v *Vault) listTransactionsFuzzyFallback(
 			t.payee_id, COALESCE(p.name, ''),
 			t.category_id, COALESCE(c.name, ''), COALESCE(mc.name, ''),
 			t.memo, t.cleared, t.flag, t.transfer_account_id, t.transfer_transaction_id,
-			COALESCE(ta.currency_code, ''), t.exchange_rate, t.fx_rate, COALESCE(tt.amount, st_link.amount, 0)
+			COALESCE(ta.currency_code, ''), t.exchange_rate, t.fx_rate, COALESCE(tt.amount, st_link.amount, 0), t.matched_tx_id
 		FROM transactions t
 		JOIN accounts a ON a.id = t.account_id
 		LEFT JOIN payees p ON p.id = t.payee_id
@@ -2573,7 +2573,7 @@ func (v *Vault) listTransactionsFuzzyFallback(
 			&t.PayeeID, &t.PayeeName,
 			&t.CategoryID, &t.CategoryName, &t.MasterCatName,
 			&t.Memo, &t.Cleared, &t.Flag, &t.TransferAccountID, &t.TransferTxID,
-			&t.TransferCurrency, &t.ExchangeRate, &t.FXRate, &t.TransferAmount,
+			&t.TransferCurrency, &t.ExchangeRate, &t.FXRate, &t.TransferAmount, &t.MatchedTxID,
 		); err != nil {
 			return nil, 0, 0, 0, err
 		}
@@ -2625,7 +2625,7 @@ func (v *Vault) listTransactionsFuzzyFallback(
 			SELECT
 				st.id, st.transaction_id, st.category_id, COALESCE(c.name, ''),
 				st.amount, st.amount_minor, st.decimal_places, st.base_amount_minor, st.base_decimal_places,
-				st.memo, st.payee_id, COALESCE(sp.name, ''), st.transfer_account_id, st.transfer_transaction_id,
+				st.memo, st.flag, st.payee_id, COALESCE(sp.name, ''), st.transfer_account_id, st.transfer_transaction_id,
 				COALESCE(sta.currency_code, ''), st.exchange_rate, st.transfer_amount
 			FROM sub_transactions st
 			LEFT JOIN categories c ON c.id = st.category_id
@@ -2642,7 +2642,7 @@ func (v *Vault) listTransactionsFuzzyFallback(
 			if err := sRows.Scan(
 				&st.ID, &st.TransactionID, &st.CategoryID, &st.CategoryName,
 				&st.Amount, &st.AmountMinor, &st.DecimalPlaces, &st.BaseAmountMinor, &st.BaseDecimalPlaces,
-				&st.Memo, &st.PayeeID, &st.PayeeName, &st.TransferAccountID, &st.TransferTxID,
+				&st.Memo, &st.Flag, &st.PayeeID, &st.PayeeName, &st.TransferAccountID, &st.TransferTxID,
 				&st.TransferCurrency, &st.ExchangeRate, &st.TransferAmount,
 			); err != nil {
 				sRows.Close()
@@ -2745,7 +2745,7 @@ func (v *Vault) GetTransaction(budgetID, txID string) (*Transaction, error) {
 			t.payee_id, COALESCE(p.name, ''),
 			t.category_id, COALESCE(c.name, ''), COALESCE(mc.name, ''),
 			t.memo, t.cleared, t.flag, t.transfer_account_id, t.transfer_transaction_id,
-			COALESCE(ta.currency_code, ''), t.exchange_rate, t.fx_rate, COALESCE(tt.amount, st_link.amount, 0)
+			COALESCE(ta.currency_code, ''), t.exchange_rate, t.fx_rate, COALESCE(tt.amount, st_link.amount, 0), t.matched_tx_id
 		FROM transactions t
 		JOIN accounts a ON a.id = t.account_id
 		LEFT JOIN payees p ON p.id = t.payee_id
@@ -2761,7 +2761,7 @@ func (v *Vault) GetTransaction(budgetID, txID string) (*Transaction, error) {
 		&t.PayeeID, &t.PayeeName,
 		&t.CategoryID, &t.CategoryName, &t.MasterCatName,
 		&t.Memo, &t.Cleared, &t.Flag, &t.TransferAccountID, &t.TransferTxID,
-		&t.TransferCurrency, &t.ExchangeRate, &t.FXRate, &t.TransferAmount,
+		&t.TransferCurrency, &t.ExchangeRate, &t.FXRate, &t.TransferAmount, &t.MatchedTxID,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -2798,7 +2798,7 @@ func (v *Vault) GetTransaction(budgetID, txID string) (*Transaction, error) {
 			SELECT
 				st.id, st.transaction_id, st.category_id, COALESCE(c.name, ''),
 				st.amount, st.amount_minor, st.decimal_places, st.base_amount_minor, st.base_decimal_places,
-				st.memo, st.payee_id, COALESCE(sp.name, ''), st.transfer_account_id, st.transfer_transaction_id,
+				st.memo, st.flag, st.payee_id, COALESCE(sp.name, ''), st.transfer_account_id, st.transfer_transaction_id,
 				COALESCE(sta.currency_code, ''), st.exchange_rate, st.transfer_amount
 			FROM sub_transactions st
 			LEFT JOIN categories c ON c.id = st.category_id
@@ -2816,7 +2816,7 @@ func (v *Vault) GetTransaction(budgetID, txID string) (*Transaction, error) {
 			if err := sRows.Scan(
 				&st.ID, &st.TransactionID, &st.CategoryID, &st.CategoryName,
 				&st.Amount, &st.AmountMinor, &st.DecimalPlaces, &st.BaseAmountMinor, &st.BaseDecimalPlaces,
-				&st.Memo, &st.PayeeID, &st.PayeeName, &st.TransferAccountID, &st.TransferTxID,
+				&st.Memo, &st.Flag, &st.PayeeID, &st.PayeeName, &st.TransferAccountID, &st.TransferTxID,
 				&st.TransferCurrency, &st.ExchangeRate, &st.TransferAmount,
 			); err != nil {
 				return nil, err
@@ -2933,6 +2933,11 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 	} else if req.Cleared != "Uncleared" && req.Cleared != "Cleared" && req.Cleared != "Reconciled" {
 		return nil, fmt.Errorf("invalid cleared status %q", req.Cleared)
 	}
+	normFlag, flagErr := NormalizeFlagColor(req.Flag)
+	if flagErr != nil {
+		return nil, flagErr
+	}
+	req.Flag = normFlag
 	if req.TransferAccountID != "" && req.TransferAccountID == req.AccountID {
 		return nil, fmt.Errorf("cannot transfer to the same account")
 	}
@@ -2941,8 +2946,13 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 			return nil, fmt.Errorf("split transaction cannot also be a top-level transfer")
 		}
 		var subSum int64
-		for _, st := range req.SubTransactions {
-			subSum += st.Amount
+		for i := range req.SubTransactions {
+			subFlag, sfErr := NormalizeFlagColor(req.SubTransactions[i].Flag)
+			if sfErr != nil {
+				return nil, sfErr
+			}
+			req.SubTransactions[i].Flag = subFlag
+			subSum += req.SubTransactions[i].Amount
 		}
 		if subSum != req.Amount {
 			return nil, fmt.Errorf("split sub-transactions sum (%d) does not match transaction amount (%d)", subSum, req.Amount)
@@ -3041,6 +3051,9 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 			FROM transactions WHERE id = ? AND budget_id = ?
 		`, txID, req.BudgetID).Scan(&existingAccID, &existingAmt, &existingCatID, &existingTransferAccID, &existingTransferTxID, &existingFX, &existingFXToBase); err != nil {
 			return nil, fmt.Errorf("transaction not found: %w", err)
+		}
+		if req.AccountID != existingAccID {
+			_, _ = tx.Exec(`UPDATE transactions SET matched_tx_id = '' WHERE budget_id = ? AND (id = ? OR matched_tx_id = ?)`, req.BudgetID, txID, txID)
 		}
 		// Preserve historical frozen fx_rate when editing within the same account currency.
 		var existingAccCur string
@@ -3334,9 +3347,9 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 			if _, err := tx.Exec(`
 				INSERT INTO sub_transactions (
 					id, transaction_id, category_id, amount, amount_minor, decimal_places, base_amount_minor, base_decimal_places,
-					memo, payee_id, transfer_account_id, transfer_transaction_id, exchange_rate, transfer_amount
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			`, stID, txID, subCatID, subAmtMilli, subNativeMinors[idx], srcDP, subBaseMinors[idx], baseDP, st.Memo, subPayeeID, subTransferAccID, subTransferTxID, subFXRate, subTransferAmt); err != nil {
+					memo, flag, payee_id, transfer_account_id, transfer_transaction_id, exchange_rate, transfer_amount
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			`, stID, txID, subCatID, subAmtMilli, subNativeMinors[idx], srcDP, subBaseMinors[idx], baseDP, st.Memo, st.Flag, subPayeeID, subTransferAccID, subTransferTxID, subFXRate, subTransferAmt); err != nil {
 				return nil, err
 			}
 			savedSubs = append(savedSubs, SubTransaction{
@@ -3349,6 +3362,7 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 				BaseAmountMinor:   subBaseMinors[idx],
 				BaseDecimalPlaces: baseDP,
 				Memo:              st.Memo,
+				Flag:              st.Flag,
 				PayeeID:           subPayeeID,
 				PayeeName:         subPayeeName,
 				TransferAccountID: subTransferAccID,
@@ -3566,13 +3580,18 @@ func (v *Vault) DeleteTransaction(budgetID, txID string) error {
 		return err
 	}
 
+	if _, err := tx.Exec(`UPDATE transactions SET matched_tx_id = '' WHERE budget_id = ? AND matched_tx_id = ?`, budgetID, txID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM transactions WHERE id = ? AND budget_id = ?`, txID, budgetID); err != nil {
 		return err
 	}
 	if linkedID != "" {
+		_, _ = tx.Exec(`UPDATE transactions SET matched_tx_id = '' WHERE budget_id = ? AND matched_tx_id = ?`, budgetID, linkedID)
 		_, _ = tx.Exec(`DELETE FROM transactions WHERE id = ? AND budget_id = ?`, linkedID, budgetID)
 	}
 	for _, cid := range subCounterIDs {
+		_, _ = tx.Exec(`UPDATE transactions SET matched_tx_id = '' WHERE budget_id = ? AND matched_tx_id = ?`, budgetID, cid)
 		if _, err := tx.Exec(`DELETE FROM transactions WHERE id = ? AND budget_id = ?`, cid, budgetID); err != nil {
 			return err
 		}

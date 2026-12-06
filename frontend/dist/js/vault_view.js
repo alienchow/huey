@@ -13,8 +13,8 @@ import {
   formatDateTime,
   evaluatePasswordStrength,
 } from './format.js';
-import { showToast, openPromptModal, confirmDialog, CURRENCY_CODES } from './ui.js';
-import { THEMES, getTheme, setTheme } from './theme.js';
+import { showToast, openPromptModal, confirmDialog, CURRENCY_CODES, getTrackedCurrencies } from './ui.js';
+import { THEMES, getTheme, setTheme, getMascotSrc } from './theme.js';
 import { createPayeesPanelController } from './payees_panel.js';
 
 export function createVaultViewController() {
@@ -96,7 +96,7 @@ export function createVaultViewController() {
         }).join('')
       : `
         <div class="empty-inline-box">
-          <img src="assets/huey-mascot.png" alt="Huey" class="empty-mascot-sm" />
+          <img src="${escapeAttr(getMascotSrc())}" alt="Huey" class="empty-mascot-sm" data-huey-mascot />
           <div>
             <div class="empty-inline-title">No legacy budgets detected in default paths</div>
             <div class="empty-inline-desc">Click <strong>Re-scan</strong> or <strong>Browse Folder…</strong> to select a legacy budget folder or a parent folder containing multiple budgets.</div>
@@ -104,9 +104,7 @@ export function createVaultViewController() {
         </div>
       `;
 
-    const allBaseOpts = CURRENCY_CODES.includes(baseCcy)
-      ? CURRENCY_CODES
-      : [baseCcy, ...CURRENCY_CODES];
+    const allBaseOpts = getTrackedCurrencies(fxRates, baseCcy);
     const baseSelectOpts = allBaseOpts
       .map((c) => `<option value="${escapeAttr(c)}" ${c === baseCcy ? 'selected' : ''}>${escapeHtml(c)}</option>`)
       .join('');
@@ -155,13 +153,23 @@ export function createVaultViewController() {
               </td>
               <td class="fx-col-action">
                 ${isBase ? '' : `
-                  <button
-                    type="button"
-                    class="btn btn-secondary btn-sm fx-save-btn"
-                    data-fx-save="${escapeAttr(code)}"
-                    data-testid="fx-rate-save-${escapeAttr(code)}"
-                    disabled
-                  >Save</button>
+                  <div class="fx-action-group">
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn-sm fx-save-btn"
+                      data-fx-save="${escapeAttr(code)}"
+                      data-testid="fx-rate-save-${escapeAttr(code)}"
+                      disabled
+                    >Save</button>
+                    <button
+                      type="button"
+                      class="micro-icon-btn micro-icon-danger fx-remove-btn"
+                      data-fx-remove="${escapeAttr(code)}"
+                      data-testid="fx-rate-remove-${escapeAttr(code)}"
+                      title="Remove ${escapeAttr(code)}"
+                      aria-label="Remove ${escapeAttr(code)}"
+                    >×</button>
+                  </div>
                 `}
               </td>
             </tr>
@@ -221,7 +229,7 @@ export function createVaultViewController() {
                     aria-pressed="${isActive ? 'true' : 'false'}"
                   >
                     <div class="theme-card-top">
-                      <img src="${escapeAttr(t.mascotSrc)}" alt="${escapeAttr(t.name)} Huey" class="theme-card-mascot" data-testid="theme-card-mascot-${escapeAttr(t.id)}" />
+                      <img src="${escapeAttr(t.mascotSrc)}" alt="${escapeAttr(t.name)} Huey" class="theme-card-mascot" data-huey-anim data-testid="theme-card-mascot-${escapeAttr(t.id)}" />
                       <div class="theme-card-swatches" aria-hidden="true">
                         ${t.swatches.map((hex) => `<span class="theme-swatch" style="background: ${escapeAttr(hex)};"></span>`).join('')}
                       </div>
@@ -381,9 +389,31 @@ export function createVaultViewController() {
                     </tbody>
                   </table>
                 </div>
+
+                <form id="fx-add-currency-form" class="fx-add-row" data-testid="fx-add-currency-form" novalidate>
+                  <input
+                    type="text"
+                    id="fx-add-code"
+                    class="input input-sm mono-text fx-add-code-input"
+                    maxlength="3"
+                    placeholder="CAD"
+                    aria-label="Currency code"
+                    data-testid="fx-add-code-input"
+                  />
+                  <input
+                    type="text"
+                    inputmode="decimal"
+                    id="fx-add-rate"
+                    class="input input-sm mono-num fx-add-rate-input"
+                    placeholder="Rate to ${escapeAttr(baseCcy)} (opt.)"
+                    aria-label="Initial exchange rate"
+                    data-testid="fx-add-rate-input"
+                  />
+                  <button type="submit" class="btn btn-secondary btn-sm" id="fx-add-btn" data-testid="fx-add-btn">+ Add</button>
+                </form>
               ` : `
                 <div class="empty-inline-box">
-                  <img src="assets/huey-mascot.png" alt="Huey" class="empty-mascot-sm" />
+                  <img src="${escapeAttr(getMascotSrc())}" alt="Huey" class="empty-mascot-sm" data-huey-mascot />
                   <div>
                     <div class="empty-inline-title">Unified Multi-Currency Ledger not initialized</div>
                     <div class="empty-inline-desc">Import a legacy budget or click <strong>Initialize Ledger</strong> to configure Base Currency &amp; FX rates.</div>
@@ -604,6 +634,74 @@ export function createVaultViewController() {
           showToast(err.message || `Failed to save FX rate for ${ccy}`, 'error');
           btn.disabled = false;
           btn.textContent = 'Save';
+        }
+      });
+    });
+
+    // Add tracked currency
+    const fxAddForm = container.querySelector('#fx-add-currency-form');
+    const fxAddCode = container.querySelector('#fx-add-code');
+    const fxAddRate = container.querySelector('#fx-add-rate');
+    const fxAddBtn = container.querySelector('#fx-add-btn');
+
+    fxAddCode?.addEventListener('input', () => {
+      fxAddCode.classList.remove('input-invalid');
+      fxAddCode.value = fxAddCode.value.replace(/[^a-zA-Z]/g, '').toUpperCase().slice(0, 3);
+    });
+    fxAddRate?.addEventListener('input', () => fxAddRate.classList.remove('input-invalid'));
+
+    fxAddForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!ctx.budget) return;
+      const code = (fxAddCode?.value || '').trim().toUpperCase();
+      if (!/^[A-Z]{3}$/.test(code)) {
+        fxAddCode?.classList.add('input-invalid');
+        showToast('Enter a 3-letter ISO currency code (e.g. CAD)', 'error');
+        fxAddCode?.focus();
+        return;
+      }
+      const rawRate = (fxAddRate?.value || '').replace(/,/g, '.').trim();
+      let rate = 0;
+      if (rawRate !== '') {
+        rate = /^\d+(\.\d+)?$/.test(rawRate) ? Number.parseFloat(rawRate) : NaN;
+        if (!Number.isFinite(rate) || rate <= 0 || rate > 1e9) {
+          fxAddRate?.classList.add('input-invalid');
+          showToast('Enter a valid positive rate or leave blank', 'error');
+          fxAddRate?.focus();
+          return;
+        }
+      }
+      if (fxAddBtn) {
+        fxAddBtn.disabled = true;
+        fxAddBtn.textContent = 'Adding…';
+      }
+      try {
+        await api.addCurrency(ctx.budget.id, code, rate);
+        showToast(`Added currency ${code}`, 'success');
+        await ctx.onFXChanged();
+      } catch (err) {
+        showToast(err.message || `Failed to add ${code}`, 'error');
+        if (fxAddBtn) {
+          fxAddBtn.disabled = false;
+          fxAddBtn.textContent = '+ Add';
+        }
+      }
+    });
+
+    // Remove tracked currency
+    container.querySelectorAll('[data-fx-remove]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!ctx.budget) return;
+        const code = btn.getAttribute('data-fx-remove');
+        if (!code) return;
+        btn.disabled = true;
+        try {
+          await api.removeCurrency(ctx.budget.id, code);
+          showToast(`Removed currency ${code}`, 'info');
+          await ctx.onFXChanged();
+        } catch (err) {
+          showToast(err.message || `Failed to remove ${code}`, 'error');
+          btn.disabled = false;
         }
       });
     });

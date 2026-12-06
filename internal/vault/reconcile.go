@@ -1,0 +1,191 @@
+package vault
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+const (
+	ReconciliationPayeeName   = "Reconciliation Balance Adjustment"
+	ReconciliationDefaultMemo = "Entered automatically by Huey"
+)
+
+// ReconcileAccountRequest configures an atomic account reconciliation against a statement balance.
+type ReconcileAccountRequest struct {
+	BudgetID              string `json:"budgetId"`
+	AccountID             string `json:"accountId"`
+	StatementDate         string `json:"statementDate"`         // YYYY-MM-DD (defaults to today UTC)
+	StatementBalanceMinor int64  `json:"statementBalanceMinor"` // target balance in account currency minor units
+	CategoryID            string `json:"categoryId,omitempty"`  // required when diff != 0 on an on-budget account
+	Memo                  string `json:"memo,omitempty"`        // defaults to "Entered automatically by Huey"
+	CreateAdjustment      bool   `json:"createAdjustment"`
+}
+
+// ReconcileAccountResult summarizes an atomic account reconciliation.
+type ReconcileAccountResult struct {
+	ReconciledCount       int    `json:"reconciledCount"`
+	PreviousClearedMinor  int64  `json:"previousClearedMinor"`
+	StatementBalanceMinor int64  `json:"statementBalanceMinor"`
+	AdjustmentMinor       int64  `json:"adjustmentMinor"`
+	AdjustmentTxID        string `json:"adjustmentTxId,omitempty"`
+}
+
+// ReconcileAccount atomically locks all Cleared transactions on or before StatementDate as Reconciled.
+// If StatementBalanceMinor differs from the Cleared+Reconciled balance on or before StatementDate,
+// it posts a Reconciled "Reconciliation Balance Adjustment" transaction (requiring CreateAdjustment=true
+// and a valid CategoryID for on-budget accounts). Uncleared and future-dated rows remain untouched.
+func (v *Vault) ReconcileAccount(req ReconcileAccountRequest) (*ReconcileAccountResult, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.db == nil {
+		return nil, ErrVaultLocked
+	}
+
+	budgetID := strings.TrimSpace(req.BudgetID)
+	accountID := strings.TrimSpace(req.AccountID)
+	if budgetID == "" || accountID == "" {
+		return nil, fmt.Errorf("budgetId and accountId are required")
+	}
+
+	stmtDate := strings.TrimSpace(req.StatementDate)
+	if stmtDate == "" {
+		stmtDate = time.Now().UTC().Format("2006-01-02")
+	}
+	if len(stmtDate) != 10 {
+		return nil, fmt.Errorf("statementDate must be YYYY-MM-DD")
+	}
+	parsedDate, err := time.Parse("2006-01-02", stmtDate)
+	if err != nil {
+		return nil, fmt.Errorf("invalid statementDate %q: must be YYYY-MM-DD", stmtDate)
+	}
+	if parsedDate.Year() < minBudgetYear || parsedDate.Year() > maxBudgetYear {
+		return nil, fmt.Errorf("statementDate year %d out of supported range (%d..%d)", parsedDate.Year(), minBudgetYear, maxBudgetYear)
+	}
+
+	tx, err := v.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var accName, accCur, baseCur string
+	var onBudgetInt int
+	if err := tx.QueryRow(`
+		SELECT name, currency_code, on_budget
+		FROM accounts
+		WHERE id = ? AND budget_id = ?
+	`, accountID, budgetID).Scan(&accName, &accCur, &onBudgetInt); err != nil {
+		return nil, fmt.Errorf("account not found: %w", err)
+	}
+	onBudget := onBudgetInt != 0
+
+	_ = tx.QueryRow(`SELECT currency_code FROM budgets WHERE id = ?`, budgetID).Scan(&baseCur)
+	if baseCur == "" {
+		baseCur = "USD"
+	}
+	if accCur == "" {
+		accCur = baseCur
+	}
+
+	accDP := CurrencyDecimalPlaces(accCur)
+	maxMinor := MaxMonetaryMilliunits / MinorScaleToMilli(accDP)
+	if req.StatementBalanceMinor < -maxMinor || req.StatementBalanceMinor > maxMinor {
+		return nil, fmt.Errorf("statementBalanceMinor out of supported range")
+	}
+
+	var currentClearedMinor int64
+	if err := tx.QueryRow(`
+		SELECT COALESCE(SUM(amount_minor), 0)
+		FROM transactions
+		WHERE budget_id = ? AND account_id = ?
+		  AND date <= ?
+		  AND lower(cleared) IN ('cleared', 'reconciled')
+	`, budgetID, accountID, stmtDate).Scan(&currentClearedMinor); err != nil {
+		return nil, err
+	}
+
+	diffMinor := req.StatementBalanceMinor - currentClearedMinor
+	if diffMinor < -maxMinor || diffMinor > maxMinor {
+		return nil, fmt.Errorf("reconciliation adjustment amount out of supported range")
+	}
+	adjustmentTxID := ""
+
+	if diffMinor != 0 {
+		if !req.CreateAdjustment {
+			return nil, fmt.Errorf("cleared balance does not match statement balance (difference: %d minor units); set createAdjustment=true to create a balance adjustment", diffMinor)
+		}
+
+		catID := strings.TrimSpace(req.CategoryID)
+		if onBudget {
+			if catID == "" {
+				return nil, fmt.Errorf("categoryId is required for a reconciliation adjustment on an on-budget account")
+			}
+			if catID == CatSplit {
+				return nil, fmt.Errorf("reconciliation adjustment cannot use Split category")
+			}
+			if catID != CatImmediateIncome && catID != CatDeferredIncome {
+				var exists int
+				if err := tx.QueryRow(`SELECT 1 FROM categories WHERE id = ? AND budget_id = ?`, catID, budgetID).Scan(&exists); err != nil {
+					return nil, fmt.Errorf("category %q not found in budget", catID)
+				}
+			}
+		} else {
+			catID = ""
+		}
+
+		memo := strings.TrimSpace(req.Memo)
+		if memo == "" {
+			memo = ReconciliationDefaultMemo
+		}
+
+		payeeID, err := ensurePayeeTx(tx, budgetID, ReconciliationPayeeName)
+		if err != nil {
+			return nil, err
+		}
+
+		baseDP := CurrencyDecimalPlaces(baseCur)
+		fxToBase := LookupRateToBaseTx(tx, accCur, baseCur)
+		amtMilli := MinorToMilli(diffMinor, accDP)
+		baseMinor := ConvertMinorWithRate(diffMinor, accDP, fxToBase, baseDP)
+
+		adjustmentTxID = uuid.NewString()
+		if _, err := tx.Exec(`
+			INSERT INTO transactions (
+				id, budget_id, account_id, date, amount, amount_minor, decimal_places, base_amount_minor, base_decimal_places,
+				payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_transaction_id, exchange_rate, fx_rate, external_id, matched_tx_id
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Reconciled', '', '', '', 1.0, ?, '', '')
+		`, adjustmentTxID, budgetID, accountID, stmtDate, amtMilli, diffMinor, accDP, baseMinor, baseDP, payeeID, catID, memo, fxToBase); err != nil {
+			return nil, err
+		}
+	}
+
+	updRes, err := tx.Exec(`
+		UPDATE transactions
+		SET cleared = 'Reconciled'
+		WHERE budget_id = ? AND account_id = ?
+		  AND date <= ?
+		  AND lower(cleared) = 'cleared'
+	`, budgetID, accountID, stmtDate)
+	if err != nil {
+		return nil, err
+	}
+	reconciledCount := 0
+	if n, err := updRes.RowsAffected(); err == nil {
+		reconciledCount = int(n)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	return &ReconcileAccountResult{
+		ReconciledCount:       reconciledCount,
+		PreviousClearedMinor:  currentClearedMinor,
+		StatementBalanceMinor: req.StatementBalanceMinor,
+		AdjustmentMinor:       diffMinor,
+		AdjustmentTxID:        adjustmentTxID,
+	}, nil
+}

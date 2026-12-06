@@ -33,26 +33,51 @@ function extractPayeeNames(payees) {
   return names;
 }
 
+const TRANSFER_RE = /^Transfer\s*:\s*/i;
+
 function filterPayees(allNames, rawQuery) {
   const q = String(rawQuery || '').trim().toLowerCase();
-  if (!q) return allNames.slice(0, 25);
-
-  const prefix = [];
-  const contains = [];
+  const transfers = [];
+  const regulars = [];
   for (const name of allNames) {
+    if (TRANSFER_RE.test(name)) transfers.push(name);
+    else regulars.push(name);
+  }
+
+  if (!q) {
+    return [...transfers.slice(0, 12), ...regulars.slice(0, 25)].slice(0, 30);
+  }
+
+  const transferPrefix = [];
+  const transferContains = [];
+  for (const name of transfers) {
+    const lower = name.toLowerCase();
+    const accountPart = name.replace(TRANSFER_RE, '').toLowerCase();
+    if (lower.startsWith(q) || accountPart.startsWith(q)) {
+      transferPrefix.push(name);
+    } else if (lower.includes(q)) {
+      transferContains.push(name);
+    }
+  }
+
+  const regPrefix = [];
+  const regContains = [];
+  const budget = Math.max(0, 40 - transferPrefix.length - transferContains.length);
+  for (const name of regulars) {
+    if (regPrefix.length + regContains.length >= budget) break;
     const lower = name.toLowerCase();
     if (lower.startsWith(q)) {
-      prefix.push(name);
+      regPrefix.push(name);
     } else if (lower.includes(q)) {
-      contains.push(name);
+      regContains.push(name);
     }
-    if (prefix.length + contains.length >= 40) break;
   }
-  return [...prefix, ...contains].slice(0, 40);
+  return [...transferPrefix, ...transferContains, ...regPrefix, ...regContains].slice(0, 40);
 }
 
 /**
  * Attaches a theme-aware Payee autocomplete dropdown to an `<input>` element.
+ * `payees` may be an array OR a zero-arg getter function `() => [...]` for dynamic lists.
  */
 export function attachPayeeAutocomplete(inputEl, payees, { onSelect } = {}) {
   if (!inputEl || inputEl.__hueyPayeeACAttached) return;
@@ -62,12 +87,116 @@ export function attachPayeeAutocomplete(inputEl, payees, { onSelect } = {}) {
   inputEl.setAttribute('aria-autocomplete', 'list');
   inputEl.setAttribute('aria-expanded', 'false');
 
-  const allNames = extractPayeeNames(payees);
-  if (allNames.length === 0) return;
+  const getAllNames = () => extractPayeeNames(typeof payees === 'function' ? payees() : payees);
+  if (typeof payees !== 'function' && getAllNames().length === 0) return;
+
+  // Wrap input in zero-layout-shift container for confirmed-selection tag pill
+  let wrapEl = null;
+  let tagSlot = null;
+  if (inputEl.parentNode) {
+    wrapEl = document.createElement('div');
+    wrapEl.className = 'payee-ac-tag-wrap';
+    if (inputEl.classList.contains('payee-merge-target-input')) {
+      wrapEl.classList.add('payee-ac-tag-wrap-inline');
+    }
+    inputEl.parentNode.insertBefore(wrapEl, inputEl);
+    wrapEl.appendChild(inputEl);
+
+    tagSlot = document.createElement('div');
+    tagSlot.className = 'payee-ac-tag-slot';
+    tagSlot.tabIndex = -1;
+    tagSlot.setAttribute('data-testid', 'payee-ac-tag-slot');
+    wrapEl.appendChild(tagSlot);
+  }
 
   let menuEl = null;
   let matches = [];
   let activeIdx = -1;
+  let confirmedValue = null;
+  let suppressNextInputMenu = false;
+  let suppressNextFocusMenu = false;
+
+  const clearConfirmedTag = () => {
+    confirmedValue = null;
+    inputEl.tabIndex = 0;
+    if (wrapEl) wrapEl.classList.remove('is-confirmed');
+    if (tagSlot) {
+      tagSlot.tabIndex = -1;
+      tagSlot.innerHTML = '';
+    }
+  };
+
+  const showConfirmedTag = (val) => {
+    const clean = String(val || '').trim();
+    if (!clean || !wrapEl || !tagSlot) {
+      clearConfirmedTag();
+      return;
+    }
+    confirmedValue = clean;
+    inputEl.tabIndex = -1;
+    tagSlot.tabIndex = 0;
+    const isTransfer = TRANSFER_RE.test(clean);
+    tagSlot.innerHTML = `
+      <span class="payee-ac-tag ${isTransfer ? 'payee-ac-tag-transfer' : ''}" data-testid="payee-ac-tag">
+        ${isTransfer ? '<span class="payee-ac-transfer-icon" aria-hidden="true">⇄</span>' : ''}
+        <span class="payee-ac-tag-text" title="${escapeHtml(clean)}">${escapeHtml(clean)}</span>
+        <button type="button" class="payee-ac-tag-clear" data-testid="payee-ac-tag-clear" aria-label="Clear payee" tabindex="-1">×</button>
+      </span>
+    `;
+    wrapEl.classList.add('is-confirmed');
+  };
+
+  if (tagSlot) {
+    tagSlot.addEventListener('mousedown', (e) => {
+      if (e.target.closest('.payee-ac-tag-clear')) {
+        e.preventDefault();
+        e.stopPropagation();
+        clearConfirmedTag();
+        inputEl.value = '';
+        suppressNextInputMenu = true;
+        inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+        suppressNextInputMenu = false;
+        if (typeof onSelect === 'function') {
+          onSelect('', { via: 'clear' });
+        }
+        suppressNextFocusMenu = true;
+        inputEl.focus();
+        return;
+      }
+      e.preventDefault();
+      clearConfirmedTag();
+      suppressNextFocusMenu = true;
+      inputEl.focus();
+      inputEl.select();
+    });
+
+    tagSlot.addEventListener('keydown', (e) => {
+      if (e.key === 'Backspace' || e.key === 'Delete') {
+        e.preventDefault();
+        clearConfirmedTag();
+        inputEl.value = '';
+        suppressNextInputMenu = true;
+        inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+        suppressNextInputMenu = false;
+        if (typeof onSelect === 'function') {
+          onSelect('', { via: 'clear' });
+        }
+        suppressNextFocusMenu = true;
+        inputEl.focus();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        clearConfirmedTag();
+        inputEl.value = e.key;
+        suppressNextFocusMenu = true;
+        inputEl.focus();
+        inputEl.setSelectionRange?.(1, 1);
+        inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    });
+  }
 
   const positionMenu = () => {
     if (!menuEl) return;
@@ -95,6 +224,12 @@ export function attachPayeeAutocomplete(inputEl, payees, { onSelect } = {}) {
     menuEl.style.width = `${width}px`;
   };
 
+  const onDocMousedown = (e) => {
+    if (!menuEl) return;
+    if (inputEl.contains(e.target) || menuEl.contains(e.target)) return;
+    closeMenu();
+  };
+
   const closeMenu = () => {
     if (!menuEl) return;
     const el = menuEl;
@@ -103,23 +238,31 @@ export function attachPayeeAutocomplete(inputEl, payees, { onSelect } = {}) {
     inputEl.setAttribute('aria-expanded', 'false');
     window.removeEventListener('resize', positionMenu);
     document.removeEventListener('scroll', positionMenu, true);
+    document.removeEventListener('mousedown', onDocMousedown, true);
     el.remove();
     if (activeMenuCleanup === closeMenu) {
       activeMenuCleanup = null;
     }
   };
 
-  const selectValue = (val) => {
+  const selectValue = (val, via = 'click') => {
     inputEl.value = val;
     closeMenu();
+    showConfirmedTag(val);
+    suppressNextInputMenu = true;
     inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+    suppressNextInputMenu = false;
     if (typeof onSelect === 'function') {
-      onSelect(val);
+      onSelect(val, { via });
+    }
+    inputEl.dispatchEvent(new CustomEvent('huey-payee-commit', { bubbles: true, detail: { value: val, via } }));
+    if (tagSlot && confirmedValue !== null && document.activeElement === inputEl) {
+      tagSlot.focus({ preventScroll: true });
     }
   };
 
   const renderMenu = () => {
-    matches = filterPayees(allNames, inputEl.value);
+    matches = filterPayees(getAllNames(), inputEl.value);
     if (matches.length === 0) {
       closeMenu();
       return;
@@ -136,19 +279,23 @@ export function attachPayeeAutocomplete(inputEl, payees, { onSelect } = {}) {
       inputEl.setAttribute('aria-expanded', 'true');
       window.addEventListener('resize', positionMenu);
       document.addEventListener('scroll', positionMenu, true);
+      document.addEventListener('mousedown', onDocMousedown, true);
       activeMenuCleanup = closeMenu;
     }
 
-    menuEl.innerHTML = matches.map((name, idx) => `
-      <button
-        type="button"
-        role="option"
-        aria-selected="${idx === activeIdx ? 'true' : 'false'}"
-        class="payee-ac-item ${idx === activeIdx ? 'active' : ''}"
-        data-ac-idx="${idx}"
-        data-testid="payee-ac-item-${idx}"
-      >${escapeHtml(name)}</button>
-    `).join('');
+    menuEl.innerHTML = matches.map((name, idx) => {
+      const isTransfer = TRANSFER_RE.test(name);
+      return `
+        <button
+          type="button"
+          role="option"
+          aria-selected="${idx === activeIdx ? 'true' : 'false'}"
+          class="payee-ac-item ${isTransfer ? 'payee-ac-item-transfer' : ''} ${idx === activeIdx ? 'active' : ''}"
+          data-ac-idx="${idx}"
+          data-testid="payee-ac-item-${idx}"
+        >${isTransfer ? '<span class="payee-ac-transfer-icon" aria-hidden="true">⇄</span>' : ''}<span>${escapeHtml(name)}</span></button>
+      `;
+    }).join('');
 
     menuEl.querySelectorAll('[data-ac-idx]').forEach((btn) => {
       btn.addEventListener('mousedown', (ev) => {
@@ -165,11 +312,18 @@ export function attachPayeeAutocomplete(inputEl, payees, { onSelect } = {}) {
   };
 
   inputEl.addEventListener('focus', () => {
+    if (confirmedValue !== null) return;
+    if (suppressNextFocusMenu) {
+      suppressNextFocusMenu = false;
+      return;
+    }
     activeIdx = -1;
     renderMenu();
   });
 
   inputEl.addEventListener('input', () => {
+    if (suppressNextInputMenu) return;
+    if (confirmedValue !== null) clearConfirmedTag();
     activeIdx = -1;
     renderMenu();
   });
@@ -180,7 +334,7 @@ export function attachPayeeAutocomplete(inputEl, payees, { onSelect } = {}) {
 
   inputEl.addEventListener('keydown', (e) => {
     if (!menuEl) {
-      if (e.key === 'ArrowDown' && allNames.length > 0) {
+      if (e.key === 'ArrowDown' && getAllNames().length > 0) {
         e.preventDefault();
         activeIdx = 0;
         renderMenu();
@@ -197,10 +351,20 @@ export function attachPayeeAutocomplete(inputEl, payees, { onSelect } = {}) {
         activeIdx = activeIdx <= 0 ? matches.length - 1 : activeIdx - 1;
         renderMenu();
       }
-    } else if (e.key === 'Enter' && activeIdx >= 0 && matches[activeIdx]) {
-      e.preventDefault();
-      e.stopPropagation();
-      selectValue(matches[activeIdx]);
+    } else if (e.key === 'Enter') {
+      if (activeIdx >= 0 && matches[activeIdx]) {
+        e.preventDefault();
+        e.stopPropagation();
+        selectValue(matches[activeIdx], 'enter');
+      } else {
+        closeMenu();
+      }
+    } else if (e.key === 'Tab') {
+      if (activeIdx >= 0 && matches[activeIdx]) {
+        selectValue(matches[activeIdx]);
+      } else {
+        closeMenu();
+      }
     } else if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
