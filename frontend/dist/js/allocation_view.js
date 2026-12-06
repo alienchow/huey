@@ -12,6 +12,7 @@
  */
 
 import { api } from './api.js';
+import { formatScaledUnits, formatMinorToBase } from './assets_view.js';
 import {
   escapeHtml,
   escapeAttr,
@@ -848,7 +849,15 @@ export function createAllocationViewController() {
       : '';
 
     // Unlinked / Budget Category Cash Reserves Card
-    const unlinkedHoldings = Array.isArray(data.unlinkedHoldings) ? data.unlinkedHoldings : [];
+    const seenUnlinked = new Set();
+    const unlinkedHoldings = [
+      ...(Array.isArray(data.unlinkedHoldings) ? data.unlinkedHoldings : []),
+      ...classes.flatMap((c) => (c.holdings || []).filter((h) => h.valuationMode === 'category_available')),
+    ].filter((h) => {
+      if (!h?.id || seenUnlinked.has(h.id)) return false;
+      seenUnlinked.add(h.id);
+      return true;
+    });
     const unlinkedCardHtml = (unlinkedHoldings.length > 0 || (editingHoldingForm && editingHoldingForm.accountId === ''))
       ? renderUnlinkedCardHtml(unlinkedHoldings, classes, baseCcy, baseDP)
       : '';
@@ -1044,6 +1053,97 @@ export function createAllocationViewController() {
           <div class="panel-body alloc-accounts-grid">
             ${unlinkedCardHtml}
             ${accountCardsHtml}
+          </div>
+        </section>
+
+        <!-- Position-Driven Allocation & Category Links (Schema v18) -->
+        <section class="panel-card" data-testid="alloc-positions-card">
+          <div class="panel-header">
+            <h2 class="panel-title">Positions &amp; Category Links</h2>
+            <span class="mono-meta">${(ctx.positions || []).filter((p) => !p.hidden && p.inAllocation).length} OF ${(ctx.positions || []).filter((p) => !p.hidden).length} IN ALLOCATION</span>
+          </div>
+          <div class="panel-body">
+            <table class="swiss-table alloc-positions-table" data-testid="alloc-positions-table">
+              <thead>
+                <tr>
+                  <th class="col-select">INCL</th>
+                  <th>ACCOUNT</th>
+                  <th>ASSET</th>
+                  <th class="col-num">UNITS</th>
+                  <th class="col-num">VALUE (${escapeHtml(baseCcy)})</th>
+                  <th>ASSET CLASS</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${(ctx.positions || []).filter((p) => !p.hidden).map((p) => {
+                  const overrideId = p.assetClassOverrideId || '';
+                  const inheritedCls = classes.find((c) => c.id === p.effectiveAssetClassId);
+                  const defaultLabel = inheritedCls ? `${inheritedCls.name} (Default)` : 'Default';
+                  return `
+                    <tr data-testid="alloc-pos-row-${escapeAttr(p.id)}">
+                      <td class="col-select">
+                        <input
+                          type="checkbox"
+                          class="tx-select-cb"
+                          data-pos-alloc-toggle="${escapeAttr(p.id)}"
+                          data-testid="alloc-pos-toggle-${escapeAttr(p.id)}"
+                          aria-label="Include ${escapeAttr(p.accountName)} ${escapeAttr(p.assetCode)} in allocation"
+                          ${p.inAllocation ? 'checked' : ''}
+                        />
+                      </td>
+                      <td>${escapeHtml(p.accountName)}</td>
+                      <td>
+                        <button type="button" class="link-btn mono-text" data-jump-asset="${escapeAttr(p.assetId)}" data-testid="alloc-pos-asset-${escapeAttr(p.assetCode)}">${escapeHtml(p.assetCode)}</button>
+                      </td>
+                      <td class="col-num tabular-num">${escapeHtml(formatScaledUnits(p.quantityScaled, p.precision))}</td>
+                      <td class="col-num tabular-num">${escapeHtml(formatMinorToBase(p.marketValueBaseMinor, baseCcy))}</td>
+                      <td>
+                        <select class="select select-xs" data-pos-class-select="${escapeAttr(p.id)}" data-testid="alloc-pos-class-${escapeAttr(p.id)}" aria-label="Asset class for ${escapeAttr(p.assetCode)}">
+                          <option value="">${escapeHtml(defaultLabel)}</option>
+                          ${classes.map((c) => `<option value="${escapeAttr(c.id)}" ${overrideId === c.id ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}
+                        </select>
+                      </td>
+                    </tr>
+                  `;
+                }).join('') || '<tr><td colspan="6" class="table-empty-cell">No active positions.</td></tr>'}
+              </tbody>
+            </table>
+
+            <div class="alloc-cat-links-bar" data-testid="alloc-cat-links-section">
+              <div class="micro-label">LINK BUDGET CATEGORY TO ASSET CLASS</div>
+              <div class="alloc-cat-link-controls">
+                <select id="alloc-link-cat-select" class="select select-sm" data-testid="alloc-link-cat-select" aria-label="Budget category">
+                  <option value="">— Select Budget Category —</option>
+                  ${(ctx.categoryGroups || []).map((g) => `
+                    <optgroup label="${escapeAttr(g.name)}">
+                      ${(g.categories || []).filter((c) => !c.hidden).map((c) => `<option value="${escapeAttr(c.id)}">${escapeHtml(c.name)}</option>`).join('')}
+                    </optgroup>
+                  `).join('')}
+                </select>
+                <select id="alloc-link-class-select" class="select select-sm" data-testid="alloc-link-class-select" aria-label="Target asset class">
+                  <option value="">— Select Asset Class —</option>
+                  ${classes.map((c) => `<option value="${escapeAttr(c.id)}">${escapeHtml(c.name)}</option>`).join('')}
+                </select>
+                <button type="button" class="btn btn-primary btn-sm" id="alloc-link-cat-btn" data-testid="alloc-link-cat-btn">Link Category</button>
+              </div>
+              ${(() => {
+                const linkedCats = classes
+                  .flatMap((c) => (c.holdings || [])
+                    .filter((h) => h.valuationMode === 'category_available' && h.categoryId)
+                    .map((h) => ({ id: h.categoryId, name: h.categoryName || h.name, className: c.name })));
+                if (linkedCats.length === 0) return '';
+                return `
+                  <div class="alloc-linked-cats-list" data-testid="alloc-linked-cats-list">
+                    ${linkedCats.map((c) => `
+                        <span class="alloc-linked-cat-pill" data-testid="alloc-linked-cat-${escapeAttr(c.id)}">
+                          <span>${escapeHtml(c.name)} → <strong>${escapeHtml(c.className || 'Class')}</strong></span>
+                          <button type="button" class="alloc-unlink-cat-btn" data-unlink-cat="${escapeAttr(c.id)}" data-testid="alloc-unlink-cat-${escapeAttr(c.id)}" aria-label="Unlink ${escapeAttr(c.name)}">×</button>
+                        </span>
+                    `).join('')}
+                  </div>
+                `;
+              })()}
+            </div>
           </div>
         </section>
       </div>
@@ -1729,6 +1829,76 @@ export function createAllocationViewController() {
     container.querySelector('#alloc-show-onbudget')?.addEventListener('change', (e) => {
       showOnBudgetAccounts = Boolean(e.target.checked);
       draw(container, data, ctx);
+    });
+
+    // Position-driven in_allocation toggle
+    container.querySelectorAll('[data-pos-alloc-toggle]').forEach((cb) => {
+      cb.addEventListener('change', async () => {
+        const positionId = cb.getAttribute('data-pos-alloc-toggle');
+        if (!positionId) return;
+        cb.disabled = true;
+        try {
+          await api.updatePosition({ budgetId: budget.id, positionId, inAllocation: Boolean(cb.checked) });
+          await ctx.onDataMutated?.();
+        } catch (err) {
+          showToast(err.message || 'Failed to update position allocation', 'error');
+          cb.checked = !cb.checked;
+          cb.disabled = false;
+        }
+      });
+    });
+
+    // Per-position asset class override
+    container.querySelectorAll('[data-pos-class-select]').forEach((sel) => {
+      sel.addEventListener('change', async () => {
+        const positionId = sel.getAttribute('data-pos-class-select');
+        if (!positionId) return;
+        try {
+          await api.updatePosition({ budgetId: budget.id, positionId, assetClassOverrideId: sel.value || '' });
+          await ctx.onDataMutated?.();
+        } catch (err) {
+          showToast(err.message || 'Failed to update position asset class', 'error');
+        }
+      });
+    });
+
+    // Jump to Assets view to edit asset price/class
+    container.querySelectorAll('[data-jump-asset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const assetId = btn.getAttribute('data-jump-asset');
+        if (assetId) ctx.onNavigateToAsset?.(assetId);
+      });
+    });
+
+    // Link Budget Category -> Asset Class
+    container.querySelector('#alloc-link-cat-btn')?.addEventListener('click', async () => {
+      const catId = container.querySelector('#alloc-link-cat-select')?.value || '';
+      const clsId = container.querySelector('#alloc-link-class-select')?.value || '';
+      if (!catId || !clsId) {
+        showToast('Select both a budget category and an asset class', 'error');
+        return;
+      }
+      try {
+        await api.setCategoryAllocationAssetClass(budget.id, catId, clsId);
+        showToast('Linked budget category to asset class', 'success');
+        await ctx.onDataMutated?.();
+      } catch (err) {
+        showToast(err.message || 'Failed to link category', 'error');
+      }
+    });
+
+    container.querySelectorAll('[data-unlink-cat]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const catId = btn.getAttribute('data-unlink-cat');
+        if (!catId) return;
+        try {
+          await api.setCategoryAllocationAssetClass(budget.id, catId, '');
+          showToast('Unlinked budget category', 'info');
+          await ctx.onDataMutated?.();
+        } catch (err) {
+          showToast(err.message || 'Failed to unlink category', 'error');
+        }
+      });
     });
 
     // Refresh All Holding Prices

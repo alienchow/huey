@@ -66,12 +66,24 @@ export function CreateMasterCategory(arg1, arg2) {
   return window['go']['main']['App']['CreateMasterCategory'](arg1, arg2);
 }
 
+export function CreatePosition(arg1) {
+  return window['go']['main']['App']['CreatePosition'](arg1);
+}
+
+export function CreateTradeOrConvert(arg1) {
+  return window['go']['main']['App']['CreateTradeOrConvert'](arg1);
+}
+
 export function CreateVault(arg1, arg2) {
   return window['go']['main']['App']['CreateVault'](arg1, arg2);
 }
 
 export function DeleteAccount(arg1, arg2) {
   return window['go']['main']['App']['DeleteAccount'](arg1, arg2);
+}
+
+export function DeleteAsset(arg1, arg2) {
+  return window['go']['main']['App']['DeleteAsset'](arg1, arg2);
 }
 
 export function DeleteAssetClass(arg1, arg2) {
@@ -100,6 +112,10 @@ export function DeleteImportParser(arg1, arg2) {
 
 export function DeleteInvestmentHolding(arg1, arg2) {
   return window['go']['main']['App']['DeleteInvestmentHolding'](arg1, arg2);
+}
+
+export function DeletePosition(arg1, arg2) {
+  return window['go']['main']['App']['DeletePosition'](arg1, arg2);
 }
 
 export function DeletePriceFetcher(arg1, arg2) {
@@ -154,8 +170,20 @@ export function GetAssetAllocation(arg1, arg2) {
   return window['go']['main']['App']['GetAssetAllocation'](arg1, arg2);
 }
 
+export function GetAssetPriceHistory(arg1, arg2, arg3) {
+  return window['go']['main']['App']['GetAssetPriceHistory'](arg1, arg2, arg3);
+}
+
+export function GetAssets(arg1) {
+  return window['go']['main']['App']['GetAssets'](arg1);
+}
+
 export function GetBudgetMonth(arg1, arg2) {
   return window['go']['main']['App']['GetBudgetMonth'](arg1, arg2);
+}
+
+export function GetPositions(arg1) {
+  return window['go']['main']['App']['GetPositions'](arg1);
 }
 
 export function GetReport(arg1, arg2, arg3) {
@@ -226,6 +254,10 @@ export function ListTransactions(arg1, arg2, arg3, arg4, arg5, arg6) {
   return window['go']['main']['App']['ListTransactions'](arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
+export function ListTransactionsFiltered(arg1) {
+  return window['go']['main']['App']['ListTransactionsFiltered'](arg1);
+}
+
 export function LockVault() {
   return window['go']['main']['App']['LockVault']();
 }
@@ -262,6 +294,14 @@ export function ReconcileAccount(arg1) {
   return window['go']['main']['App']['ReconcileAccount'](arg1);
 }
 
+export function ReconcilePosition(arg1) {
+  return window['go']['main']['App']['ReconcilePosition'](arg1);
+}
+
+export function RefreshAllPricesAndFX(arg1) {
+  return window['go']['main']['App']['RefreshAllPricesAndFX'](arg1);
+}
+
 export function RefreshFXRates() {
   return window['go']['main']['App']['RefreshFXRates']();
 }
@@ -294,8 +334,16 @@ export function RestoreBackupSnapshot(arg1) {
   return window['go']['main']['App']['RestoreBackupSnapshot'](arg1);
 }
 
+export function RevaluePositionToMarket(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['RevaluePositionToMarket'](arg1, arg2, arg3, arg4);
+}
+
 export function SaveAllocationTargets(arg1, arg2, arg3, arg4, arg5) {
   return window['go']['main']['App']['SaveAllocationTargets'](arg1, arg2, arg3, arg4, arg5);
+}
+
+export function SaveAsset(arg1) {
+  return window['go']['main']['App']['SaveAsset'](arg1);
 }
 
 export function SaveAssetClass(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8) {
@@ -336,6 +384,10 @@ export function SetAccountAllocationMode(arg1, arg2, arg3) {
 
 export function SetBaseCurrency(arg1) {
   return window['go']['main']['App']['SetBaseCurrency'](arg1);
+}
+
+export function SetCategoryAllocationAssetClass(arg1, arg2, arg3) {
+  return window['go']['main']['App']['SetCategoryAllocationAssetClass'](arg1, arg2, arg3);
 }
 
 export function SetCategoryAutofill(arg1, arg2, arg3, arg4, arg5) {
@@ -402,6 +454,14 @@ export function UpdateMasterCategory(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['UpdateMasterCategory'](arg1, arg2, arg3, arg4);
 }
 
+export function UpdatePosition(arg1) {
+  return window['go']['main']['App']['UpdatePosition'](arg1);
+}
+
 export function UpdateTransactionFXRate(arg1, arg2) {
   return window['go']['main']['App']['UpdateTransactionFXRate'](arg1, arg2);
+}
+
+export function UpsertAssetPrice(arg1, arg2, arg3, arg4, arg5, arg6) {
+  return window['go']['main']['App']['UpsertAssetPrice'](arg1, arg2, arg3, arg4, arg5, arg6);
 }

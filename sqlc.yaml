@@ -1,0 +1,11 @@
+version: "2"
+sql:
+  - engine: "sqlite"
+    schema: "internal/vault/sql/schema.sql"
+    queries: "internal/vault/sql/queries"
+    gen:
+      go:
+        package: "sqlcdb"
+        out: "internal/vault/sqlcdb"
+        sql_package: "database/sql"
+        emit_empty_slices: true

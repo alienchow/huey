@@ -167,18 +167,7 @@ func (v *Vault) RefreshLiveFXRatesWith(ctx context.Context, client *http.Client,
 			tracked[cc] = true
 		}
 	}
-	if rows, qerr := v.db.Query(`SELECT DISTINCT currency_code FROM investment_holdings`); qerr == nil {
-		for rows.Next() {
-			var cc string
-			if rows.Scan(&cc) == nil {
-				if n, nerr := NormalizeCurrencyCode(cc); nerr == nil {
-					tracked[n] = true
-				}
-			}
-		}
-		rows.Close()
-	}
-	if rows, qerr := v.db.Query(`SELECT DISTINCT currency_code FROM accounts`); qerr == nil {
+	if rows, qerr := v.db.Query(`SELECT DISTINCT quote_currency FROM assets WHERE quote_currency != ''`); qerr == nil {
 		for rows.Next() {
 			var cc string
 			if rows.Scan(&cc) == nil {
@@ -227,6 +216,14 @@ func (v *Vault) RefreshLiveFXRatesWith(ctx context.Context, client *http.Client,
 			return err
 		}
 
+		today := time.Now().Format("2006-01-02")
+		_, _ = tx.Exec(`
+			INSERT OR REPLACE INTO asset_prices (asset_id, date, price_micros, rate, quote_currency, source, updated_at)
+			SELECT id, ?, 1000000, 1.0, ?, 'live', ?
+			FROM assets
+			WHERE kind = 'cash' AND upper(code) = ?
+		`, today, normBase, now, normBase)
+
 		for cc := range tracked {
 			if cc == normBase {
 				continue
@@ -244,6 +241,12 @@ func (v *Vault) RefreshLiveFXRatesWith(ctx context.Context, client *http.Client,
 			`, cc, rateToBase, now); err != nil {
 				return err
 			}
+			_, _ = tx.Exec(`
+				INSERT OR REPLACE INTO asset_prices (asset_id, date, price_micros, rate, quote_currency, source, updated_at)
+				SELECT id, ?, 1000000, ?, ?, 'live', ?
+				FROM assets
+				WHERE kind = 'cash' AND upper(code) = ?
+			`, today, rateToBase, normBase, now, cc)
 		}
 		if latestRates, lerr := LoadFXRatesMap(tx, normBase); lerr == nil {
 			if err := resetCanonicalFXFromRates(tx, tx, normBase, latestRates, fetched); err != nil {

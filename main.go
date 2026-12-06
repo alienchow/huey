@@ -1900,6 +1900,229 @@ func dispatchRPC(app *App, method string, args []json.RawMessage) (any, int, err
 		}
 		return nil, http.StatusBadRequest, app.SetSubTransactionFlag(bid, subTxID, flagVal)
 
+	case "GetAssets":
+		if len(args) != 1 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 1, len(args))
+		}
+		bid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		res, err := app.GetAssets(bid)
+		return res, http.StatusBadRequest, err
+
+	case "SaveAsset":
+		if len(args) != 1 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 1, len(args))
+		}
+		req, err := decodeArg[vault.SaveAssetRequest](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		res, err := app.SaveAsset(req)
+		return res, http.StatusBadRequest, err
+
+	case "DeleteAsset":
+		if len(args) != 2 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 2, len(args))
+		}
+		bid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		aid, err := decodeArg[string](args, 1)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		return nil, http.StatusBadRequest, app.DeleteAsset(bid, aid)
+
+	case "RefreshAllPricesAndFX":
+		if len(args) != 1 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 1, len(args))
+		}
+		bid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		res, err := app.RefreshAllPricesAndFX(bid)
+		return res, http.StatusBadRequest, err
+
+	case "GetAssetPriceHistory":
+		if len(args) != 2 && len(args) != 3 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 3, len(args))
+		}
+		bid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		aid, err := decodeArg[string](args, 1)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		limit := 0
+		if len(args) == 3 {
+			limit, err = decodeArg[int](args, 2)
+			if err != nil {
+				return nil, http.StatusBadRequest, err
+			}
+		}
+		res, err := app.GetAssetPriceHistory(bid, aid, limit)
+		return res, http.StatusBadRequest, err
+
+	case "UpsertAssetPrice":
+		if len(args) != 6 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 6, len(args))
+		}
+		bid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		aid, err := decodeArg[string](args, 1)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		date, err := decodeArg[string](args, 2)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		priceMicros, err := decodeArg[int64](args, 3)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		rate, err := decodeArg[float64](args, 4)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		quoteCur, err := decodeArg[string](args, 5)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		return nil, http.StatusBadRequest, app.UpsertAssetPrice(bid, aid, date, priceMicros, rate, quoteCur)
+
+	case "GetPositions":
+		if len(args) != 1 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 1, len(args))
+		}
+		bid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		res, err := app.GetPositions(bid)
+		return res, http.StatusBadRequest, err
+
+	case "CreatePosition":
+		if len(args) != 1 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 1, len(args))
+		}
+		req, err := decodeArg[vault.CreatePositionRequest](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		res, err := app.CreatePosition(req)
+		return res, http.StatusBadRequest, err
+
+	case "UpdatePosition":
+		if len(args) != 1 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 1, len(args))
+		}
+		req, err := decodeArg[vault.UpdatePositionRequest](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		res, err := app.UpdatePosition(req)
+		return res, http.StatusBadRequest, err
+
+	case "DeletePosition":
+		if len(args) != 2 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 2, len(args))
+		}
+		bid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		pid, err := decodeArg[string](args, 1)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		return nil, http.StatusBadRequest, app.DeletePosition(bid, pid)
+
+	case "ReconcilePosition":
+		if len(args) != 1 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 1, len(args))
+		}
+		req, err := decodeArg[vault.ReconcilePositionRequest](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		res, err := app.ReconcilePosition(req)
+		return res, http.StatusBadRequest, err
+
+	case "RevaluePositionToMarket":
+		if len(args) != 3 && len(args) != 4 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 4, len(args))
+		}
+		bid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		pid, err := decodeArg[string](args, 1)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		date, err := decodeArg[string](args, 2)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		memo := ""
+		if len(args) == 4 {
+			memo, err = decodeArg[string](args, 3)
+			if err != nil {
+				return nil, http.StatusBadRequest, err
+			}
+		}
+		res, err := app.RevaluePositionToMarket(bid, pid, date, memo)
+		return res, http.StatusBadRequest, err
+
+	case "CreateTradeOrConvert":
+		if len(args) != 1 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 1, len(args))
+		}
+		req, err := decodeArg[vault.TradeOrConvertRequest](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		res, err := app.CreateTradeOrConvert(req)
+		return res, http.StatusBadRequest, err
+
+	case "ListTransactionsFiltered":
+		if len(args) != 1 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 1, len(args))
+		}
+		req, err := decodeArg[vault.TransactionFilterRequest](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		res, err := app.ListTransactionsFiltered(req)
+		return res, http.StatusBadRequest, err
+
+	case "SetCategoryAllocationAssetClass":
+		if len(args) != 3 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 3, len(args))
+		}
+		bid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		cid, err := decodeArg[string](args, 1)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		acid, err := decodeArg[string](args, 2)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		return nil, http.StatusBadRequest, app.SetCategoryAllocationAssetClass(bid, cid, acid)
+
 	default:
 		return nil, http.StatusNotFound, fmt.Errorf("unknown RPC method %q", method)
 	}

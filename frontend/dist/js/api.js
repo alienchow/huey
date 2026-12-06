@@ -248,4 +248,38 @@ export const api = {
     callRPC('ReorderPlugin', budgetID, pluginType, pluginID, targetIndex),
   sortPlugins: (budgetID, pluginType, direction) =>
     callRPC('SortPlugins', budgetID, pluginType, direction),
+
+  // Multi-Asset Unified Ledger (Schema v18)
+  getAssets: (budgetID) =>
+    callRPC('GetAssets', budgetID),
+  saveAsset: (req) =>
+    callRPC('SaveAsset', req),
+  deleteAsset: (budgetID, assetID) =>
+    callRPC('DeleteAsset', budgetID, assetID),
+  refreshAllPricesAndFX: (budgetID) =>
+    callRPC('RefreshAllPricesAndFX', budgetID),
+  getAssetPriceHistory: (budgetID, assetID, limit = 100) =>
+    callRPC('GetAssetPriceHistory', budgetID, assetID, limit),
+  upsertAssetPrice: (budgetID, assetID, date, priceMicros, rate, quoteCurrency) =>
+    callRPC('UpsertAssetPrice', budgetID, assetID, date, priceMicros, rate, quoteCurrency),
+
+  getPositions: (budgetID) =>
+    callRPC('GetPositions', budgetID),
+  createPosition: (req) =>
+    callRPC('CreatePosition', req),
+  updatePosition: (req) =>
+    callRPC('UpdatePosition', req),
+  deletePosition: (budgetID, positionID) =>
+    callRPC('DeletePosition', budgetID, positionID),
+  reconcilePosition: (req) =>
+    callRPC('ReconcilePosition', req),
+  revaluePositionToMarket: (budgetID, positionID, date, memo = '') =>
+    callRPC('RevaluePositionToMarket', budgetID, positionID, date, memo),
+
+  createTradeOrConvert: (req) =>
+    callRPC('CreateTradeOrConvert', req),
+  listTransactionsFiltered: (req) =>
+    callRPC('ListTransactionsFiltered', req),
+  setCategoryAllocationAssetClass: (budgetID, categoryID, assetClassID) =>
+    callRPC('SetCategoryAllocationAssetClass', budgetID, categoryID, assetClassID),
 };

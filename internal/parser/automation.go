@@ -26,15 +26,20 @@ var (
 
 // AutomationTxInput is the transaction snapshot passed to Starlark automation hooks as `tx`.
 type AutomationTxInput struct {
-	ID         string
-	Date       string
-	Payee      string
-	Account    string
-	Category   string
-	Memo       string
-	Amount     float64
-	Cleared    string
-	IsTransfer bool
+	ID              string
+	Date            string
+	Payee           string
+	Account         string
+	Category        string
+	Memo            string
+	Amount          float64
+	Cleared         string
+	IsTransfer      bool
+	PositionID      string
+	AssetCode       string
+	AssetKind       string
+	QuantityScaled  int64
+	UnitPriceMicros int64
 }
 
 // AutomationPatch holds optional field mutations returned by a Starlark automation hook.
@@ -231,7 +236,7 @@ func (c *CompiledAutomationHook) Run(input AutomationTxInput, opts RunOptions) (
 		return nil, fmt.Errorf("hook entry point must be a callable function")
 	}
 
-	txDict := starlark.NewDict(9)
+	txDict := starlark.NewDict(14)
 	_ = txDict.SetKey(starlark.String("id"), starlark.String(input.ID))
 	_ = txDict.SetKey(starlark.String("date"), starlark.String(input.Date))
 	_ = txDict.SetKey(starlark.String("payee"), starlark.String(input.Payee))
@@ -241,6 +246,11 @@ func (c *CompiledAutomationHook) Run(input AutomationTxInput, opts RunOptions) (
 	_ = txDict.SetKey(starlark.String("amount"), starlark.Float(input.Amount))
 	_ = txDict.SetKey(starlark.String("cleared"), starlark.String(input.Cleared))
 	_ = txDict.SetKey(starlark.String("is_transfer"), starlark.Bool(input.IsTransfer))
+	_ = txDict.SetKey(starlark.String("position_id"), starlark.String(input.PositionID))
+	_ = txDict.SetKey(starlark.String("asset_code"), starlark.String(input.AssetCode))
+	_ = txDict.SetKey(starlark.String("asset_kind"), starlark.String(input.AssetKind))
+	_ = txDict.SetKey(starlark.String("quantity_scaled"), starlark.MakeInt64(input.QuantityScaled))
+	_ = txDict.SetKey(starlark.String("unit_price_micros"), starlark.MakeInt64(input.UnitPriceMicros))
 	txDict.Freeze()
 
 	retVal, err := starlark.Call(thread, fn, starlark.Tuple{txDict}, nil)

@@ -20,6 +20,7 @@ import {
   accountTypeLabel,
   isNegativeCents,
   snapZeroCents,
+  currencyDecimalPlaces,
 } from './format.js';
 import { openModal, confirmDialog, showToast, openAccountModal } from './ui.js';
 import { getMascotSrc } from './theme.js';
@@ -41,6 +42,21 @@ import {
   attachPayeeAutocomplete,
   closeActivePayeeAutocomplete,
 } from './payee_autocomplete.js';
+import {
+  formatScaledUnits,
+  formatPriceMicros,
+  formatMinorToBase,
+  minorToMilliunits,
+} from './assets_view.js';
+import {
+  openAddPositionModal,
+  openTradeOrConvertModal,
+  openReconcilePositionModal,
+  openRevalueToMarketModal,
+  openEditPositionModal,
+  openSecurityTxModal,
+  parseDecimalToScaled,
+} from './position_modals.js';
 
 const CAT_IMMEDIATE_INCOME = 'Category/__ImmediateIncome__';
 const CAT_DEFERRED_INCOME = 'Category/__DeferredIncome__';
@@ -49,6 +65,7 @@ const RECONCILED_LOCK_SVG = `<svg class="clr-lock-svg" viewBox="0 0 24 24" fill=
 const STORAGE_KEY_REGISTER_COL_WIDTHS = 'huey_register_col_widths';
 const REGISTER_COL_MIN_WIDTHS = {
   date: 90,
+  asset: 64,
   account: 100,
   payee: 100,
   category: 100,
@@ -133,6 +150,8 @@ function sortRegisterTransactions(txs, { key = 'date', dir = 'desc' } = {}) {
       diff = String(a.date || '').localeCompare(String(b.date || ''));
     } else if (key === 'account') {
       diff = cmpStr(a.accountName, b.accountName);
+    } else if (key === 'asset') {
+      diff = cmpStr(a.assetCode || a.accountCurrency, b.assetCode || b.accountCurrency);
     } else if (key === 'payee') {
       diff = cmpStr(a.payeeName, b.payeeName);
     } else if (key === 'category') {
@@ -145,6 +164,19 @@ function sortRegisterTransactions(txs, { key = 'date', dir = 'desc' } = {}) {
       diff = cmpStr(catLabel(a), catLabel(b));
     } else if (key === 'memo') {
       diff = cmpStr(a.memo, b.memo);
+    } else if (key === 'units') {
+      diff = Number(a.quantityScaled || 0) - Number(b.quantityScaled || 0);
+    } else if (key === 'unitPrice') {
+      diff = Number(a.unitPriceMicros || 0) - Number(b.unitPriceMicros || 0);
+    } else if (key === 'value') {
+      const secVal = (t) => {
+        if (Number(t.quantityScaled || 0) === 0 && Number(t.baseAmountMinor || 0) !== 0) {
+          return Number(t.baseAmountMinor || 0);
+        }
+        const scale = Math.pow(10, t.assetPrecision ?? 4);
+        return (Number(t.quantityScaled || 0) / scale) * (Number(t.unitPriceMicros || 0) / 1e6);
+      };
+      diff = secVal(a) - secVal(b);
     } else if (key === 'amount') {
       const amA = typeof a.amount === 'number' ? a.amount : (a.amountMinor || 0);
       const amB = typeof b.amount === 'number' ? b.amount : (b.amountMinor || 0);
@@ -177,6 +209,17 @@ function resolveTransferTargetFromPayee(payeeName, accountsList, sourceAccountId
   ) || null;
 }
 
+function transferNeedsCategoryByScope(positionsList, srcPosId, srcAcc, targetPosId, targetAcc) {
+  const posList = Array.isArray(positionsList) ? positionsList : [];
+  const srcPos = srcPosId ? (posList.find((p) => p.id === srcPosId) || null) : null;
+  const targetPos = targetPosId ? (posList.find((p) => p.id === targetPosId) || null) : null;
+  if (!srcPos && !srcAcc) return false;
+  if (!targetPos && !targetAcc) return false;
+  const srcOnBudget = srcPos ? Boolean(srcPos.onBudget) : Boolean(srcAcc?.onBudget);
+  const targetOnBudget = targetPos ? Boolean(targetPos.onBudget) : Boolean(targetAcc?.onBudget);
+  return srcOnBudget !== targetOnBudget;
+}
+
 function buildInlinePayeeOptions(payees, accountsList, sourceAccountId) {
   const transferNames = (accountsList || [])
     .filter((a) => a.id !== sourceAccountId && !a.hidden && a.name)
@@ -188,13 +231,6 @@ function nextClearedState(current) {
   if (current === 'Uncleared') return 'Cleared';
   if (current === 'Cleared') return 'Reconciled';
   return 'Uncleared';
-}
-
-function currencyDecimalPlaces(ccy) {
-  const c = String(ccy || 'USD').toUpperCase();
-  if (c === 'JPY' || c === 'KRW' || c === 'VND' || c === 'IDR' || c === 'CLP' || c === 'HUF' || c === 'TWD') return 0;
-  if (c === 'BHD' || c === 'KWD' || c === 'OMR' || c === 'JOD' || c === 'TND') return 3;
-  return 2;
 }
 
 function milliToMinor(milli, dp = 2) {
@@ -258,6 +294,16 @@ async function applyBulkPayeeRename(budgetId, decision) {
 }
 
 let activeContextMenuCleanup = null;
+
+let activeAssetTagPopoverCleanup = null;
+
+export function closeActiveAssetTagPopover() {
+  if (typeof activeAssetTagPopoverCleanup === 'function') {
+    const fn = activeAssetTagPopoverCleanup;
+    activeAssetTagPopoverCleanup = null;
+    fn();
+  }
+}
 
 export function closeActiveTxContextMenu() {
   if (typeof activeContextMenuCleanup === 'function') {
@@ -346,20 +392,25 @@ function findLastCategoryForPayee(payeeName, accountId, loadedTxs, excludeTxId =
   return bestCat;
 }
 
-function txNeedsCategory(tx, accountsList) {
+function txNeedsCategory(tx, accountsList, positionsList = []) {
   if (!tx) return false;
   if (tx.categoryId) return false;
   if (Array.isArray(tx.subTransactions) && tx.subTransactions.length > 0) return false;
+  if (tx.assetKind === 'security' && !tx.transferPositionId && !tx.transferAccountId) return false;
+  const srcPos = tx.positionId ? (positionsList || []).find((p) => p.id === tx.positionId) : null;
   const srcAcc = (accountsList || []).find((a) => a.id === tx.accountId);
-  // Off-budget account legs never require a budget category.
-  if (srcAcc && !srcAcc.onBudget) return false;
-  if (tx.transferAccountId) {
-    const peerAcc = (accountsList || []).find((a) => a.id === tx.transferAccountId);
+  const srcOnBudget = srcPos ? Boolean(srcPos.onBudget) : (srcAcc ? Boolean(srcAcc.onBudget) : true);
+  // Off-budget position legs never require a budget category.
+  if (!srcOnBudget) return false;
+  if (tx.transferPositionId || tx.transferAccountId) {
+    const peerPos = tx.transferPositionId ? (positionsList || []).find((p) => p.id === tx.transferPositionId) : null;
+    const peerAcc = tx.transferAccountId ? (accountsList || []).find((a) => a.id === tx.transferAccountId) : null;
+    const peerOnBudget = peerPos ? Boolean(peerPos.onBudget) : (peerAcc ? Boolean(peerAcc.onBudget) : true);
     // On-Budget <-> On-Budget transfers do NOT need a category;
     // On-Budget <-> Off-Budget transfers DO need a category on the on-budget leg.
-    return Boolean(peerAcc && !peerAcc.onBudget);
+    return !peerOnBudget;
   }
-  return Boolean(srcAcc ? srcAcc.onBudget : true);
+  return srcOnBudget;
 }
 
 function getRateToBase(fxRates, ccy, baseCcy) {
@@ -477,6 +528,7 @@ function hydrateInlineSplitLines(tx, accounts, fxRates, baseCcy) {
         categoryId: st.categoryId || '',
         payeeName: st.payeeName || '',
         transferAccountId: transferAccId,
+        transferPositionId: st.transferPositionId || '',
         memo: st.memo || '',
         amountStr: milliunitsToDecimalInput(lineSignedAmt * signMult),
         fxRateStr,
@@ -526,6 +578,32 @@ export function createAccountsViewController() {
   let colWidths = loadRegisterColWidths();
   let sortState = { key: 'date', dir: 'desc' };
   let lastResizeEndTs = 0;
+  // Set by draw(): true when the register shows a dedicated ASSET column (combined multi-position / asset-group / All Accounts with securities).
+  let registerShowAssetCol = false;
+  // In-place edit state for a Security Register row (units / unit price / value / memo / cleared).
+  let secInlineEdit = null;
+  // Multi-select asset tag filter (multi-position accounts): 0 = All, 1 = scoped position (via sidebar nav), 2+ = rolled-up subset.
+  let selectedPosIds = new Set();
+  let posFilterAccountId = '';
+  let multiPosLimit = PAGE_SIZE;
+  let assetTagReopen = false;
+  let assetTagPopEl = null;
+  let assetTagPopCleanup = null;
+  let latestCtx = null;
+  const closeAssetTagPopover = () => {
+    if (assetTagPopCleanup) {
+      assetTagPopCleanup();
+      assetTagPopCleanup = null;
+    }
+    if (assetTagPopEl) {
+      assetTagPopEl.remove();
+      assetTagPopEl = null;
+    }
+    if (activeAssetTagPopoverCleanup === closeAssetTagPopover) {
+      activeAssetTagPopoverCleanup = null;
+    }
+  };
+  const regColSpan = (showAccountCol) => 8 + (showAccountCol ? 1 : 0) + (registerShowAssetCol ? 1 : 0);
   const closeActiveContextMenu = closeActiveTxContextMenu;
 
   function createQuickAddState(mode, ctx, activeAccount) {
@@ -561,12 +639,13 @@ export function createAccountsViewController() {
   }
 
   async function render(container, ctx, { preserveFilters = true, resetPagination = true } = {}) {
+    latestCtx = ctx;
     localSeq += 1;
     const mySeq = localSeq;
     const stale = () => mySeq !== localSeq || Boolean(ctx.isStale?.());
     clearTimeout(searchDebounce);
 
-    const { budget, selectedAccountId, accounts } = ctx;
+    const { budget, selectedAccountId, selectedPositionId, selectedAssetId, accounts, positions = [], assets = [] } = ctx;
 
     if (!budget) {
       container.innerHTML = `
@@ -585,7 +664,8 @@ export function createAccountsViewController() {
       return;
     }
 
-    const accountChanged = lastAccountId !== (selectedAccountId || '') || lastBudgetId !== budget.id;
+    const scopeKey = `${selectedAccountId || ''}|${selectedPositionId || ''}|${selectedAssetId || ''}`;
+    const accountChanged = lastAccountId !== scopeKey || lastBudgetId !== budget.id;
     if (!preserveFilters || lastBudgetId !== budget.id) {
       closeActiveTimeframePopover();
       searchQuery = '';
@@ -625,8 +705,9 @@ export function createAccountsViewController() {
       inlineDrafts.clear();
       quickAdd = null;
     }
-    if (lastAccountId !== (selectedAccountId || '')) {
+    if (lastAccountId !== scopeKey) {
       needsCategoryFilter = false;
+      secInlineEdit = null;
       expandedSplits.clear();
       selectedTxIds.clear();
       lastCheckedTxId = null;
@@ -636,10 +717,35 @@ export function createAccountsViewController() {
       quickAdd = null;
     }
     lastBudgetId = budget.id;
-    lastAccountId = selectedAccountId || '';
+    lastAccountId = scopeKey;
 
-    const activeAccount = selectedAccountId
-      ? (accounts || []).find((a) => a.id === selectedAccountId) || null
+    const activePosition = selectedPositionId
+      ? positions.find((p) => p.id === selectedPositionId) || null
+      : null;
+    const activeAssetGroup = selectedAssetId
+      ? assets.find((a) => a.id === selectedAssetId) || null
+      : null;
+    const effectiveAccountId = activePosition?.accountId || selectedAccountId || '';
+    const activeAccount = effectiveAccountId
+      ? (accounts || []).find((a) => a.id === effectiveAccountId) || null
+      : null;
+
+    // Asset tag filter scope: reset when account changes or when a single position / asset group is selected.
+    const filterAccountPositions = effectiveAccountId
+      ? positions.filter((p) => p.accountId === effectiveAccountId && !p.hidden)
+      : [];
+    if (posFilterAccountId !== effectiveAccountId || activePosition || activeAssetGroup) {
+      selectedPosIds.clear();
+      posFilterAccountId = effectiveAccountId;
+    }
+    if (selectedPosIds.size > 0) {
+      const validIds = new Set(filterAccountPositions.map((p) => p.id));
+      for (const id of [...selectedPosIds]) {
+        if (!validIds.has(id)) selectedPosIds.delete(id);
+      }
+    }
+    const multiPosIds = (!activePosition && !activeAssetGroup && activeAccount && filterAccountPositions.length > 1 && selectedPosIds.size >= 2)
+      ? [...selectedPosIds]
       : null;
 
     const tfToken = timeframe.mode === 'range' && isValidYM(timeframe.from) && isValidYM(timeframe.through)
@@ -655,25 +761,74 @@ export function createAccountsViewController() {
     ].filter(Boolean).join(' ');
 
     const offset = resetPagination ? 0 : loadedTransactions.length;
+    const filterReq = {
+      budgetId: budget.id,
+      accountId: activePosition || activeAssetGroup ? '' : (selectedAccountId || ''),
+      positionId: activePosition?.id || '',
+      assetId: activeAssetGroup?.id || '',
+      search: effectiveSearch,
+      categoryId: categoryFilter,
+      limit: PAGE_SIZE,
+      offset,
+    };
     try {
+      const fetchMultiPos = async () => {
+        if (resetPagination) multiPosLimit = PAGE_SIZE;
+        else multiPosLimit += PAGE_SIZE;
+        const parts = await Promise.all(multiPosIds.map((pid) => api.listTransactionsFiltered({
+          ...filterReq,
+          accountId: '',
+          assetId: '',
+          positionId: pid,
+          limit: multiPosLimit,
+          offset: 0,
+        })));
+        const byId = new Map();
+        let returned = 0;
+        let sumTotal = 0;
+        let inflow = 0;
+        let outflow = 0;
+        const months = new Set();
+        for (const part of parts) {
+          const list = Array.isArray(part?.transactions) ? part.transactions : [];
+          returned += list.length;
+          for (const t of list) byId.set(t.id, t);
+          sumTotal += Number(part?.totalCount || 0);
+          inflow += Number(part?.totalInflow || 0);
+          outflow += Number(part?.totalOutflow || 0);
+          for (const m of (Array.isArray(part?.availableMonths) ? part.availableMonths : [])) months.add(m);
+        }
+        const dupCount = returned - byId.size;
+        const merged = [...byId.values()].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+        return {
+          transactions: merged,
+          totalCount: Math.max(merged.length, sumTotal - dupCount),
+          totalInflow: inflow,
+          totalOutflow: outflow,
+          currencyCode: parts[0]?.currencyCode || '',
+          availableMonths: [...months].sort().reverse(),
+        };
+      };
       const [res, schedRes, needsCatRes] = await Promise.all([
-        api.listTransactions(
-          budget.id,
-          selectedAccountId || '',
-          effectiveSearch,
-          categoryFilter,
-          PAGE_SIZE,
-          offset
-        ),
-        api.listScheduledTransactions(budget.id, selectedAccountId || '').catch(() => []),
-        api.listTransactions(budget.id, selectedAccountId || '', 'is:needscategory', '', 1, 0).catch(() => null),
+        multiPosIds ? fetchMultiPos() : api.listTransactionsFiltered(filterReq),
+        api.listScheduledTransactions(budget.id, effectiveAccountId).catch(() => []),
+        api.listTransactionsFiltered({
+          budgetId: budget.id,
+          accountId: filterReq.accountId,
+          positionId: filterReq.positionId,
+          assetId: filterReq.assetId,
+          search: 'is:needscategory',
+          categoryId: '',
+          limit: 1,
+          offset: 0,
+        }).catch(() => null),
       ]);
       if (stale()) return;
       const rawRows = Array.isArray(res?.transactions) ? res.transactions : [];
       const rows = needsCategoryFilter
-        ? rawRows.filter((r) => txNeedsCategory(r, accounts))
+        ? rawRows.filter((r) => txNeedsCategory(r, accounts, ctx.positions || []))
         : rawRows;
-      if (resetPagination) {
+      if (resetPagination || multiPosIds) {
         loadedTransactions = rows;
       } else {
         loadedTransactions = [...loadedTransactions, ...rows];
@@ -684,7 +839,7 @@ export function createAccountsViewController() {
       }
       scheduledTransactions = Array.isArray(schedRes) ? schedRes : [];
       totalCount = Number(res?.totalCount || 0);
-      const loadedNeedsCatCount = loadedTransactions.filter((r) => txNeedsCategory(r, accounts)).length;
+      const loadedNeedsCatCount = loadedTransactions.filter((r) => txNeedsCategory(r, accounts, ctx.positions || [])).length;
       if (needsCatRes && typeof needsCatRes.totalCount === 'number' && needsCatRes.totalCount > 0) {
         needsCategoryCount = needsCatRes.totalCount;
       } else {
@@ -710,18 +865,52 @@ export function createAccountsViewController() {
   function draw(container, ctx, activeAccount) {
     closeActiveTimeframePopover();
     closeActivePayeeAutocomplete();
+    closeAssetTagPopover();
     closeActiveContextMenu();
     const prevScrollTop = container.scrollTop;
     const prevSchedScrollTop = container.querySelector('.scheduled-table-wrap')?.scrollTop || 0;
-    const { budget, accounts, categoryGroups, fxRates } = ctx;
+    const { budget, accounts, categoryGroups, fxRates, positions = [], assets = [], selectedPositionId, selectedAssetId } = ctx;
     const baseCcy = (budget.currencyCode || 'USD').toUpperCase();
-    const displayCcy = (activeAccount ? (activeAccount.currencyCode || baseCcy) : baseCcy).toUpperCase();
+    const activePosition = selectedPositionId
+      ? positions.find((p) => p.id === selectedPositionId) || null
+      : null;
+    const activeAssetGroup = selectedAssetId
+      ? assets.find((a) => a.id === selectedAssetId) || null
+      : null;
+    const accountPositions = activeAccount
+      ? positions.filter((p) => p.accountId === activeAccount.id && !p.hidden)
+      : [];
+    const assetGroupPositions = activeAssetGroup
+      ? positions.filter((p) => p.assetId === activeAssetGroup.id && !p.hidden)
+      : [];
+    const isMultiPosAccount = Boolean(activeAccount && accountPositions.length > 1);
+    const isSecurityRegister = Boolean(activePosition && activePosition.assetKind === 'security');
+    const showAssetBadgeCol = Boolean((isMultiPosAccount && !activePosition) || activeAssetGroup);
+
+    // Multi-position rollup KPIs (All or 2+ selected assets): base-currency totals across the active positions.
+    const rollupPositions = (isMultiPosAccount && !activePosition)
+      ? (selectedPosIds.size >= 2 ? accountPositions.filter((p) => selectedPosIds.has(p.id)) : accountPositions)
+      : [];
+    const showRollupKpis = rollupPositions.length > 0;
+    const sumBaseMinor = (list) => list.reduce((s, p) => s + Number(p.marketValueBaseMinor || 0), 0);
+    const rollupTotalMinor = sumBaseMinor(rollupPositions);
+    const rollupCashMinor = sumBaseMinor(rollupPositions.filter((p) => p.assetKind === 'cash'));
+    const rollupHoldingsMinor = sumBaseMinor(rollupPositions.filter((p) => p.assetKind === 'security'));
+    const rollupScopeLabel = selectedPosIds.size >= 2 ? `${rollupPositions.length} of ${accountPositions.length} assets` : `All ${accountPositions.length} assets`;
+    const displayCcy = (activePosition
+      ? (activePosition.quoteCurrency || activePosition.assetCode || baseCcy)
+      : (activeAccount ? (activeAccount.currencyCode || baseCcy) : baseCcy)).toUpperCase();
     const totalsCcy = (listCurrencyCode || displayCcy).toUpperCase();
 
     let balance = 0;
     let cleared = 0;
     let uncleared = 0;
-    if (activeAccount) {
+    if (activePosition && activePosition.assetKind === 'cash') {
+      const dp = activePosition.precision ?? 2;
+      balance = minorToMilliunits(activePosition.quantityScaled || 0, dp);
+      cleared = minorToMilliunits(activePosition.clearedQuantityScaled || 0, dp);
+      uncleared = minorToMilliunits(activePosition.unclearedQuantityScaled || 0, dp);
+    } else if (activeAccount) {
       balance = activeAccount.balance || 0;
       cleared = activeAccount.clearedBalance || 0;
       uncleared = activeAccount.unclearedBalance || 0;
@@ -753,6 +942,13 @@ export function createAccountsViewController() {
       `;
     }).join('');
 
+    const hasMultiPosTx = !activeAccount && !activeAssetGroup && loadedTransactions.some((t) => (
+      t.assetKind === 'security'
+      || positions.filter((p) => !p.hidden && p.accountId === t.accountId).length > 1
+    ));
+    const showAssetCol = Boolean(!activePosition && (isMultiPosAccount || activeAssetGroup || hasMultiPosTx));
+    registerShowAssetCol = showAssetCol && !isSecurityRegister;
+
     const quickAddHtml = quickAdd ? renderQuickAddRows(quickAdd, !activeAccount, baseCcy, ctx) : '';
     const selectedMatchIds = selectedTxIds.size > 0
       ? [...new Set(
@@ -762,20 +958,185 @@ export function createAccountsViewController() {
         )]
       : [];
 
-    const rowsHtml = loadedTransactions.length > 0
-      ? buildOrderedRegisterRowsHtml(loadedTransactions, displayCcy, !activeAccount, baseCcy, ctx)
-      : (quickAdd ? '' : `
-        <tr>
-          <td colspan="${activeAccount ? 8 : 9}" class="table-empty-cell" data-testid="register-empty-row">
-            ${hasFilters
-              ? 'No transactions match the current filters.'
-              : 'No transactions in this ledger yet. Click <strong>+ Add a new transaction</strong> below to record one.'}
-          </td>
-        </tr>
-      `);
+    const renderSecurityRegisterRows = (txs) => {
+      if (!txs.length) {
+        return `
+          <tr>
+            <td colspan="9" class="table-empty-cell" data-testid="register-empty-row">
+              ${hasFilters
+                ? 'No transactions match the current filters.'
+                : `No ${escapeHtml(activePosition.assetCode)} transactions yet. Click <strong>+ Add a new transaction</strong> or <strong>Trade / Convert</strong>.`}
+            </td>
+          </tr>
+        `;
+      }
+      const sorted = sortRegisterTransactions(txs, sortState);
+      return sorted.map((tx) => {
+        const isSelected = selectedTxIds.has(tx.id);
+        const txFlagNorm = normalizeTxFlag(tx.flag);
+        const clearedState = tx.cleared || 'Uncleared';
+        const clearedClass = clearedState === 'Reconciled' ? 'clr-reconciled' : (clearedState === 'Cleared' ? 'clr-cleared' : 'clr-uncleared');
+        const clearedContent = clearedState === 'Reconciled'
+          ? '<svg class="clr-lock-svg" width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5" stroke="currentColor" stroke-width="1.6"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>'
+          : (clearedState === 'Cleared' ? 'C' : 'U');
+        const prec = tx.assetPrecision ?? activePosition.precision ?? 4;
+        const scale = Math.pow(10, prec);
+        const qtyScaled = Number(tx.quantityScaled || 0);
+        const unitsText = formatScaledUnits(qtyScaled, prec);
+        const priceMicros = Number(tx.unitPriceMicros || 0);
+        const priceText = priceMicros > 0 ? formatPriceMicros(priceMicros, displayCcy) : '—';
+        let valText = '—';
+        if (qtyScaled === 0 && Number(tx.baseAmountMinor || 0) !== 0) {
+          valText = formatMinorToBase(tx.baseAmountMinor, baseCcy);
+        } else if (qtyScaled !== 0 && priceMicros > 0) {
+          const valFloat = (qtyScaled / scale) * (priceMicros / 1e6);
+          valText = formatMoney(Math.round(valFloat * 1000), displayCcy);
+        } else if (Number(tx.baseAmountMinor || 0) !== 0) {
+          valText = formatMinorToBase(tx.baseAmountMinor, baseCcy);
+        }
+        const isTransfer = Boolean(tx.transferAccountId || tx.transferPositionId);
+        if (secInlineEdit && secInlineEdit.txId === tx.id) {
+          const se = secInlineEdit;
+          const isRevalRow = qtyScaled === 0 && Number(tx.baseAmountMinor || 0) !== 0;
+          const numDis = isRevalRow ? 'disabled' : '';
+          const seCleared = se.cleared || 'Uncleared';
+          const seClearedClass = seCleared === 'Reconciled' ? 'clr-reconciled' : (seCleared === 'Cleared' ? 'clr-cleared' : 'clr-uncleared');
+          const seClearedContent = seCleared === 'Reconciled' ? RECONCILED_LOCK_SVG : (seCleared === 'Cleared' ? 'C' : 'U');
+          return `
+            <tr class="tx-row tx-row-editing tx-sec-row tx-sec-row-editing" data-tx-id="${escapeAttr(tx.id)}" data-testid="tx-row-${escapeAttr(tx.id)}">
+              <td class="col-select">
+                <input type="checkbox" class="tx-select-cb" data-select-tx="${escapeAttr(tx.id)}" data-testid="tx-select-${escapeAttr(tx.id)}" ${isSelected ? 'checked' : ''} />
+              </td>
+              <td class="col-flag">
+                <button type="button" class="tx-flag-btn ${txFlagNorm ? 'is-flagged' : ''}" data-tx-flag="${escapeAttr(tx.id)}" data-flag="${escapeAttr(txFlagNorm)}" data-testid="tx-flag-${escapeAttr(tx.id)}">${renderFlagIconSvg(txFlagNorm)}</button>
+              </td>
+              <td class="col-date">
+                <input type="date" class="input input-sm mono-text ie-input" data-sec-ie="date" data-testid="sec-ie-date" aria-label="Date" value="${escapeAttr(se.date)}" />
+              </td>
+              <td class="col-payee">
+                <input type="text" class="input input-sm ie-input" data-sec-ie="payee" data-testid="sec-ie-payee" aria-label="Payee" value="${escapeAttr(se.payeeName)}" ${isTransfer ? 'disabled title="Linked transfer"' : ''} />
+              </td>
+              <td class="col-num">
+                <input type="text" inputmode="decimal" class="input input-sm mono-num ie-input ie-amount-input" data-sec-ie="units" data-testid="sec-ie-units" aria-label="Units" value="${escapeAttr(se.unitsStr)}" ${numDis} />
+              </td>
+              <td class="col-num">
+                <input type="text" inputmode="decimal" class="input input-sm mono-num ie-input ie-amount-input" data-sec-ie="price" data-testid="sec-ie-price" aria-label="Unit price" value="${escapeAttr(se.priceStr)}" ${numDis} />
+              </td>
+              <td class="col-num col-amount">
+                <input type="text" inputmode="decimal" class="input input-sm mono-num ie-input ie-amount-input" data-sec-ie="value" data-testid="sec-ie-value" aria-label="Value" value="${escapeAttr(se.valueStr)}" ${numDis} />
+              </td>
+              <td class="col-memo">
+                <input type="text" class="input input-sm ie-input" data-sec-ie="memo" data-testid="sec-ie-memo" aria-label="Memo" value="${escapeAttr(se.memo)}" />
+              </td>
+              <td class="col-cleared">
+                <button type="button" class="cleared-chip ${seClearedClass}" data-sec-ie-cleared data-testid="sec-ie-cleared" aria-label="${escapeAttr(seCleared)}" title="Status: ${escapeAttr(seCleared)}. Click to cycle U → C → Reconciled.">${seClearedContent}</button>
+              </td>
+            </tr>
+            <tr class="tx-inline-drawer-row tx-inline-edit-bar-row tx-sec-ie-actions" data-testid="tx-inline-drawer-${escapeAttr(tx.id)}">
+              <td colspan="9">
+                <div class="ie-action-bar-wrap">
+                  <div class="ie-action-bar">
+                    <div class="ie-action-bar-left">
+                      <span class="inline-error ${se.error ? '' : 'hidden'}" id="sec-ie-error" data-testid="sec-ie-error">${escapeHtml(se.error || '')}</span>
+                    </div>
+                    <div class="ie-action-bar-right">
+                      <button type="button" class="btn btn-primary btn-sm" data-sec-ie-save data-testid="sec-ie-save-btn" ${se.saving ? 'disabled' : ''}>${se.saving ? 'Saving…' : 'Save'}</button>
+                      <button type="button" class="btn btn-ghost btn-sm" data-sec-ie-cancel data-testid="sec-ie-cancel-btn">Cancel</button>
+                    </div>
+                  </div>
+                </div>
+              </td>
+            </tr>
+          `;
+        }
+        return `
+          <tr class="tx-row tx-row-clickable tx-sec-row ${isSelected ? 'tx-row-selected' : ''}" data-tx-id="${escapeAttr(tx.id)}" data-testid="tx-row-${escapeAttr(tx.id)}" title="Click to edit">
+            <td class="col-select">
+              <input type="checkbox" class="tx-select-cb" data-select-tx="${escapeAttr(tx.id)}" data-testid="tx-select-${escapeAttr(tx.id)}" ${isSelected ? 'checked' : ''} />
+            </td>
+            <td class="col-flag">
+              <button type="button" class="tx-flag-btn ${txFlagNorm ? 'is-flagged' : ''}" data-tx-flag="${escapeAttr(tx.id)}" data-flag="${escapeAttr(txFlagNorm)}" data-testid="tx-flag-${escapeAttr(tx.id)}">${renderFlagIconSvg(txFlagNorm)}</button>
+            </td>
+            <td class="col-date mono-text tabular-num">${escapeHtml(tx.date)}</td>
+            <td class="col-payee">
+              <div class="payee-cell">
+                ${isTransfer ? '<span class="transfer-arrow" title="Transfer"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M17 3l4 4-4 4"/><path d="M21 7H3"/><path d="M7 21l-4-4 4-4"/><path d="M3 17h18"/></svg></span>' : ''}
+                <span class="payee-cell-text">${escapeHtml(tx.payeeName || '—')}</span>
+              </div>
+            </td>
+            <td class="col-num tabular-num ${qtyScaled > 0 ? 'text-emerald' : (qtyScaled < 0 ? 'text-red' : 'text-muted')}" data-sec-col="units">${qtyScaled > 0 ? '+' : ''}${escapeHtml(unitsText)}</td>
+            <td class="col-num tabular-num text-muted" data-sec-col="price">${escapeHtml(priceText)}</td>
+            <td class="col-num col-amount tabular-num" data-testid="sec-tx-value-${escapeAttr(tx.id)}">${escapeHtml(valText)}</td>
+            <td class="col-memo" title="${escapeAttr(tx.memo || '')}">${escapeHtml(tx.memo || '')}</td>
+            <td class="col-cleared">
+              <button type="button" class="cleared-chip ${clearedClass}" data-toggle-cleared="${escapeAttr(tx.id)}" data-cleared-state="${escapeAttr(clearedState)}" data-testid="tx-cleared-${escapeAttr(tx.id)}">${clearedContent}</button>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    };
+
+    const rowsHtml = isSecurityRegister
+      ? renderSecurityRegisterRows(loadedTransactions)
+      : (loadedTransactions.length > 0
+          ? buildOrderedRegisterRowsHtml(loadedTransactions, displayCcy, !activeAccount || Boolean(activeAssetGroup), baseCcy, ctx)
+          : (quickAdd ? '' : `
+            <tr>
+              <td colspan="${regColSpan(!activeAccount || Boolean(activeAssetGroup))}" class="table-empty-cell" data-testid="register-empty-row">
+                ${hasFilters
+                  ? 'No transactions match the current filters.'
+                  : 'No transactions in this ledger yet. Click <strong>+ Add a new transaction</strong> below to record one.'}
+              </td>
+            </tr>
+          `));
+
+    const positionPillsHtml = isMultiPosAccount ? (() => {
+      const chipPositions = activePosition
+        ? [activePosition]
+        : accountPositions.filter((p) => selectedPosIds.has(p.id));
+      return `
+      <div class="asset-tag-filter" data-testid="asset-tag-filter">
+        <div class="asset-tag-box" data-asset-tag-box>
+          ${chipPositions.map((p) => `
+            <span class="asset-tag-chip" data-testid="asset-tag-chip-${escapeAttr(p.assetCode)}">
+              <span class="asset-tag-chip-code">${escapeHtml(p.assetCode)}</span>
+              <button type="button" class="asset-tag-chip-x" data-asset-tag-remove="${escapeAttr(p.id)}" data-testid="asset-tag-remove-${escapeAttr(p.assetCode)}" aria-label="Remove ${escapeAttr(p.assetCode)}">×</button>
+            </span>
+          `).join('')}
+          <input
+            type="text"
+            id="asset-tag-input"
+            class="asset-tag-input"
+            data-testid="asset-tag-input"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="Filter by asset"
+            placeholder="${chipPositions.length > 0 ? 'Add asset…' : `All assets (${accountPositions.length}) — type to filter…`}"
+          />
+        </div>
+        ${chipPositions.length > 0 ? '<button type="button" class="btn btn-ghost btn-xs" id="asset-tag-clear" data-testid="asset-tag-clear">Clear</button>' : ''}
+      </div>
+    `;
+    })() : (activeAssetGroup && assetGroupPositions.length > 0 ? `
+      <div class="pos-filter-pills" data-testid="pos-filter-pills">
+        <button type="button" class="pos-pill active" data-pos-pill="asset-all" data-testid="pos-pill-all">All ${escapeHtml(activeAssetGroup.code)} (${assetGroupPositions.length})</button>
+        ${assetGroupPositions.map((p) => `
+          <button type="button" class="pos-pill" data-pos-pill="${escapeAttr(p.id)}" data-testid="pos-pill-${escapeAttr(p.accountId)}">
+            <span>${escapeHtml(p.accountName)}</span>
+            <span class="pos-pill-bal tabular-num">${escapeHtml(formatScaledUnits(p.quantityScaled, p.precision))}</span>
+          </button>
+        `).join('')}
+      </div>
+    ` : '');
+
+    const titleText = activePosition
+      ? `${activePosition.accountName} · ${activePosition.assetCode}`
+      : (activeAssetGroup
+          ? `${activeAssetGroup.kind === 'cash' ? 'CASH · ' : ''}${activeAssetGroup.code} · ${activeAssetGroup.name}`
+          : (activeAccount ? activeAccount.name : 'All Accounts'));
 
     const hasMore = loadedTransactions.length < totalCount;
-    const showBaseApprox = Boolean(activeAccount && displayCcy !== baseCcy && typeof activeAccount.balanceInBase === 'number');
+    const showBaseApprox = Boolean(activeAccount && !isSecurityRegister && displayCcy !== baseCcy && typeof activeAccount.balanceInBase === 'number');
     const scheduledPanelHtml = scheduledOpen
       ? renderScheduledPanelHtml({
           scheduledList: scheduledTransactions,
@@ -785,15 +1146,102 @@ export function createAccountsViewController() {
         })
       : '';
 
+    const kpiStripHtml = showRollupKpis ? `
+      <section class="kpi-strip kpi-strip-4" data-testid="accounts-kpi-strip">
+        <div class="kpi-cell kpi-cell-hero">
+          <div class="kpi-label">TOTAL VALUE (${escapeHtml(baseCcy)})</div>
+          <div class="kpi-value tabular-num ${rollupTotalMinor < 0 ? 'kpi-value-red' : 'kpi-value-ink'}" data-testid="register-balance">${escapeHtml(formatMinorToBase(rollupTotalMinor, baseCcy))}</div>
+          <div class="kpi-sub">${escapeHtml(rollupScopeLabel)} · Market value</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">CASH (${escapeHtml(baseCcy)})</div>
+          <div class="kpi-value tabular-num" data-testid="register-rollup-cash">${escapeHtml(formatMinorToBase(rollupCashMinor, baseCcy))}</div>
+          <div class="kpi-sub">${formatCount(rollupPositions.filter((p) => p.assetKind === 'cash').length)} cash position${rollupPositions.filter((p) => p.assetKind === 'cash').length === 1 ? '' : 's'}</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">HOLDINGS (${escapeHtml(baseCcy)})</div>
+          <div class="kpi-value tabular-num" data-testid="register-rollup-holdings">${escapeHtml(formatMinorToBase(rollupHoldingsMinor, baseCcy))}</div>
+          <div class="kpi-sub">${formatCount(rollupPositions.filter((p) => p.assetKind === 'security').length)} holding${rollupPositions.filter((p) => p.assetKind === 'security').length === 1 ? '' : 's'}</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">MATCHING TRANSACTIONS</div>
+          <div class="kpi-value tabular-num" data-testid="register-tx-count">${formatCount(totalCount)}</div>
+          <div class="kpi-sub">${escapeHtml(rollupScopeLabel)}</div>
+        </div>
+      </section>
+    ` : isSecurityRegister ? `
+      <section class="kpi-strip kpi-strip-4" data-testid="accounts-kpi-strip">
+        <div class="kpi-cell kpi-cell-hero">
+          <div class="kpi-label">TOTAL UNITS (${escapeHtml(activePosition.assetCode)})</div>
+          <div class="kpi-value tabular-num" data-testid="register-balance">${escapeHtml(formatScaledUnits(activePosition.quantityScaled, activePosition.precision))}</div>
+          <div class="kpi-sub">Cleared ${escapeHtml(formatScaledUnits(activePosition.clearedQuantityScaled, activePosition.precision))} · Uncleared ${escapeHtml(formatScaledUnits(activePosition.unclearedQuantityScaled, activePosition.precision))}</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">UNIT PRICE (${escapeHtml(displayCcy)})</div>
+          <div class="kpi-value tabular-num" data-testid="register-unit-price">${escapeHtml(formatPriceMicros(activePosition.unitPriceMicros, displayCcy))}</div>
+          <div class="kpi-sub">${activePosition.onBudget ? 'On-Budget (Frozen Book)' : 'Off-Budget Tracking'}</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">MARKET VALUE (${escapeHtml(baseCcy)})</div>
+          <div class="kpi-value tabular-num" data-testid="register-market-value">${escapeHtml(formatMinorToBase(activePosition.marketValueBaseMinor, baseCcy))}</div>
+          <div class="kpi-sub">Live portfolio valuation</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">BOOK VALUE (${escapeHtml(baseCcy)})</div>
+          <div class="kpi-value tabular-num" data-testid="register-book-value">${escapeHtml(formatMinorToBase(activePosition.bookValueBaseMinor, baseCcy))}</div>
+          <div class="kpi-sub">${formatCount(totalCount)} transaction${totalCount === 1 ? '' : 's'}</div>
+        </div>
+      </section>
+    ` : `
+      <section class="kpi-strip kpi-strip-4" data-testid="accounts-kpi-strip">
+        <div class="kpi-cell kpi-cell-hero">
+          <div class="kpi-label">${activeAccount ? `WORKING BALANCE (${escapeHtml(displayCcy)})` : `COMBINED BALANCE (${escapeHtml(baseCcy)})`}</div>
+          <div class="kpi-value tabular-num ${isNegativeCents(balance) ? 'kpi-value-red' : 'kpi-value-ink'}" data-testid="register-balance">
+            ${escapeHtml(formatMoney(balance, displayCcy))}
+          </div>
+          <div class="kpi-sub">
+            ${showBaseApprox
+              ? `≈ ${escapeHtml(formatMoney(activeAccount.balanceInBase, baseCcy))} in Base`
+              : (activeAccount ? 'Cleared + Uncleared' : `Rolled up in ${escapeHtml(baseCcy)} via FX rates`)}
+          </div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">CLEARED BALANCE</div>
+          <div class="kpi-value tabular-num" data-testid="register-cleared-balance">
+            ${escapeHtml(formatMoney(cleared, displayCcy))}
+          </div>
+          <div class="kpi-sub">Confirmed with bank</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">UNCLEARED</div>
+          <div class="kpi-value tabular-num ${snapZeroCents(uncleared) !== 0 ? 'text-amber' : 'text-muted'}" data-testid="register-uncleared-balance">
+            ${escapeHtml(formatMoney(uncleared, displayCcy))}
+          </div>
+          <div class="kpi-sub">Pending entries</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">MATCHING TRANSACTIONS</div>
+          <div class="kpi-value tabular-num" data-testid="register-tx-count">${formatCount(totalCount)}</div>
+          <div class="kpi-sub tabular-num">
+            In ${escapeHtml(formatMoney(totalInflow, totalsCcy, { showCode: false }))} · Out ${escapeHtml(formatMoney(totalOutflow, totalsCcy, { showCode: false }))} (${escapeHtml(totalsCcy)})
+          </div>
+        </div>
+      </section>
+    `;
+
     container.innerHTML = `
       <div class="view-page register-page" data-testid="accounts-view">
         <header class="view-header">
           <div class="view-header-left">
             <div class="view-title-row">
               <h1 class="view-title" data-testid="register-account-title">
-                ${escapeHtml(activeAccount ? activeAccount.name : 'All Accounts')}
+                ${escapeHtml(titleText)}
               </h1>
-              ${activeAccount ? `
+              ${activePosition ? `
+                <span class="currency-badge" data-testid="register-account-currency">${escapeHtml(activePosition.assetCode)}</span>
+                <span class="swiss-tag ${activePosition.onBudget ? 'swiss-tag-emerald' : ''}">${activePosition.onBudget ? 'ON-BUDGET' : 'OFF-BUDGET'}</span>
+                ${activePosition.inAllocation ? '<span class="swiss-tag">IN ALLOCATION</span>' : ''}
+              ` : (activeAccount ? `
                 <span class="currency-badge" data-testid="register-account-currency">${escapeHtml(displayCcy)}</span>
                 <span class="swiss-tag">${escapeHtml(accountTypeLabel(activeAccount.accountType))}</span>
                 <span class="swiss-tag ${activeAccount.onBudget ? 'swiss-tag-emerald' : ''}">
@@ -803,13 +1251,13 @@ export function createAccountsViewController() {
                 ${activeAccount.hidden ? '<span class="swiss-tag">CLOSED</span>' : ''}
               ` : `
                 <span class="currency-badge-outline">BASE · ${escapeHtml(baseCcy)}</span>
-                <span class="swiss-tag">${(accounts || []).length} ACCOUNTS</span>
-              `}
+                <span class="swiss-tag">${activeAssetGroup ? `${assetGroupPositions.length} POSITIONS` : `${(accounts || []).length} ACCOUNTS`}</span>
+              `)}
             </div>
           </div>
 
           <div class="view-header-actions">
-            ${(needsCategoryCount > 0 || needsCategoryFilter) ? `
+            ${(needsCategoryCount > 0 || needsCategoryFilter) && !isSecurityRegister ? `
               <div class="tx-needs-cat-banner ${needsCategoryFilter ? 'is-active' : ''}" data-testid="needs-cat-banner">
                 <span class="tx-needs-cat-icon" aria-hidden="true">ⓘ</span>
                 <span class="tx-needs-cat-text">
@@ -825,52 +1273,24 @@ export function createAccountsViewController() {
               </div>
             ` : ''}
             ${activeAccount ? `
+              <button type="button" class="btn btn-secondary btn-sm" id="add-position-btn" data-testid="add-position-btn">+ Add Asset</button>
+              ${positions.length >= 2 ? `<button type="button" class="btn btn-secondary btn-sm" id="trade-convert-btn" data-testid="trade-convert-btn">Trade / Convert</button>` : ''}
+              ${activePosition && activePosition.onBudget && activePosition.assetKind !== 'cash' ? `<button type="button" class="btn btn-secondary btn-sm" id="revalue-market-btn" data-testid="revalue-market-btn">Revalue to Market</button>` : ''}
               <button type="button" class="btn btn-reconcile btn-sm" id="reconcile-active-account-btn" data-testid="reconcile-account-btn">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
                 <span>Reconcile</span>
               </button>
-              <button type="button" class="btn btn-secondary btn-sm btn-icon-only" id="edit-active-account-btn" data-testid="edit-account-btn" title="Edit Account" aria-label="Edit Account">
+              <button type="button" class="btn btn-secondary btn-sm btn-icon-only" id="edit-active-account-btn" data-testid="edit-account-btn" title="${activePosition ? 'Edit Asset' : 'Edit Account'}" aria-label="${activePosition ? 'Edit Asset' : 'Edit Account'}">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
               </button>
             ` : ''}
           </div>
         </header>
 
+        ${positionPillsHtml}
+
         <!-- Summary Strip -->
-        <section class="kpi-strip kpi-strip-4" data-testid="accounts-kpi-strip">
-          <div class="kpi-cell kpi-cell-hero">
-            <div class="kpi-label">${activeAccount ? `WORKING BALANCE (${escapeHtml(displayCcy)})` : `COMBINED BALANCE (${escapeHtml(baseCcy)})`}</div>
-            <div class="kpi-value tabular-num ${isNegativeCents(balance) ? 'kpi-value-red' : 'kpi-value-ink'}" data-testid="register-balance">
-              ${escapeHtml(formatMoney(balance, displayCcy))}
-            </div>
-            <div class="kpi-sub">
-              ${showBaseApprox
-                ? `≈ ${escapeHtml(formatMoney(activeAccount.balanceInBase, baseCcy))} in Base`
-                : (activeAccount ? 'Cleared + Uncleared' : `Rolled up in ${escapeHtml(baseCcy)} via FX rates`)}
-            </div>
-          </div>
-          <div class="kpi-cell">
-            <div class="kpi-label">CLEARED BALANCE</div>
-            <div class="kpi-value tabular-num" data-testid="register-cleared-balance">
-              ${escapeHtml(formatMoney(cleared, displayCcy))}
-            </div>
-            <div class="kpi-sub">Confirmed with bank</div>
-          </div>
-          <div class="kpi-cell">
-            <div class="kpi-label">UNCLEARED</div>
-            <div class="kpi-value tabular-num ${snapZeroCents(uncleared) !== 0 ? 'text-amber' : 'text-muted'}" data-testid="register-uncleared-balance">
-              ${escapeHtml(formatMoney(uncleared, displayCcy))}
-            </div>
-            <div class="kpi-sub">Pending entries</div>
-          </div>
-          <div class="kpi-cell">
-            <div class="kpi-label">MATCHING TRANSACTIONS</div>
-            <div class="kpi-value tabular-num" data-testid="register-tx-count">${formatCount(totalCount)}</div>
-            <div class="kpi-sub tabular-num">
-              In ${escapeHtml(formatMoney(totalInflow, totalsCcy, { showCode: false }))} · Out ${escapeHtml(formatMoney(totalOutflow, totalsCcy, { showCode: false }))} (${escapeHtml(totalsCcy)})
-            </div>
-          </div>
-        </section>
+        ${kpiStripHtml}
 
         <!-- Filter Bar -->
         <div class="filter-bar" data-testid="register-filter-bar">
@@ -950,26 +1370,43 @@ export function createAccountsViewController() {
         <div class="panel-card table-card">
           <table class="swiss-table register-table" data-testid="register-table">
             <thead>
-              <tr>
-                <th class="col-select">
-                  <input
-                    type="checkbox"
-                    id="tx-select-all"
-                    class="tx-select-cb"
-                    data-testid="tx-select-all"
-                    aria-label="Select all loaded transactions"
-                    ${loadedTransactions.length > 0 && selectedTxIds.size === loadedTransactions.length ? 'checked' : ''}
-                  />
-                </th>
-                <th class="col-flag th-sortable ${sortState.key === 'flag' ? 'is-sorted' : ''}" data-sort-col="flag" data-testid="sort-col-flag" aria-sort="${sortState.key === 'flag' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}" title="Sort by Flag">${renderFlagIconSvg('', 12)}<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'flag' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span></th>
-                <th class="col-date th-sortable ${sortState.key === 'date' ? 'is-sorted' : ''}" data-col-key="date" data-sort-col="date" data-testid="sort-col-date" aria-sort="${sortState.key === 'date' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}"${colWidths.date ? ` style="width: ${colWidths.date}px;"` : ''}>DATE<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'date' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span>${registerColResizeHandleHtml('date', 'Date')}</th>
-                ${!activeAccount ? `<th class="col-account th-sortable ${sortState.key === 'account' ? 'is-sorted' : ''}" data-col-key="account" data-sort-col="account" data-testid="sort-col-account" aria-sort="${sortState.key === 'account' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}"${colWidths.account ? ` style="width: ${colWidths.account}px;"` : ''}>ACCOUNT<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'account' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span>${registerColResizeHandleHtml('account', 'Account')}</th>` : ''}
-                <th class="col-payee th-sortable ${sortState.key === 'payee' ? 'is-sorted' : ''}" data-col-key="payee" data-sort-col="payee" data-testid="sort-col-payee" aria-sort="${sortState.key === 'payee' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}"${colWidths.payee ? ` style="width: ${colWidths.payee}px;"` : ''}>PAYEE<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'payee' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span>${registerColResizeHandleHtml('payee', 'Payee')}</th>
-                <th class="col-category th-sortable ${sortState.key === 'category' ? 'is-sorted' : ''}" data-col-key="category" data-sort-col="category" data-testid="sort-col-category" aria-sort="${sortState.key === 'category' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}"${colWidths.category ? ` style="width: ${colWidths.category}px;"` : ''}>CATEGORY<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'category' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span>${registerColResizeHandleHtml('category', 'Category')}</th>
-                <th class="col-memo th-sortable ${sortState.key === 'memo' ? 'is-sorted' : ''}" data-col-key="memo" data-sort-col="memo" data-testid="sort-col-memo" aria-sort="${sortState.key === 'memo' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}"${colWidths.memo ? ` style="width: ${colWidths.memo}px;"` : ''}>MEMO<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'memo' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span>${registerColResizeHandleHtml('memo', 'Memo')}</th>
-                <th class="col-num col-amount th-sortable ${sortState.key === 'amount' ? 'is-sorted' : ''}" data-col-key="amount" data-sort-col="amount" data-testid="sort-col-amount" aria-sort="${sortState.key === 'amount' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}"${colWidths.amount ? ` style="width: ${colWidths.amount}px;"` : ''}>${activeAccount ? `AMOUNT (${escapeHtml(displayCcy)})` : 'AMOUNT (NATIVE)'}<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'amount' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span>${registerColResizeHandleHtml('amount', 'Amount')}</th>
-                <th class="col-cleared th-sortable ${sortState.key === 'cleared' ? 'is-sorted' : ''}" data-sort-col="cleared" data-testid="sort-col-cleared" aria-sort="${sortState.key === 'cleared' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}">CLR<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'cleared' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span></th>
-              </tr>
+              ${isSecurityRegister ? `
+                <tr>
+                  <th class="col-select">
+                    <input type="checkbox" id="tx-select-all" class="tx-select-cb" data-testid="tx-select-all" aria-label="Select all loaded transactions" ${loadedTransactions.length > 0 && selectedTxIds.size === loadedTransactions.length ? 'checked' : ''} />
+                  </th>
+                  <th class="col-flag th-sortable ${sortState.key === 'flag' ? 'is-sorted' : ''}" data-sort-col="flag" data-testid="sort-col-flag" title="Sort by Flag">${renderFlagIconSvg('', 12)}<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'flag' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span></th>
+                  <th class="col-date th-sortable ${sortState.key === 'date' ? 'is-sorted' : ''}" data-col-key="date" data-sort-col="date" data-testid="sort-col-date">DATE<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'date' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span></th>
+                  <th class="col-payee th-sortable ${sortState.key === 'payee' ? 'is-sorted' : ''}" data-col-key="payee" data-sort-col="payee" data-testid="sort-col-payee">PAYEE<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'payee' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span></th>
+                  <th class="col-num th-sortable ${sortState.key === 'units' ? 'is-sorted' : ''}" data-sort-col="units" data-testid="sort-col-units">UNITS (${escapeHtml(activePosition.assetCode)})<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'units' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span></th>
+                  <th class="col-num th-sortable ${sortState.key === 'unitPrice' ? 'is-sorted' : ''}" data-sort-col="unitPrice" data-testid="sort-col-unitPrice">UNIT PRICE<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'unitPrice' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span></th>
+                  <th class="col-num col-amount th-sortable ${sortState.key === 'value' ? 'is-sorted' : ''}" data-sort-col="value" data-testid="sort-col-value">VALUE (${escapeHtml(displayCcy)})<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'value' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span></th>
+                  <th class="col-memo">MEMO</th>
+                  <th class="col-cleared th-sortable ${sortState.key === 'cleared' ? 'is-sorted' : ''}" data-sort-col="cleared" data-testid="sort-col-cleared">CLR<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'cleared' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span></th>
+                </tr>
+              ` : `
+                <tr>
+                  <th class="col-select">
+                    <input
+                      type="checkbox"
+                      id="tx-select-all"
+                      class="tx-select-cb"
+                      data-testid="tx-select-all"
+                      aria-label="Select all loaded transactions"
+                      ${loadedTransactions.length > 0 && selectedTxIds.size === loadedTransactions.length ? 'checked' : ''}
+                    />
+                  </th>
+                  <th class="col-flag th-sortable ${sortState.key === 'flag' ? 'is-sorted' : ''}" data-sort-col="flag" data-testid="sort-col-flag" aria-sort="${sortState.key === 'flag' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}" title="Sort by Flag">${renderFlagIconSvg('', 12)}<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'flag' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span></th>
+                  <th class="col-date th-sortable ${sortState.key === 'date' ? 'is-sorted' : ''}" data-col-key="date" data-sort-col="date" data-testid="sort-col-date" aria-sort="${sortState.key === 'date' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}"${colWidths.date ? ` style="width: ${colWidths.date}px;"` : ''}>DATE<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'date' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span>${registerColResizeHandleHtml('date', 'Date')}</th>
+                  ${registerShowAssetCol ? `<th class="col-asset th-sortable ${sortState.key === 'asset' ? 'is-sorted' : ''}" data-col-key="asset" data-sort-col="asset" data-testid="sort-col-asset" aria-sort="${sortState.key === 'asset' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}"${colWidths.asset ? ` style="width: ${colWidths.asset}px;"` : ''}>ASSET<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'asset' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span>${registerColResizeHandleHtml('asset', 'Asset')}</th>` : ''}
+                  ${(!activeAccount || Boolean(activeAssetGroup)) ? `<th class="col-account th-sortable ${sortState.key === 'account' ? 'is-sorted' : ''}" data-col-key="account" data-sort-col="account" data-testid="sort-col-account" aria-sort="${sortState.key === 'account' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}"${colWidths.account ? ` style="width: ${colWidths.account}px;"` : ''}>ACCOUNT<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'account' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span>${registerColResizeHandleHtml('account', 'Account')}</th>` : ''}
+                  <th class="col-payee th-sortable ${sortState.key === 'payee' ? 'is-sorted' : ''}" data-col-key="payee" data-sort-col="payee" data-testid="sort-col-payee" aria-sort="${sortState.key === 'payee' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}"${colWidths.payee ? ` style="width: ${colWidths.payee}px;"` : ''}>PAYEE<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'payee' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span>${registerColResizeHandleHtml('payee', 'Payee')}</th>
+                  <th class="col-category th-sortable ${sortState.key === 'category' ? 'is-sorted' : ''}" data-col-key="category" data-sort-col="category" data-testid="sort-col-category" aria-sort="${sortState.key === 'category' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}"${colWidths.category ? ` style="width: ${colWidths.category}px;"` : ''}>CATEGORY<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'category' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span>${registerColResizeHandleHtml('category', 'Category')}</th>
+                  <th class="col-memo th-sortable ${sortState.key === 'memo' ? 'is-sorted' : ''}" data-col-key="memo" data-sort-col="memo" data-testid="sort-col-memo" aria-sort="${sortState.key === 'memo' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}"${colWidths.memo ? ` style="width: ${colWidths.memo}px;"` : ''}>MEMO<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'memo' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span>${registerColResizeHandleHtml('memo', 'Memo')}</th>
+                  <th class="col-num col-amount th-sortable ${sortState.key === 'amount' ? 'is-sorted' : ''}" data-col-key="amount" data-sort-col="amount" data-testid="sort-col-amount" aria-sort="${sortState.key === 'amount' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}"${colWidths.amount ? ` style="width: ${colWidths.amount}px;"` : ''}>${showAssetBadgeCol ? 'AMOUNT / UNITS' : (activeAccount && !activeAssetGroup ? `AMOUNT (${escapeHtml(displayCcy)})` : 'AMOUNT (NATIVE)')}<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'amount' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span>${registerColResizeHandleHtml('amount', 'Amount')}</th>
+                  <th class="col-cleared th-sortable ${sortState.key === 'cleared' ? 'is-sorted' : ''}" data-sort-col="cleared" data-testid="sort-col-cleared" aria-sort="${sortState.key === 'cleared' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}">CLR<span class="th-sort-ind" aria-hidden="true">${sortState.key === 'cleared' ? (sortState.dir === 'asc' ? '▲' : '▼') : ''}</span></th>
+                </tr>
+              `}
             </thead>
             <tbody data-testid="register-tbody">
               ${quickAddHtml}
@@ -1018,20 +1455,52 @@ export function createAccountsViewController() {
           </div>
 
           <div class="register-balance-eq tabular-num" data-testid="bottom-balance-equation">
-            <span class="eq-term">
-              <span class="eq-label">CLEARED</span>
-              <span class="eq-val">${escapeHtml(formatMoney(cleared, displayCcy))}</span>
-            </span>
-            <span class="eq-op">+</span>
-            <span class="eq-term">
-              <span class="eq-label">UNCLEARED</span>
-              <span class="eq-val ${snapZeroCents(uncleared) !== 0 ? 'text-amber' : 'text-muted'}">${escapeHtml(formatMoney(uncleared, displayCcy))}</span>
-            </span>
-            <span class="eq-op">=</span>
-            <span class="eq-term eq-term-total">
-              <span class="eq-label">WORKING</span>
-              <span class="eq-val ${isNegativeCents(balance) ? 'text-red' : ''}">${escapeHtml(formatMoney(balance, displayCcy))}</span>
-            </span>
+            ${showRollupKpis ? `
+              <span class="eq-term">
+                <span class="eq-label">CASH</span>
+                <span class="eq-val">${escapeHtml(formatMinorToBase(rollupCashMinor, baseCcy))}</span>
+              </span>
+              <span class="eq-op">+</span>
+              <span class="eq-term">
+                <span class="eq-label">HOLDINGS</span>
+                <span class="eq-val">${escapeHtml(formatMinorToBase(rollupHoldingsMinor, baseCcy))}</span>
+              </span>
+              <span class="eq-op">=</span>
+              <span class="eq-term eq-term-total">
+                <span class="eq-label">TOTAL</span>
+                <span class="eq-val ${rollupTotalMinor < 0 ? 'text-red' : ''}">${escapeHtml(formatMinorToBase(rollupTotalMinor, baseCcy))}</span>
+              </span>
+            ` : isSecurityRegister ? `
+              <span class="eq-term">
+                <span class="eq-label">CLEARED</span>
+                <span class="eq-val">${escapeHtml(formatScaledUnits(activePosition.clearedQuantityScaled, activePosition.precision))}</span>
+              </span>
+              <span class="eq-op">+</span>
+              <span class="eq-term">
+                <span class="eq-label">UNCLEARED</span>
+                <span class="eq-val ${Number(activePosition.unclearedQuantityScaled || 0) !== 0 ? 'text-amber' : 'text-muted'}">${escapeHtml(formatScaledUnits(activePosition.unclearedQuantityScaled, activePosition.precision))}</span>
+              </span>
+              <span class="eq-op">=</span>
+              <span class="eq-term eq-term-total">
+                <span class="eq-label">WORKING</span>
+                <span class="eq-val">${escapeHtml(formatScaledUnits(activePosition.quantityScaled, activePosition.precision))} ${escapeHtml(activePosition.assetCode)}</span>
+              </span>
+            ` : `
+              <span class="eq-term">
+                <span class="eq-label">CLEARED</span>
+                <span class="eq-val">${escapeHtml(formatMoney(cleared, displayCcy))}</span>
+              </span>
+              <span class="eq-op">+</span>
+              <span class="eq-term">
+                <span class="eq-label">UNCLEARED</span>
+                <span class="eq-val ${snapZeroCents(uncleared) !== 0 ? 'text-amber' : 'text-muted'}">${escapeHtml(formatMoney(uncleared, displayCcy))}</span>
+              </span>
+              <span class="eq-op">=</span>
+              <span class="eq-term eq-term-total">
+                <span class="eq-label">WORKING</span>
+                <span class="eq-val ${isNegativeCents(balance) ? 'text-red' : ''}">${escapeHtml(formatMoney(balance, displayCcy))}</span>
+              </span>
+            `}
           </div>
         </footer>
         </div>
@@ -1052,15 +1521,21 @@ export function createAccountsViewController() {
     const accountsList = ctx.accounts || [];
     const categoryGroups = ctx.categoryGroups || [];
     const payees = ctx.payees || [];
-    const colSpan = showAccountCol ? 9 : 8;
+    const colSpan = regColSpan(showAccountCol);
 
     const srcAcc = accountsList.find((a) => a.id === qa.accountId) || accountsList[0] || null;
+    const qaActivePos = ctx.selectedPositionId
+      ? (ctx.positions || []).find((p) => p.id === ctx.selectedPositionId) || null
+      : null;
+    const activeCashPosId = (qaActivePos && qaActivePos.assetKind === 'cash' && qa.accountId === qaActivePos.accountId)
+      ? qaActivePos.id
+      : '';
     const srcCcy = (srcAcc?.currencyCode || baseCcy).toUpperCase();
     const isTransfer = qa.mode === 'transfer';
     const dstAcc = isTransfer ? accountsList.find((a) => a.id === qa.transferAccountId) : null;
     const dstCcy = (dstAcc?.currencyCode || srcCcy).toUpperCase();
     const isCrossCcy = isTransfer && Boolean(srcAcc) && Boolean(dstAcc) && srcAcc.id !== dstAcc.id && srcCcy !== dstCcy;
-    const transferNeedsCat = isTransfer && Boolean(srcAcc) && Boolean(dstAcc) && Boolean(srcAcc.onBudget) !== Boolean(dstAcc.onBudget);
+    const transferNeedsCat = isTransfer && transferNeedsCategoryByScope(ctx.positions, activeCashPosId, srcAcc, '', dstAcc);
 
     const activeAccounts = accountsList.filter((a) => !a.hidden || a.id === qa.accountId);
     const accOpts = activeAccounts
@@ -1070,12 +1545,6 @@ export function createAccountsViewController() {
     const transferOpts = accountsList
       .filter((a) => a.id !== qa.accountId && (!a.hidden || a.id === qa.transferAccountId))
       .map((a) => `<option value="${escapeAttr(a.id)}" ${qa.transferAccountId === a.id ? 'selected' : ''}>⇄ ${escapeHtml(a.name)} (${escapeHtml((a.currencyCode || baseCcy).toUpperCase())})</option>`)
-      .join('');
-
-    const payeeDatalist = payees
-      .filter((p) => !p.targetAccountId && p.name)
-      .slice(0, 250)
-      .map((p) => `<option value="${escapeAttr(p.name)}"></option>`)
       .join('');
 
     const clearedContent = qa.cleared === 'Reconciled' ? RECONCILED_LOCK_SVG : (qa.cleared === 'Cleared' ? 'C' : 'U');
@@ -1206,6 +1675,7 @@ export function createAccountsViewController() {
         <td class="col-date">
           <input type="date" class="input input-sm mono-text qa-input" id="qa-date-input" value="${escapeAttr(qa.date)}" data-testid="qa-date-input" aria-label="Transaction date" />
         </td>
+        ${registerShowAssetCol ? '<td class="col-asset"></td>' : ''}
         ${showAccountCol ? `
           <td class="col-account">
             <select class="select select-sm qa-input" id="qa-account-select" data-testid="qa-account-select" aria-label="Account">
@@ -1265,7 +1735,7 @@ export function createAccountsViewController() {
   }
 
   function renderMatchActionRowHtml(importedTx, showAccountCol) {
-    const colSpan = showAccountCol ? 9 : 8;
+    const colSpan = regColSpan(showAccountCol);
     return `
       <tr class="tx-match-action-row tx-match-pair-bottom" data-match-imported-id="${escapeAttr(importedTx.id)}" data-testid="tx-match-actions-${escapeAttr(importedTx.id)}">
         <td colspan="${colSpan}">
@@ -1360,8 +1830,11 @@ export function createAccountsViewController() {
   function renderTxRow(tx, displayCcy, showAccountCol, baseCcy, ctx, matchOpts = null) {
     const accountsList = ctx.accounts || [];
     const rowCcy = (tx.accountCurrency || displayCcy || baseCcy).toUpperCase();
-    const isOutflow = tx.amount < 0;
-    const isInflow = tx.amount > 0;
+    const effectiveSignVal = tx.assetKind === 'security'
+      ? (Number(tx.quantityScaled || 0) || Number(tx.baseAmountMinor || 0))
+      : Number(tx.amount || 0);
+    const isOutflow = effectiveSignVal < 0;
+    const isInflow = effectiveSignVal > 0;
     const amtClass = isInflow ? 'text-emerald' : (isOutflow ? 'text-ink' : 'text-muted');
     const clearedState = tx.cleared || 'Uncleared';
     const clearedContent = clearedState === 'Reconciled' ? RECONCILED_LOCK_SVG : (clearedState === 'Cleared' ? 'C' : 'U');
@@ -1383,7 +1856,7 @@ export function createAccountsViewController() {
       ? `<span class="fx-badge-inline" title="Point-in-time FX: 1 ${escapeAttr(rowCcy)} = ${escapeAttr(formatFxRate(legRate))} ${escapeAttr(tx.transferCurrency)} (Counterpart: ${escapeAttr(formatMoney(tx.transferAmount || 0, tx.transferCurrency))})">FX ${escapeHtml(formatFxRate(legRate))}</span>`
       : '';
 
-    const needsCategory = txNeedsCategory(tx, accountsList);
+    const needsCategory = txNeedsCategory(tx, accountsList, ctx.positions || []);
     const hasAssignedCategory = Boolean(tx.categoryId && tx.categoryName);
     const catDisplay = hasSplits
       ? `<button type="button" class="split-toggle-btn" data-toggle-split="${escapeAttr(tx.id)}">
@@ -1397,8 +1870,25 @@ export function createAccountsViewController() {
                   ? `${fxTag}`
                   : '<span class="text-muted">—</span>')));
 
-    const amountFormatted = formatMoney(tx.amount, rowCcy, { showCode: showAccountCol, showPlus: isInflow });
-    const colSpan = showAccountCol ? 9 : 8;
+    const txPosCount = (ctx.positions || []).filter((p) => !p.hidden && p.accountId === tx.accountId).length;
+    const isCombinedMultiPosRow = !ctx.selectedPositionId && (txPosCount > 1 || Boolean(ctx.selectedAssetId));
+    const txAssetCode = (tx.assetCode || rowCcy || '').toUpperCase();
+    let amountFormatted = '';
+    if (tx.assetKind === 'security') {
+      const qtyScaled = Number(tx.quantityScaled || 0);
+      if (qtyScaled === 0 && Number(tx.baseAmountMinor || 0) !== 0) {
+        amountFormatted = formatMinorToBase(tx.baseAmountMinor, baseCcy);
+      } else {
+        const uStr = formatScaledUnits(qtyScaled, tx.assetPrecision ?? 4);
+        amountFormatted = `${qtyScaled > 0 ? '+' : ''}${uStr} ${txAssetCode}`;
+      }
+    } else {
+      amountFormatted = formatMoney(tx.amount, txAssetCode || rowCcy, {
+        showCode: showAccountCol || isCombinedMultiPosRow,
+        showPlus: isInflow,
+      });
+    }
+    const colSpan = regColSpan(showAccountCol);
 
     const isSelected = selectedTxIds.has(tx.id);
     const extraRowClass = matchOpts?.extraRowClass || '';
@@ -1446,13 +1936,14 @@ export function createAccountsViewController() {
           >${renderFlagIconSvg(txFlagNorm)}</button>
         </td>
         <td class="col-date mono-text tabular-num">${escapeHtml(tx.date)}</td>
+        ${registerShowAssetCol ? `<td class="col-asset">${txAssetCode ? `<span class="tx-asset-badge">${escapeHtml(txAssetCode)}</span>` : ''}</td>` : ''}
         ${showAccountCol ? `<td class="col-account" title="${escapeAttr(tx.accountName || '')}">${escapeHtml(tx.accountName || '')}</td>` : ''}
         <td class="col-payee">
           <div class="payee-cell">
             ${isTransfer ? '<span class="transfer-arrow" title="Transfer" aria-label="Transfer"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3l4 4-4 4"/><path d="M21 7H3"/><path d="M7 21l-4-4 4-4"/><path d="M3 17h18"/></svg></span>' : ''}
             <span class="payee-cell-text" title="${escapeAttr(tx.payeeName || '')}">${escapeHtml(tx.payeeName || '—')}</span>
             ${isMatchCandidate ? `<span class="swiss-tag tx-match-badge" data-testid="tx-match-badge-${escapeAttr(tx.id)}">IMPORT MATCH</span>` : ''}
-            ${tx.categoryName && isCrossCcyTransfer ? fxTag : ''}
+            ${hasAssignedCategory && isCrossCcyTransfer ? fxTag : ''}
           </div>
         </td>
         <td class="col-category">${catDisplay}</td>
@@ -1517,6 +2008,7 @@ export function createAccountsViewController() {
               ` : ''}
             </td>
             <td class="col-date"></td>
+            ${registerShowAssetCol ? '<td class="col-asset"></td>' : ''}
             ${showAccountCol ? '<td></td>' : ''}
             <td class="split-indent">
               <span>${escapeHtml(subPayeeLabel)}</span>
@@ -1596,8 +2088,9 @@ export function createAccountsViewController() {
     const targetAcc = tx.transferAccountId
       ? (accountsList || []).find((a) => a.id === tx.transferAccountId)
       : null;
-    const initPayee = tx.transferAccountId
-      ? `Transfer : ${targetAcc?.name || String(tx.payeeName || '').replace(/^Transfer\s*:\s*/i, '')}`
+    const hasTransfer = Boolean(tx.transferPositionId || tx.transferAccountId);
+    const initPayee = hasTransfer
+      ? (String(tx.payeeName || '').trim() || `Transfer : ${targetAcc?.name || ''}`)
       : (tx.payeeName || '');
     return {
       txId: tx.id,
@@ -1605,6 +2098,7 @@ export function createAccountsViewController() {
       date: tx.date || todayISO(),
       accountId: tx.accountId || '',
       payeeName: initPayee,
+      initPayeeName: initPayee,
       categoryId: tx.categoryId || '',
       memo: tx.memo || '',
       amountStr: milliunitsToDecimalInput(tx.amount || 0),
@@ -1622,10 +2116,21 @@ export function createAccountsViewController() {
     const extraRowClass = matchOpts?.extraRowClass || '';
     const hasSplits = Array.isArray(tx.subTransactions) && tx.subTransactions.length > 0;
 
+    const positionsList = ctx.positions || [];
     const srcAcc = accountsList.find((a) => a.id === ie.accountId) || null;
-    const targetAcc = resolveTransferTargetFromPayee(ie.payeeName, accountsList, ie.accountId);
-    const transferNeedsCat = Boolean(targetAcc) && Boolean(srcAcc) && Boolean(srcAcc.onBudget) !== Boolean(targetAcc.onBudget);
-    const catDisabled = Boolean(targetAcc) && !transferNeedsCat;
+    const keepPosId = (ie.accountId || tx.accountId) === tx.accountId ? (tx.positionId || '') : '';
+    const payeeUnchanged = String(ie.payeeName || '').trim() === String(ie.initPayeeName || '').trim();
+    const preserveTransfer = Boolean(tx.transferAccountId || tx.transferPositionId) && payeeUnchanged;
+    const preserveSplit = hasSplits && payeeUnchanged && !preserveTransfer;
+    const targetAcc = preserveTransfer
+      ? (accountsList.find((a) => a.id === tx.transferAccountId) || null)
+      : (preserveSplit ? null : resolveTransferTargetFromPayee(ie.payeeName, accountsList, ie.accountId));
+    const targetPosId = preserveTransfer
+      ? (tx.transferPositionId || '')
+      : (targetAcc && targetAcc.id === tx.transferAccountId ? (tx.transferPositionId || '') : '');
+    const transferNeedsCat = Boolean(preserveTransfer || targetAcc)
+      && transferNeedsCategoryByScope(positionsList, keepPosId, srcAcc, targetPosId, targetAcc);
+    const catDisabled = Boolean(preserveTransfer || targetAcc) && !transferNeedsCat;
 
     const activeAccounts = accountsList.filter((a) => !a.hidden || a.id === ie.accountId);
     const accOpts = activeAccounts
@@ -1681,6 +2186,7 @@ export function createAccountsViewController() {
             value="${escapeAttr(ie.date)}"
           />
         </td>
+        ${registerShowAssetCol ? '<td class="col-asset"></td>' : ''}
         ${showAccountCol ? `
           <td class="col-account">
             <select class="select select-sm ie-input" id="ie-account" data-ie-field="account" data-enter-advance="1" data-testid="ie-account" aria-label="Account">
@@ -1828,12 +2334,6 @@ export function createAccountsViewController() {
       ? 'text-emerald'
       : (remaining !== 0 ? 'text-red' : 'text-muted');
 
-    const payeeDatalistOpts = payees
-      .filter((p) => !p.targetAccountId && p.name)
-      .slice(0, 200)
-      .map((p) => `<option value="${escapeAttr(p.name)}"></option>`)
-      .join('');
-
     const linesHtml = lines.map((line, idx) => {
       const isSubTransfer = Boolean(line.transferAccountId);
       const dst = isSubTransfer ? accountsList.find((a) => a.id === line.transferAccountId) : null;
@@ -1972,7 +2472,29 @@ export function createAccountsViewController() {
   }
 
   function bindEvents(container, ctx, activeAccount) {
-    const { budget, accounts, categoryGroups, payees, fxRates, onSelectAccount, onDataMutated } = ctx;
+    const {
+      budget,
+      accounts,
+      positions = [],
+      assets = [],
+      selectedPositionId,
+      selectedAssetId,
+      categoryGroups,
+      payees,
+      fxRates,
+      onSelectAccount,
+      onDataMutated,
+    } = ctx;
+    const activePosition = selectedPositionId
+      ? positions.find((p) => p.id === selectedPositionId) || null
+      : null;
+    const activeAssetGroup = selectedAssetId
+      ? assets.find((a) => a.id === selectedAssetId) || null
+      : null;
+    const accountPositions = activeAccount
+      ? positions.filter((p) => p.accountId === activeAccount.id && !p.hidden)
+      : [];
+    const isSecurityRegister = Boolean(activePosition && activePosition.assetKind === 'security');
 
     const searchBox = container.querySelector('#tx-search-box');
     const searchInput = container.querySelector('#tx-search-input');
@@ -2014,7 +2536,7 @@ export function createAccountsViewController() {
 
     const triggerSearchRender = (keepDropdownOpen = false) => {
       clearTimeout(searchDebounce);
-      render(container, ctx, { preserveFilters: true, resetPagination: true }).then(() => {
+      render(container, latestCtx || ctx, { preserveFilters: true, resetPagination: true }).then(() => {
         if (ctx.isStale?.()) return;
         const refreshed = container.querySelector('#tx-search-input');
         if (refreshed) {
@@ -2094,7 +2616,7 @@ export function createAccountsViewController() {
       searchDebounce = setTimeout(() => {
         if (ctx.isStale?.()) return;
         const wasFocused = document.activeElement?.id === 'tx-search-input';
-        render(container, ctx, { preserveFilters: true, resetPagination: true }).then(() => {
+        render(container, latestCtx || ctx, { preserveFilters: true, resetPagination: true }).then(() => {
           if (ctx.isStale?.() || !wasFocused) return;
           const refreshed = container.querySelector('#tx-search-input');
           if (refreshed) {
@@ -2175,7 +2697,7 @@ export function createAccountsViewController() {
 
     container.querySelector('#tx-category-filter')?.addEventListener('change', (e) => {
       categoryFilter = e.target.value;
-      render(container, ctx, { preserveFilters: true, resetPagination: true });
+      render(container, latestCtx || ctx, { preserveFilters: true, resetPagination: true });
     });
 
     const tfTrigger = container.querySelector('#tx-timeframe-trigger');
@@ -2191,7 +2713,7 @@ export function createAccountsViewController() {
         testIdPrefix: 'tx-tf',
         onApply: (nextTf) => {
           timeframe = nextTf;
-          render(container, ctx, { preserveFilters: true, resetPagination: true });
+          render(container, latestCtx || ctx, { preserveFilters: true, resetPagination: true });
         },
       });
     });
@@ -2212,15 +2734,25 @@ export function createAccountsViewController() {
       categoryFilter = '';
       needsCategoryFilter = false;
       timeframe = { mode: 'all', from: '', through: '', preset: 'all' };
-      render(container, ctx, { preserveFilters: true, resetPagination: true });
+      render(container, latestCtx || ctx, { preserveFilters: true, resetPagination: true });
     });
 
     container.querySelector('#load-more-tx-btn')?.addEventListener('click', () => {
-      render(container, ctx, { preserveFilters: true, resetPagination: false });
+      render(container, latestCtx || ctx, { preserveFilters: true, resetPagination: false });
     });
 
     // Legacy-Style Register Bottom Bar buttons
     container.querySelector('#add-tx-inline-btn')?.addEventListener('click', () => {
+      if (isSecurityRegister && activePosition) {
+        openSecurityTxModal({
+          budget,
+          position: activePosition,
+          onSaved: async () => {
+            await onDataMutated();
+          },
+        });
+        return;
+      }
       inlineEdit = null;
       inlineDrawerTxId = null;
       quickAdd = createQuickAddState('tx', ctx, activeAccount);
@@ -2260,7 +2792,24 @@ export function createAccountsViewController() {
       bindQuickAddEvents(container, ctx, activeAccount);
     }
 
-    container.querySelector('#edit-active-account-btn')?.addEventListener('click', () => {
+    // Single contextual pen icon: Edit Asset when a position is active, otherwise Edit Account
+    container.querySelector('#edit-active-account-btn')?.addEventListener('click', async () => {
+      if (activePosition) {
+        const allocRep = await api.getAssetAllocation(budget.id, 0).catch(() => null);
+        openEditPositionModal({
+          budget,
+          position: activePosition,
+          assetClasses: allocRep?.classes || [],
+          onSaved: async () => {
+            await onDataMutated();
+          },
+          onDeleted: async () => {
+            ctx.onSelectAccount?.(activePosition.accountId);
+            await onDataMutated();
+          },
+        });
+        return;
+      }
       if (!activeAccount) return;
       openAccountModal({
         account: activeAccount,
@@ -2358,8 +2907,248 @@ export function createAccountsViewController() {
       draw(container, ctx, activeAccount);
     });
 
-    container.querySelector('#reconcile-active-account-btn')?.addEventListener('click', () => {
+    container.querySelectorAll('[data-pos-pill]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = btn.getAttribute('data-pos-pill');
+        if (val === 'all' && activeAccount) {
+          ctx.onSelectAccount?.(activeAccount.id);
+        } else if (val === 'asset-all' && activeAssetGroup) {
+          ctx.onSelectAssetGroup?.(activeAssetGroup.id);
+        } else if (val) {
+          ctx.onSelectPosition?.(val);
+        }
+      });
+    });
+
+    // Multi-select fuzzy-search asset tag filter (multi-position accounts)
+    const tagInput = container.querySelector('#asset-tag-input');
+    if (tagInput && activeAccount) {
+      const tagBox = container.querySelector('[data-asset-tag-box]');
+      let tagActiveIdx = 0;
+      const currentIds = () => (activePosition ? [activePosition.id] : accountPositions.filter((p) => selectedPosIds.has(p.id)).map((p) => p.id));
+      const applyIds = (ids, { keepOpen = false } = {}) => {
+        const valid = ids.filter((id) => accountPositions.some((p) => p.id === id));
+        closeAssetTagPopover();
+        assetTagReopen = keepOpen;
+        if (valid.length === 0) {
+          selectedPosIds.clear();
+          if (activePosition) ctx.onSelectAccount?.(activeAccount.id);
+          else render(container, latestCtx || ctx, { preserveFilters: true });
+        } else if (valid.length === 1) {
+          selectedPosIds.clear();
+          ctx.onSelectPosition?.(valid[0]);
+        } else {
+          selectedPosIds = new Set(valid);
+          if (activePosition) ctx.onSelectAccount?.(activeAccount.id);
+          else render(container, latestCtx || ctx, { preserveFilters: true });
+        }
+      };
+      const fuzzyMatches = (hay, q) => {
+        if (!q) return true;
+        const h = String(hay || '').toLowerCase();
+        if (h.includes(q)) return true;
+        let i = 0;
+        for (const ch of h) {
+          if (ch === q[i]) i += 1;
+          if (i === q.length) return true;
+        }
+        return false;
+      };
+      const matchesNow = () => {
+        const q = tagInput.value.trim().toLowerCase();
+        return accountPositions.filter((p) => fuzzyMatches(`${p.assetCode} ${p.assetName || ''}`, q));
+      };
+      const toggleId = (pid) => {
+        const ids = currentIds();
+        const next = ids.includes(pid) ? ids.filter((id) => id !== pid) : [...ids, pid];
+        applyIds(next, { keepOpen: true });
+      };
+      const positionPopover = () => {
+        if (!assetTagPopEl || !tagBox) return;
+        const r = tagBox.getBoundingClientRect();
+        const width = Math.min(Math.max(r.width, 300), window.innerWidth - 16);
+        const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
+        assetTagPopEl.style.width = `${width}px`;
+        assetTagPopEl.style.left = `${left}px`;
+        const popH = assetTagPopEl.offsetHeight;
+        const spaceBelow = window.innerHeight - r.bottom - 8;
+        const top = (spaceBelow < popH && r.top > popH + 8) ? (r.top - popH - 4) : (r.bottom + 4);
+        assetTagPopEl.style.top = `${Math.max(8, top)}px`;
+      };
+      const renderPopover = () => {
+        const matches = matchesNow();
+        const selected = new Set(currentIds());
+        if (tagActiveIdx >= matches.length) tagActiveIdx = Math.max(0, matches.length - 1);
+        const optsHtml = matches.length === 0
+          ? '<div class="huey-select-empty">No matching assets</div>'
+          : matches.map((p, idx) => `
+              <button type="button" class="huey-select-option ${selected.has(p.id) ? 'is-selected' : ''} ${idx === tagActiveIdx ? 'is-active' : ''}" data-asset-tag-opt="${escapeAttr(p.id)}" data-testid="asset-tag-option-${escapeAttr(p.assetCode)}">
+                <span class="asset-tag-opt-label"><strong>${escapeHtml(p.assetCode)}</strong>${p.assetName && p.assetName !== p.assetCode ? ` <span class="asset-tag-opt-name">${escapeHtml(p.assetName)}</span>` : ''}</span>
+                <span class="asset-tag-opt-bal tabular-num">${escapeHtml(formatScaledUnits(p.quantityScaled, p.precision))}</span>
+              </button>
+            `).join('');
+        if (!assetTagPopEl) {
+          assetTagPopEl = document.createElement('div');
+          assetTagPopEl.className = 'huey-select-popover asset-tag-popover';
+          assetTagPopEl.setAttribute('data-testid', 'asset-tag-popover');
+          document.body.appendChild(assetTagPopEl);
+          const onDocDown = (ev) => {
+            if (assetTagPopEl && !assetTagPopEl.contains(ev.target) && !(tagBox && tagBox.contains(ev.target))) {
+              closeAssetTagPopover();
+            }
+          };
+          const onReflow = () => positionPopover();
+          document.addEventListener('mousedown', onDocDown, true);
+          window.addEventListener('resize', onReflow);
+          window.addEventListener('scroll', onReflow, true);
+          assetTagPopCleanup = () => {
+            document.removeEventListener('mousedown', onDocDown, true);
+            window.removeEventListener('resize', onReflow);
+            window.removeEventListener('scroll', onReflow, true);
+          };
+          activeAssetTagPopoverCleanup = closeAssetTagPopover;
+        }
+        assetTagPopEl.innerHTML = `<div class="huey-select-options">${optsHtml}</div>`;
+        assetTagPopEl.querySelectorAll('[data-asset-tag-opt]').forEach((btn) => {
+          btn.addEventListener('mousedown', (ev) => ev.preventDefault());
+          btn.addEventListener('click', () => toggleId(btn.getAttribute('data-asset-tag-opt')));
+        });
+        positionPopover();
+      };
+
+      tagBox?.addEventListener('click', (e) => {
+        if (e.target.closest('[data-asset-tag-remove]')) return;
+        tagInput.focus();
+      });
+      tagInput.addEventListener('focus', () => {
+        tagActiveIdx = 0;
+        renderPopover();
+      });
+      tagInput.addEventListener('input', () => {
+        tagActiveIdx = 0;
+        renderPopover();
+      });
+      tagInput.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          const n = matchesNow().length;
+          if (n === 0) return;
+          tagActiveIdx = (tagActiveIdx + (e.key === 'ArrowDown' ? 1 : -1) + n) % n;
+          renderPopover();
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          const m = matchesNow()[tagActiveIdx];
+          if (m) toggleId(m.id);
+        } else if (e.key === 'Backspace' && tagInput.value === '') {
+          const ids = currentIds();
+          if (ids.length > 0) {
+            e.preventDefault();
+            applyIds(ids.slice(0, -1), { keepOpen: true });
+          }
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          closeAssetTagPopover();
+          tagInput.blur();
+        }
+      });
+      container.querySelectorAll('[data-asset-tag-remove]').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const rid = btn.getAttribute('data-asset-tag-remove');
+          applyIds(currentIds().filter((id) => id !== rid));
+        });
+      });
+      container.querySelector('#asset-tag-clear')?.addEventListener('click', () => applyIds([]));
+
+      if (assetTagReopen) {
+        assetTagReopen = false;
+        tagInput.focus();
+      }
+    }
+
+    container.querySelector('#add-position-btn')?.addEventListener('click', async () => {
       if (!activeAccount) return;
+      const [allocRep, fetchers] = await Promise.all([
+        api.getAssetAllocation(budget.id, 0).catch(() => null),
+        api.listPriceFetchers(budget.id).catch(() => []),
+      ]);
+      openAddPositionModal({
+        budget,
+        account: activeAccount,
+        assets,
+        existingPositions: positions,
+        assetClasses: allocRep?.classes || [],
+        priceFetchers: fetchers || [],
+        fxRates,
+        onCreated: async (pos) => {
+          await onDataMutated();
+          if (pos?.id) ctx.onSelectPosition?.(pos.id);
+        },
+      });
+    });
+
+    container.querySelector('#trade-convert-btn')?.addEventListener('click', () => {
+      const defFrom = activePosition?.id || accountPositions.find((p) => p.assetKind === 'cash')?.id || accountPositions[0]?.id || '';
+      const defTo = accountPositions.find((p) => p.id !== defFrom)?.id || '';
+      openTradeOrConvertModal({
+        budget,
+        positions,
+        categoryGroups,
+        defaultFromPositionId: defFrom,
+        defaultToPositionId: defTo,
+        onSaved: async () => {
+          triggerHueyHop();
+          await onDataMutated();
+        },
+      });
+    });
+
+    container.querySelector('#revalue-market-btn')?.addEventListener('click', () => {
+      if (!activePosition) return;
+      openRevalueToMarketModal({
+        budget,
+        position: activePosition,
+        onRevalued: async () => {
+          triggerHueyHop();
+          await onDataMutated();
+        },
+      });
+    });
+
+    container.querySelector('#reconcile-active-account-btn')?.addEventListener('click', () => {
+      if (activePosition) {
+        openReconcilePositionModal({
+          budget,
+          position: activePosition,
+          categoryGroups,
+          onReconciled: async () => {
+            triggerHueyHop();
+            await onDataMutated();
+          },
+        });
+        return;
+      }
+      if (!activeAccount) return;
+      // ReconcileAccount only works for accounts holding at most one position (including hidden ones);
+      // otherwise route through ReconcilePosition with an ASSET TO RECONCILE selector over the open positions.
+      const allAcctPositions = positions.filter((p) => p.accountId === activeAccount.id);
+      if (allAcctPositions.length > 1) {
+        const openAcctPositions = allAcctPositions.filter((p) => !p.hidden);
+        const choices = openAcctPositions.length > 0 ? openAcctPositions : allAcctPositions;
+        openReconcilePositionModal({
+          budget,
+          position: choices[0],
+          positions: choices,
+          categoryGroups,
+          onReconciled: async () => {
+            triggerHueyHop();
+            await onDataMutated();
+          },
+        });
+        return;
+      }
       openReconcileAccountModal({
         budget,
         account: activeAccount,
@@ -2695,10 +3484,36 @@ export function createAccountsViewController() {
       });
     });
 
+    // Direct in-place editing of Security Register rows (units / unit price / value / memo / cleared)
+    const startSecInlineEdit = (tx, focusCol = 'units') => {
+      closeActivePayeeAutocomplete();
+      const prec = tx.assetPrecision ?? activePosition?.precision ?? 4;
+      const scale = Math.pow(10, prec);
+      const qty = Number(tx.quantityScaled || 0);
+      const priceNum = tx.unitPriceMicros ? Number(tx.unitPriceMicros) / 1e6 : 0;
+      const isReval = qty === 0 && Number(tx.baseAmountMinor || 0) !== 0;
+      secInlineEdit = {
+        txId: tx.id,
+        focusCol,
+        date: tx.date || todayISO(),
+        payeeName: tx.payeeName || '',
+        unitsStr: isReval ? '' : String(qty / scale),
+        priceStr: priceNum > 0 ? String(priceNum) : '',
+        valueStr: !isReval && priceNum > 0 ? ((qty / scale) * priceNum).toFixed(2) : '',
+        memo: tx.memo || '',
+        cleared: tx.cleared || 'Uncleared',
+        saving: false,
+        error: '',
+      };
+      inlineEdit = null;
+      inlineDrawerTxId = null;
+      draw(container, ctx, activeAccount);
+    };
+
     // 1-Click "Needs a category" Quick-Filter Pill toggle (#359)
     container.querySelector('#needs-cat-filter-btn')?.addEventListener('click', () => {
       needsCategoryFilter = !needsCategoryFilter;
-      render(container, ctx, { resetPagination: true });
+      render(container, latestCtx || ctx, { resetPagination: true });
     });
 
     // Clicking "ⓘ This needs a category" pill opens inline edit focused directly on CATEGORY
@@ -2709,6 +3524,11 @@ export function createAccountsViewController() {
         const txId = btn.getAttribute('data-needs-cat-edit');
         const tx = loadedTransactions.find((t) => t.id === txId);
         if (!tx) return;
+        if (tx.assetKind === 'security') {
+          const pos = positions.find((p) => p.id === tx.positionId) || activePosition;
+          openSecurityTxModal({ budget, position: pos, tx, onSaved: onDataMutated });
+          return;
+        }
         inlineEdit = createInlineEditState(tx, 'category', accounts);
         inlineDrawerTxId = txId;
         draw(container, ctx, activeAccount);
@@ -3228,6 +4048,15 @@ export function createAccountsViewController() {
             }
           } else if (action === 'edit-inline' && selectedTxs.length === 1) {
             const t = selectedTxs[0];
+            if (t.assetKind === 'security') {
+              if (isSecurityRegister) {
+                startSecInlineEdit(t, 'units');
+                return;
+              }
+              const pos = positions.find((p) => p.id === t.positionId) || activePosition;
+              openSecurityTxModal({ budget, position: pos, tx: t, onSaved: onDataMutated });
+              return;
+            }
             inlineEdit = createInlineEditState(t, 'payee', accounts);
             inlineDrawerTxId = t.id;
             draw(container, ctx, activeAccount);
@@ -3311,6 +4140,22 @@ export function createAccountsViewController() {
         }
         const tx = loadedTransactions.find((t) => t.id === txId);
         if (!tx) return;
+        if (tx.assetKind === 'security') {
+          if (isSecurityRegister) {
+            const secTd = e.target.closest('td');
+            let secFocus = 'units';
+            if (secTd?.classList.contains('col-date')) secFocus = 'date';
+            else if (secTd?.classList.contains('col-payee')) secFocus = 'payee';
+            else if (secTd?.classList.contains('col-memo')) secFocus = 'memo';
+            else if (secTd?.getAttribute('data-sec-col') === 'price') secFocus = 'price';
+            else if (secTd?.classList.contains('col-amount')) secFocus = 'value';
+            startSecInlineEdit(tx, secFocus);
+            return;
+          }
+          const pos = positions.find((p) => p.id === tx.positionId) || activePosition;
+          openSecurityTxModal({ budget, position: pos, tx, onSaved: onDataMutated });
+          return;
+        }
 
         const td = e.target.closest('td');
         let focusCol = 'payee';
@@ -3346,6 +4191,175 @@ export function createAccountsViewController() {
       }
     }
 
+    // Bind Security Register in-place row edit (units / unit price / value auto-calc, memo, cleared, Enter/Esc)
+    if (secInlineEdit && isSecurityRegister && activePosition) {
+      const se = secInlineEdit;
+      const secTx = loadedTransactions.find((t) => t.id === se.txId);
+      const secRow = container.querySelector('tr.tx-sec-row-editing');
+      if (secTx && secRow) {
+        const prec = secTx.assetPrecision ?? activePosition.precision ?? 4;
+        const field = (k) => secRow.querySelector(`[data-sec-ie="${k}"]`);
+        const unitsEl = field('units');
+        const priceEl = field('price');
+        const valueEl = field('value');
+        const strictNum = (el) => {
+          const s = (el?.value || '').trim().replace(/,/g, '');
+          if (!s || !/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(s)) return null;
+          const n = Number.parseFloat(s);
+          return Number.isFinite(n) ? n : null;
+        };
+        const syncSecState = () => {
+          se.date = field('date')?.value || se.date;
+          se.payeeName = field('payee')?.value ?? se.payeeName;
+          se.unitsStr = unitsEl?.value ?? se.unitsStr;
+          se.priceStr = priceEl?.value ?? se.priceStr;
+          se.valueStr = valueEl?.value ?? se.valueStr;
+          se.memo = field('memo')?.value ?? se.memo;
+        };
+        const showSecErr = (msg) => {
+          se.error = msg;
+          const el = container.querySelector('#sec-ie-error');
+          if (el) {
+            el.textContent = msg;
+            el.classList.toggle('hidden', !msg);
+          }
+        };
+        unitsEl?.addEventListener('input', () => {
+          const u = strictNum(unitsEl);
+          const p = strictNum(priceEl);
+          if (u !== null && p !== null) valueEl.value = (u * p).toFixed(2);
+          syncSecState();
+        });
+        priceEl?.addEventListener('input', () => {
+          const u = strictNum(unitsEl);
+          const p = strictNum(priceEl);
+          if (u !== null && p !== null) valueEl.value = (u * p).toFixed(2);
+          syncSecState();
+        });
+        valueEl?.addEventListener('input', () => {
+          const u = strictNum(unitsEl);
+          const p = strictNum(priceEl);
+          const v = strictNum(valueEl);
+          if (v !== null && u !== null && u !== 0) priceEl.value = Math.abs(v / u).toFixed(4);
+          else if (v !== null && p !== null && p > 0) unitsEl.value = (v / p).toFixed(Math.min(prec, 6));
+          syncSecState();
+        });
+        ['date', 'payee', 'memo'].forEach((k) => field(k)?.addEventListener('input', syncSecState));
+
+        const cancelSec = () => {
+          secInlineEdit = null;
+          draw(container, ctx, activeAccount);
+        };
+        const saveSec = async () => {
+          if (se.saving) return;
+          syncSecState();
+          const isReval = Number(secTx.quantityScaled || 0) === 0 && Number(secTx.baseAmountMinor || 0) !== 0;
+          const isTransferRow = Boolean(secTx.transferAccountId || secTx.transferPositionId);
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(String(se.date || '').trim())) {
+            showSecErr('Enter a valid date (YYYY-MM-DD).');
+            field('date')?.focus();
+            return;
+          }
+          let qtyScaled = secTx.quantityScaled ?? 0;
+          let priceMicros = secTx.unitPriceMicros ?? 0;
+          if (!isReval) {
+            qtyScaled = parseDecimalToScaled(se.unitsStr, prec);
+            if (qtyScaled === null) {
+              showSecErr('Enter a valid numeric unit quantity.');
+              unitsEl?.focus();
+              return;
+            }
+            const rawPrice = String(se.priceStr || '').trim();
+            if (rawPrice === '') {
+              priceMicros = 0;
+            } else {
+              const p = strictNum(priceEl);
+              if (p === null || p < 0) {
+                showSecErr('Enter a valid non-negative unit price.');
+                priceEl?.focus();
+                return;
+              }
+              priceMicros = Math.round(p * 1e6);
+            }
+          }
+          if (secTx.cleared === 'Reconciled') {
+            const ok = await confirmModifyReconciled();
+            if (!ok) return;
+          }
+          se.saving = true;
+          showSecErr('');
+          const saveBtn = container.querySelector('[data-sec-ie-save]');
+          if (saveBtn) {
+            saveBtn.disabled = true;
+            saveBtn.textContent = 'Saving…';
+          }
+          try {
+            await api.saveTransaction({
+              id: secTx.id,
+              budgetId: budget.id,
+              accountId: secTx.accountId || activePosition.accountId || '',
+              positionId: secTx.positionId || activePosition.id || '',
+              date: String(se.date).trim(),
+              amount: 0,
+              quantityScaled: qtyScaled,
+              unitPriceMicros: priceMicros,
+              payeeName: isTransferRow ? '' : String(se.payeeName || '').trim(),
+              categoryId: secTx.categoryId || '',
+              memo: String(se.memo || '').trim(),
+              cleared: se.cleared || 'Uncleared',
+              flag: secTx.flag || '',
+              transferAccountId: secTx.transferAccountId || '',
+              transferPositionId: secTx.transferPositionId || '',
+            });
+            secInlineEdit = null;
+            showToast(`Updated ${activePosition.assetCode} transaction`, 'success');
+            await onDataMutated();
+          } catch (err) {
+            se.saving = false;
+            if (saveBtn) {
+              saveBtn.disabled = false;
+              saveBtn.textContent = 'Save';
+            }
+            showSecErr(err.message || 'Failed to save transaction.');
+          }
+        };
+
+        container.querySelector('[data-sec-ie-save]')?.addEventListener('click', saveSec);
+        container.querySelector('[data-sec-ie-cancel]')?.addEventListener('click', cancelSec);
+        secRow.querySelector('[data-sec-ie-cleared]')?.addEventListener('click', async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (se.cleared === 'Reconciled') {
+            const ok = await confirmModifyReconciled();
+            if (!ok) return;
+          }
+          syncSecState();
+          se.cleared = nextClearedState(se.cleared);
+          draw(container, ctx, activeAccount);
+        });
+        secRow.addEventListener('keydown', (e) => {
+          const hasOpenPopup = Boolean(document.querySelector('.huey-select-popover, .payee-ac-menu, .huey-date-popover'));
+          if (e.key === 'Escape') {
+            if (hasOpenPopup) return;
+            e.preventDefault();
+            e.stopPropagation();
+            cancelSec();
+          } else if (e.key === 'Enter') {
+            if (hasOpenPopup) return;
+            if (e.target.closest('button')) return;
+            e.preventDefault();
+            saveSec();
+          }
+        });
+        const focusEl = field(se.focusCol) || unitsEl || field('memo');
+        if (focusEl && !focusEl.disabled) {
+          focusEl.focus();
+          focusEl.select?.();
+        }
+        se.focusCol = 'units';
+      }
+    }
+
     container.querySelectorAll('[data-toggle-cleared]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const txId = btn.getAttribute('data-toggle-cleared');
@@ -3372,6 +4386,15 @@ export function createAccountsViewController() {
         const txId = btn.getAttribute('data-edit-tx');
         const tx = loadedTransactions.find((t) => t.id === txId);
         if (!tx) return;
+        if (tx.assetKind === 'security') {
+          if (isSecurityRegister) {
+            startSecInlineEdit(tx, 'units');
+            return;
+          }
+          const pos = positions.find((p) => p.id === tx.positionId) || activePosition;
+          openSecurityTxModal({ budget, position: pos, tx, onSaved: onDataMutated });
+          return;
+        }
         openTransactionModal({
           tx,
           budget,
@@ -3826,7 +4849,13 @@ export function createAccountsViewController() {
             }
             const subDst = accById(ln.transferAccountId);
             const subDstCcy = accCcy(subDst);
-            const sameBudget = src && subDst && Boolean(src.onBudget) === Boolean(subDst.onBudget);
+            const qaActivePos = ctx.selectedPositionId
+              ? (ctx.positions || []).find((p) => p.id === ctx.selectedPositionId) || null
+              : null;
+            const activeCashPosId = (qaActivePos && qaActivePos.assetKind === 'cash' && qa.accountId === qaActivePos.accountId)
+              ? qaActivePos.id
+              : '';
+            const sameBudget = !transferNeedsCategoryByScope(ctx.positions, activeCashPosId, src, '', subDst);
             let subRate = 1;
             let subTgt = -signedLine;
             if (subDstCcy !== srcCcy) {
@@ -3907,12 +4936,19 @@ export function createAccountsViewController() {
         }
       }
 
+      const qaActivePos = ctx.selectedPositionId
+        ? (ctx.positions || []).find((p) => p.id === ctx.selectedPositionId) || null
+        : null;
+      const activeCashPosId = (qaActivePos && qaActivePos.assetKind === 'cash' && qa.accountId === qaActivePos.accountId)
+        ? qaActivePos.id
+        : '';
+
       if (effectiveIsTransfer) {
         if (!effectiveTransferAccountId || effectiveTransferAccountId === qa.accountId) {
           showErr('Select a different counterparty account.');
           return;
         }
-        const sameBudget = src && effectiveDst && Boolean(src.onBudget) === Boolean(effectiveDst.onBudget);
+        const sameBudget = !transferNeedsCategoryByScope(ctx.positions, activeCashPosId, src, '', effectiveDst);
         if (sameBudget) categoryId = '';
         if (effectiveDstCcy !== srcCcy) {
           const pr = isTransfer ? parsePositiveRate(qa.fxRateStr) : getCrossRate(fxRates, srcCcy, effectiveDstCcy, baseCcy);
@@ -3935,6 +4971,7 @@ export function createAccountsViewController() {
           id: '',
           budgetId: budget.id,
           accountId: qa.accountId,
+          positionId: activeCashPosId,
           date: qa.date || todayISO(),
           amount: signedAmount,
           payeeName: effectiveIsTransfer ? '' : qa.payeeName.trim(),
@@ -4035,10 +5072,21 @@ export function createAccountsViewController() {
     const clrBtn = editRow.querySelector('[data-ie-toggle-cleared]');
 
     const syncTransferUi = () => {
+      const positionsList = ctx.positions || [];
       const srcAcc = (accounts || []).find((a) => a.id === ie.accountId) || null;
-      const targetAcc = resolveTransferTargetFromPayee(ie.payeeName, accounts, ie.accountId);
-      const needsCat = !targetAcc || (Boolean(srcAcc) && Boolean(srcAcc.onBudget) !== Boolean(targetAcc.onBudget));
+      const keepPosId = (ie.accountId || tx.accountId) === tx.accountId ? (tx.positionId || '') : '';
       const hasExistingSplits = Array.isArray(tx.subTransactions) && tx.subTransactions.length > 0;
+      const payeeUnchanged = String(ie.payeeName || '').trim() === String(ie.initPayeeName || '').trim();
+      const preserveTransfer = Boolean(tx.transferAccountId || tx.transferPositionId) && payeeUnchanged;
+      const preserveSplit = hasExistingSplits && payeeUnchanged && !preserveTransfer;
+      const targetAcc = preserveTransfer
+        ? ((accounts || []).find((a) => a.id === tx.transferAccountId) || null)
+        : (preserveSplit ? null : resolveTransferTargetFromPayee(ie.payeeName, accounts, ie.accountId));
+      const targetPosId = preserveTransfer
+        ? (tx.transferPositionId || '')
+        : (targetAcc && targetAcc.id === tx.transferAccountId ? (tx.transferPositionId || '') : '');
+      const isTransfer = Boolean(preserveTransfer || targetAcc);
+      const needsCat = !isTransfer || transferNeedsCategoryByScope(positionsList, keepPosId, srcAcc, targetPosId, targetAcc);
       const hasSplitPill = Boolean(editRow.querySelector('[data-ie-toggle-split]'));
       if (hasExistingSplits && Boolean(targetAcc) === hasSplitPill) {
         ie.focusCol = 'payee';
@@ -4190,14 +5238,32 @@ export function createAccountsViewController() {
         return;
       }
 
+      const positionsList = ctx.positions || [];
       const srcAcc = (accounts || []).find((a) => a.id === ie.accountId) || null;
-      const targetAcc = resolveTransferTargetFromPayee(ie.payeeName, accounts, ie.accountId);
-      const isTransfer = Boolean(targetAcc);
-      const transferNeedsCat = isTransfer && Boolean(srcAcc) && Boolean(srcAcc.onBudget) !== Boolean(targetAcc.onBudget);
+      const keepPosId = (ie.accountId || tx.accountId) === tx.accountId ? (tx.positionId || '') : '';
+      const hasOrigSplits = Array.isArray(tx.subTransactions) && tx.subTransactions.length > 0;
+      const existingTransfer = Boolean(tx.transferAccountId || tx.transferPositionId);
+      const payeeUnchanged = String(ie.payeeName || '').trim() === String(ie.initPayeeName || '').trim();
+      const canPreserveExistingTransfer = existingTransfer && payeeUnchanged && (
+        (tx.transferPositionId && tx.transferPositionId !== keepPosId) ||
+        (!tx.transferPositionId && tx.transferAccountId && tx.transferAccountId !== (ie.accountId || tx.accountId))
+      );
+      const preserveSplit = hasOrigSplits && payeeUnchanged && !canPreserveExistingTransfer;
 
-      let exchangeRate = 1;
-      let transferAmount = 0;
-      if (isTransfer && srcAcc) {
+      let targetAcc = canPreserveExistingTransfer
+        ? ((accounts || []).find((a) => a.id === tx.transferAccountId) || null)
+        : (preserveSplit ? null : resolveTransferTargetFromPayee(ie.payeeName, accounts, ie.accountId));
+      const isTransfer = Boolean(canPreserveExistingTransfer || targetAcc);
+      const resolvedTransferAccId = canPreserveExistingTransfer ? (tx.transferAccountId || '') : (targetAcc?.id || '');
+      const resolvedTransferPosId = canPreserveExistingTransfer
+        ? (tx.transferPositionId || '')
+        : (isTransfer && targetAcc?.id === tx.transferAccountId ? (tx.transferPositionId || '') : '');
+      const transferNeedsCat = isTransfer
+        && transferNeedsCategoryByScope(positionsList, keepPosId, srcAcc, resolvedTransferPosId, targetAcc);
+
+      let exchangeRate = canPreserveExistingTransfer && tx.exchangeRate > 0 ? tx.exchangeRate : 1;
+      let transferAmount = canPreserveExistingTransfer && parsedAmount === tx.amount ? (tx.transferAmount || 0) : 0;
+      if (isTransfer && srcAcc && targetAcc && !(canPreserveExistingTransfer && parsedAmount === tx.amount)) {
         const srcCcy = (srcAcc.currencyCode || baseCcy).toUpperCase();
         const dstCcy = (targetAcc.currencyCode || srcCcy).toUpperCase();
         if (srcCcy !== dstCcy) {
@@ -4214,6 +5280,7 @@ export function createAccountsViewController() {
         id: tx.id,
         budgetId: budget.id,
         accountId: ie.accountId || tx.accountId,
+        positionId: keepPosId,
         date: dateVal,
         amount: parsedAmount,
         payeeName: isTransfer ? '' : String(ie.payeeName || '').trim(),
@@ -4221,7 +5288,8 @@ export function createAccountsViewController() {
         memo: String(ie.memo || '').trim(),
         cleared: ie.cleared || 'Uncleared',
         flag: tx.flag || '',
-        transferAccountId: isTransfer ? targetAcc.id : '',
+        transferAccountId: resolvedTransferAccId,
+        transferPositionId: resolvedTransferPosId,
         exchangeRate,
         transferAmount,
         subTransactions: hasExistingSplits ? tx.subTransactions : [],
@@ -4677,7 +5745,8 @@ export function createAccountsViewController() {
         }
         const signedLineAmt = lnAmt * signMult;
         if (ln.transferAccountId) {
-          if (ln.transferAccountId === effAccountId) {
+          const isSameAccMultiPos = Boolean(ln.transferPositionId && ln.transferPositionId !== (tx.positionId || ''));
+          if (ln.transferAccountId === effAccountId && !isSameAccMultiPos) {
             if (errEl) {
               errEl.textContent = `${lnLabel}: transfer target must differ from source account.`;
               errEl.classList.remove('hidden');
@@ -4710,6 +5779,7 @@ export function createAccountsViewController() {
             payeeName: '',
             flag: ln.flag || '',
             transferAccountId: ln.transferAccountId,
+            transferPositionId: ln.transferPositionId || '',
             exchangeRate: subRate,
             transferAmount: subTargetAmt,
           });
@@ -4751,6 +5821,7 @@ export function createAccountsViewController() {
           id: tx.id,
           budgetId: budget.id,
           accountId: effAccountId,
+          positionId: effAccountId === tx.accountId ? (tx.positionId || '') : '',
           date: effDate,
           amount: effAmount,
           payeeName: effPayeeName,

@@ -6,6 +6,7 @@
 
 import { escapeHtml, escapeAttr, formatMonthLabel, shiftMonth, currentYearMonth } from './format.js';
 import { closeActiveCustomSelect } from './custom_select.js';
+import { closeActiveCustomDate } from './custom_date.js';
 
 const MONTH_OPTIONS = [
   { val: '01', label: 'Jan' },
@@ -109,6 +110,7 @@ let activePopoverCleanup = null;
 
 export function closeActiveTimeframePopover() {
   closeActiveCustomSelect();
+  closeActiveCustomDate();
   if (typeof activePopoverCleanup === 'function') {
     const fn = activePopoverCleanup;
     activePopoverCleanup = null;

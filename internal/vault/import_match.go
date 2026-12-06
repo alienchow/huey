@@ -363,7 +363,7 @@ func approveImportMatchTx(tx *sql.Tx, budgetID, importedTxID string) (string, er
 	// Unlink any split sub_transaction referencing importedTxID as a counter-leg.
 	if _, err := tx.Exec(`
 		UPDATE sub_transactions
-		SET transfer_account_id = '', transfer_transaction_id = ''
+		SET transfer_account_id = '', transfer_position_id = '', transfer_transaction_id = ''
 		WHERE transfer_transaction_id = ?
 		  AND transaction_id IN (SELECT id FROM transactions WHERE budget_id = ?)
 	`, importedTxID, budgetID); err != nil {
@@ -645,19 +645,24 @@ func (v *Vault) ListPendingImportMatches(budgetID string) ([]Transaction, error)
 
 	rows, err := v.db.Query(`
 		SELECT
-			t.id, t.budget_id, t.account_id, a.name, a.currency_code,
-			t.date, t.amount, t.amount_minor, t.decimal_places, t.base_amount_minor, t.base_decimal_places,
+			t.id, t.budget_id, t.account_id, a.name, COALESCE(ast.quote_currency, ''),
+			t.position_id, COALESCE(ast.id, ''), COALESCE(ast.code, ''), COALESCE(ast.kind, 'cash'), COALESCE(ast.precision, 2),
+			t.date, t.amount, t.amount_minor, t.decimal_places, t.quantity_scaled, t.unit_price_micros,
+			t.base_amount_minor, t.base_decimal_places,
 			t.payee_id, COALESCE(p.name, ''),
 			t.category_id, COALESCE(c.name, ''), COALESCE(mc.name, ''),
-			t.memo, t.cleared, t.flag, t.transfer_account_id, t.transfer_transaction_id,
-			COALESCE(ta.currency_code, ''), t.exchange_rate, t.fx_rate, COALESCE(tt.amount, st_link.amount, 0),
+			t.memo, t.cleared, t.flag, t.transfer_account_id, t.transfer_position_id, t.transfer_transaction_id,
+			COALESCE(tast.quote_currency, ''), t.exchange_rate, t.fx_rate, COALESCE(tt.amount, st_link.amount, 0),
 			t.matched_tx_id
 		FROM transactions t
 		JOIN accounts a ON a.id = t.account_id
+		LEFT JOIN positions pos ON pos.id = t.position_id
+		LEFT JOIN assets ast ON ast.id = pos.asset_id
 		LEFT JOIN payees p ON p.id = t.payee_id
 		LEFT JOIN categories c ON c.id = t.category_id
 		LEFT JOIN master_categories mc ON mc.id = c.master_category_id
-		LEFT JOIN accounts ta ON ta.id = t.transfer_account_id
+		LEFT JOIN positions tpos ON tpos.id = t.transfer_position_id
+		LEFT JOIN assets tast ON tast.id = tpos.asset_id
 		LEFT JOIN transactions tt ON tt.id = t.transfer_transaction_id
 		LEFT JOIN sub_transactions st_link ON st_link.id = t.transfer_transaction_id
 		WHERE t.budget_id = ? AND t.matched_tx_id != ''
@@ -673,10 +678,12 @@ func (v *Vault) ListPendingImportMatches(budgetID string) ([]Transaction, error)
 		var t Transaction
 		if err := rows.Scan(
 			&t.ID, &t.BudgetID, &t.AccountID, &t.AccountName, &t.AccountCurrency,
-			&t.Date, &t.Amount, &t.AmountMinor, &t.DecimalPlaces, &t.BaseAmountMinor, &t.BaseDecimalPlaces,
+			&t.PositionID, &t.AssetID, &t.AssetCode, &t.AssetKind, &t.AssetPrecision,
+			&t.Date, &t.Amount, &t.AmountMinor, &t.DecimalPlaces, &t.QuantityScaled, &t.UnitPriceMicros,
+			&t.BaseAmountMinor, &t.BaseDecimalPlaces,
 			&t.PayeeID, &t.PayeeName,
 			&t.CategoryID, &t.CategoryName, &t.MasterCatName,
-			&t.Memo, &t.Cleared, &t.Flag, &t.TransferAccountID, &t.TransferTxID,
+			&t.Memo, &t.Cleared, &t.Flag, &t.TransferAccountID, &t.TransferPositionID, &t.TransferTxID,
 			&t.TransferCurrency, &t.ExchangeRate, &t.FXRate, &t.TransferAmount,
 			&t.MatchedTxID,
 		); err != nil {

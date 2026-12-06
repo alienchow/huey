@@ -19,6 +19,7 @@ type ImportParser struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	AccountID   string `json:"accountId"`
+	PositionID  string `json:"positionId,omitempty"`
 	AccountName string `json:"accountName,omitempty"`
 	FileTypes   string `json:"fileTypes"`
 	Script      string `json:"script"`
@@ -29,18 +30,23 @@ type ImportParser struct {
 
 // ParsedTransactionPreview represents one row returned by PreviewImportParser.
 type ParsedTransactionPreview struct {
-	RowIndex      int    `json:"rowIndex"`
-	Date          string `json:"date"`
-	Amount        int64  `json:"amount"`        // native account currency milliunits (1000 = 1.00)
-	AmountMinor   int64  `json:"amountMinor"`   // exact native minor units
-	DecimalPlaces int    `json:"decimalPlaces"` // account currency decimal places
-	CurrencyCode  string `json:"currencyCode"`
-	Payee         string `json:"payee"`
-	PayeeName     string `json:"payeeName"`
-	Memo          string `json:"memo"`
-	Category      string `json:"category"`
-	CategoryID    string `json:"categoryId"`
-	CategoryName  string `json:"categoryName"`
+	RowIndex          int    `json:"rowIndex"`
+	Date              string `json:"date"`
+	Amount            int64  `json:"amount"`        // native account currency milliunits (1000 = 1.00)
+	AmountMinor       int64  `json:"amountMinor"`   // exact native minor units
+	DecimalPlaces     int    `json:"decimalPlaces"` // account currency decimal places
+	CurrencyCode      string `json:"currencyCode"`
+	PositionID        string `json:"positionId,omitempty"`
+	AssetCode         string `json:"assetCode,omitempty"`
+	AssetKind         string `json:"assetKind,omitempty"`
+	QuantityScaled    int64  `json:"quantityScaled,omitempty"`
+	UnitPriceMicros   int64  `json:"unitPriceMicros,omitempty"`
+	Payee             string `json:"payee"`
+	PayeeName         string `json:"payeeName"`
+	Memo              string `json:"memo"`
+	Category          string `json:"category"`
+	CategoryID        string `json:"categoryId"`
+	CategoryName      string `json:"categoryName"`
 	Cleared           string `json:"cleared"`
 	ExternalID        string `json:"externalId,omitempty"`
 	TransferAccountID string `json:"transferAccountId,omitempty"`
@@ -83,7 +89,7 @@ func (v *Vault) ListImportParsers(budgetID string) ([]ImportParser, error) {
 	}
 
 	rows, err := v.db.Query(`
-		SELECT p.id, p.budget_id, p.name, p.description, p.account_id, COALESCE(a.name, ''),
+		SELECT p.id, p.budget_id, p.name, p.description, p.account_id, p.position_id, COALESCE(a.name, ''),
 		       p.file_types, p.script, p.sort_order, p.created_at, p.updated_at
 		FROM import_parsers p
 		LEFT JOIN accounts a ON a.id = p.account_id AND a.budget_id = p.budget_id
@@ -99,7 +105,7 @@ func (v *Vault) ListImportParsers(budgetID string) ([]ImportParser, error) {
 	for rows.Next() {
 		var p ImportParser
 		if err := rows.Scan(
-			&p.ID, &p.BudgetID, &p.Name, &p.Description, &p.AccountID, &p.AccountName,
+			&p.ID, &p.BudgetID, &p.Name, &p.Description, &p.AccountID, &p.PositionID, &p.AccountName,
 			&p.FileTypes, &p.Script, &p.SortOrder, &p.CreatedAt, &p.UpdatedAt,
 		); err != nil {
 			return nil, err
@@ -145,8 +151,20 @@ func (v *Vault) SaveImportParser(budgetID, id, name, description, accountID, fil
 	if err := tx.QueryRow(`SELECT 1 FROM budgets WHERE id = ?`, budgetID).Scan(&exists); err != nil {
 		return nil, fmt.Errorf("budget not found: %w", err)
 	}
-	var accName string
-	if accountID != "" {
+	var accName, positionID string
+	if posRef, ok := strings.CutPrefix(accountID, "pos:"); ok {
+		positionID = strings.TrimSpace(posRef)
+		if positionID == "" {
+			return nil, fmt.Errorf("position not found")
+		}
+		if err := tx.QueryRow(`
+			SELECT p.account_id, a.name
+			FROM positions p JOIN accounts a ON a.id = p.account_id
+			WHERE p.id = ? AND p.budget_id = ?
+		`, positionID, budgetID).Scan(&accountID, &accName); err != nil {
+			return nil, fmt.Errorf("position not found: %w", err)
+		}
+	} else if accountID != "" {
 		if err := tx.QueryRow(`SELECT name FROM accounts WHERE id = ? AND budget_id = ?`, accountID, budgetID).Scan(&accName); err != nil {
 			return nil, fmt.Errorf("account not found: %w", err)
 		}
@@ -161,9 +179,9 @@ func (v *Vault) SaveImportParser(budgetID, id, name, description, accountID, fil
 			return nil, err
 		}
 		if _, err := tx.Exec(`
-			INSERT INTO import_parsers (id, budget_id, name, description, account_id, file_types, script, sort_order, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, id, budgetID, name, description, accountID, fileTypes, script, sortOrder, createdAt, now); err != nil {
+			INSERT INTO import_parsers (id, budget_id, name, description, account_id, position_id, file_types, script, sort_order, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, id, budgetID, name, description, accountID, positionID, fileTypes, script, sortOrder, createdAt, now); err != nil {
 			return nil, err
 		}
 	} else {
@@ -172,9 +190,9 @@ func (v *Vault) SaveImportParser(budgetID, id, name, description, accountID, fil
 		}
 		if _, err := tx.Exec(`
 			UPDATE import_parsers
-			SET name = ?, description = ?, account_id = ?, file_types = ?, script = ?, updated_at = ?
+			SET name = ?, description = ?, account_id = ?, position_id = ?, file_types = ?, script = ?, updated_at = ?
 			WHERE id = ? AND budget_id = ?
-		`, name, description, accountID, fileTypes, script, now, id, budgetID); err != nil {
+		`, name, description, accountID, positionID, fileTypes, script, now, id, budgetID); err != nil {
 			return nil, err
 		}
 	}
@@ -188,6 +206,7 @@ func (v *Vault) SaveImportParser(budgetID, id, name, description, accountID, fil
 		Name:        name,
 		Description: description,
 		AccountID:   accountID,
+		PositionID:  positionID,
 		AccountName: accName,
 		FileTypes:   fileTypes,
 		Script:      script,
@@ -282,12 +301,22 @@ type transferHistoryEntry struct {
 	targetAccID string
 }
 
+type parserAssetInfo struct {
+	id              string
+	code            string
+	kind            string
+	quoteCurrency   string
+	precision       int
+	unitPriceMicros int64
+}
+
 type parserRunContext struct {
 	script                    string
 	accountID                 string
 	accountName               string
 	accountCurrency           string
 	accountOnBudget           bool
+	primaryPositionID         string
 	baseCurrency              string
 	catByID                   map[string]string
 	catByLowerName            map[string]string // lower(name) or lower(master : name) -> catID
@@ -301,16 +330,19 @@ type parserRunContext struct {
 	acctTransferHistory       []transferHistoryEntry
 	acctCatHistory            *payeeCatHistory
 	budgetCatHistory          *payeeCatHistory
+	assetsByUpperCode         map[string]parserAssetInfo
+	accountPosByUpperCode     map[string]string // upper(asset.code) -> position_id in ctx.accountID
 }
 
-func dupFingerprint(date string, amtMinor int64, payee, memo string) string {
+func dupFingerprint(date, assetCode string, qtyScaled int64, payee, memo string) string {
+	a := strings.ToUpper(strings.TrimSpace(assetCode))
 	p := strings.ToLower(strings.TrimSpace(payee))
 	m := strings.ToLower(strings.TrimSpace(memo))
 	key := p
 	if key == "" {
 		key = m
 	}
-	return fmt.Sprintf("%s|%d|%s", date, amtMinor, key)
+	return fmt.Sprintf("%s|%s|%d|%s", date, a, qtyScaled, key)
 }
 
 func (v *Vault) loadParserRunContext(budgetID, parserID, scriptOverride, accountID string) (*parserRunContext, error) {
@@ -336,21 +368,37 @@ func (v *Vault) loadParserRunContext(budgetID, parserID, scriptOverride, account
 
 	script := scriptOverride
 	defaultAccID := ""
+	defaultPosID := ""
 	if parserID != "" {
-		var savedScript, savedAccID string
-		if err := v.db.QueryRow(`SELECT script, account_id FROM import_parsers WHERE id = ? AND budget_id = ?`, parserID, budgetID).Scan(&savedScript, &savedAccID); err != nil {
+		var savedScript, savedAccID, savedPosID string
+		if err := v.db.QueryRow(`SELECT script, account_id, position_id FROM import_parsers WHERE id = ? AND budget_id = ?`, parserID, budgetID).Scan(&savedScript, &savedAccID, &savedPosID); err != nil {
 			return nil, fmt.Errorf("import parser not found: %w", err)
 		}
 		if strings.TrimSpace(script) == "" {
 			script = savedScript
 		}
 		defaultAccID = savedAccID
+		defaultPosID = savedPosID
 	}
 	if strings.TrimSpace(script) == "" {
 		return nil, fmt.Errorf("either parserId or scriptOverride is required")
 	}
-	if accountID == "" {
+	explicitPosID := ""
+	if posRef, ok := strings.CutPrefix(accountID, "pos:"); ok {
+		explicitPosID = strings.TrimSpace(posRef)
+		if explicitPosID == "" {
+			return nil, fmt.Errorf("position not found")
+		}
+		var resolvedAccID string
+		if err := v.db.QueryRow(`SELECT account_id FROM positions WHERE id = ? AND budget_id = ?`, explicitPosID, budgetID).Scan(&resolvedAccID); err != nil {
+			return nil, fmt.Errorf("position not found: %w", err)
+		}
+		accountID = resolvedAccID
+	} else if accountID == "" {
 		accountID = defaultAccID
+		explicitPosID = defaultPosID
+	} else if defaultPosID != "" && accountID == defaultAccID {
+		explicitPosID = defaultPosID
 	}
 
 	ctx := &parserRunContext{
@@ -367,14 +415,32 @@ func (v *Vault) loadParserRunContext(budgetID, parserID, scriptOverride, account
 		existingTransferLegsByAmt: make(map[int64][]existingTransferLeg),
 		openAccountsByID:          make(map[string]openAccountInfo),
 		openAccountsByLower:       make(map[string]openAccountInfo),
+		assetsByUpperCode:         make(map[string]parserAssetInfo),
+		accountPosByUpperCode:     make(map[string]string),
+	}
+
+	// Preload budget assets for multi-asset import routing.
+	if astRows, astErr := v.db.Query(`
+		SELECT id, code, kind, quote_currency, precision, unit_price_micros
+		FROM assets WHERE budget_id = ?
+	`, budgetID); astErr == nil {
+		for astRows.Next() {
+			var ai parserAssetInfo
+			if astRows.Scan(&ai.id, &ai.code, &ai.kind, &ai.quoteCurrency, &ai.precision, &ai.unitPriceMicros) == nil {
+				ctx.assetsByUpperCode[strings.ToUpper(strings.TrimSpace(ai.code))] = ai
+			}
+		}
+		astRows.Close()
 	}
 
 	// Load open accounts in budget for transfer auto-detection.
 	if aRows, aErr := v.db.Query(`
-		SELECT id, name, on_budget, currency_code
-		FROM accounts
-		WHERE budget_id = ? AND hidden = 0
-		ORDER BY sortable_index ASC, name ASC
+		SELECT a.id, a.name,
+		       COALESCE((SELECT p.on_budget FROM positions p JOIN assets ast ON ast.id = p.asset_id WHERE p.account_id = a.id ORDER BY p.hidden ASC, CASE WHEN ast.kind='cash' THEN 0 ELSE 1 END, p.sortable_index ASC LIMIT 1), 1),
+		       COALESCE((SELECT ast.quote_currency FROM positions p JOIN assets ast ON ast.id = p.asset_id WHERE p.account_id = a.id ORDER BY p.hidden ASC, CASE WHEN ast.kind='cash' THEN 0 ELSE 1 END, p.sortable_index ASC LIMIT 1), '')
+		FROM accounts a
+		WHERE a.budget_id = ? AND a.hidden = 0
+		ORDER BY a.sortable_index ASC, a.name ASC
 	`, budgetID); aErr == nil {
 		for aRows.Next() {
 			var aid, aname, acur string
@@ -402,13 +468,48 @@ func (v *Vault) loadParserRunContext(budgetID, parserID, scriptOverride, account
 	}
 
 	if accountID != "" {
-		var onBud int
-		if err := v.db.QueryRow(`SELECT name, currency_code, on_budget FROM accounts WHERE id = ? AND budget_id = ?`, accountID, budgetID).Scan(&ctx.accountName, &ctx.accountCurrency, &onBud); err != nil {
+		if err := v.db.QueryRow(`SELECT name FROM accounts WHERE id = ? AND budget_id = ?`, accountID, budgetID).Scan(&ctx.accountName); err != nil {
 			return nil, fmt.Errorf("account not found: %w", err)
 		}
-		ctx.accountOnBudget = onBud != 0
+		if explicitPosID != "" {
+			var aCode, aKind, qCur string
+			var onBInt int
+			if err := v.db.QueryRow(`
+				SELECT ast.code, ast.kind, ast.quote_currency, p.on_budget
+				FROM positions p JOIN assets ast ON ast.id = p.asset_id
+				WHERE p.id = ? AND p.budget_id = ? AND p.account_id = ?
+			`, explicitPosID, budgetID, accountID).Scan(&aCode, &aKind, &qCur, &onBInt); err == nil {
+				ctx.primaryPositionID = explicitPosID
+				ctx.accountOnBudget = onBInt != 0
+				if aKind == AssetKindCash && aCode != "" {
+					ctx.accountCurrency = aCode
+				} else {
+					ctx.accountCurrency = qCur
+				}
+			}
+		}
+		if ctx.primaryPositionID == "" {
+			if pID, _, _, _, qCur, _, onBud, perr := resolveAccountPrimaryPositionTx(v.db, budgetID, accountID); perr == nil {
+				ctx.primaryPositionID = pID
+				ctx.accountOnBudget = onBud
+				ctx.accountCurrency = qCur
+			}
+		}
 		if ctx.accountCurrency == "" {
 			ctx.accountCurrency = baseCur
+		}
+		if posRows, posErr := v.db.Query(`
+			SELECT p.id, ast.code
+			FROM positions p JOIN assets ast ON ast.id = p.asset_id
+			WHERE p.budget_id = ? AND p.account_id = ?
+		`, budgetID, accountID); posErr == nil {
+			for posRows.Next() {
+				var pid, code string
+				if posRows.Scan(&pid, &code) == nil {
+					ctx.accountPosByUpperCode[strings.ToUpper(strings.TrimSpace(code))] = pid
+				}
+			}
+			posRows.Close()
 		}
 	}
 
@@ -449,8 +550,11 @@ func (v *Vault) loadParserRunContext(budgetID, parserID, scriptOverride, account
 	// Load existing transactions on target account for duplicate, transfer dedupe & fuzzy import match detection.
 	if accountID != "" {
 		tRows, err := v.db.Query(`
-			SELECT t.id, t.date, t.amount_minor, COALESCE(p.name, ''), t.memo, t.external_id, t.matched_tx_id, t.transfer_transaction_id
+			SELECT t.id, t.position_id, t.date, t.amount_minor, t.quantity_scaled, UPPER(COALESCE(ast.code, '')),
+			       COALESCE(p.name, ''), t.memo, t.external_id, t.matched_tx_id, t.transfer_transaction_id
 			FROM transactions t
+			LEFT JOIN positions pos ON pos.id = t.position_id
+			LEFT JOIN assets ast ON ast.id = pos.asset_id
 			LEFT JOIN payees p ON p.id = t.payee_id
 			WHERE t.budget_id = ? AND t.account_id = ?
 			ORDER BY t.id ASC
@@ -459,27 +563,30 @@ func (v *Vault) loadParserRunContext(budgetID, parserID, scriptOverride, account
 			return nil, err
 		}
 		type rawCand struct {
-			id, dt, payee, extID, transferTxID string
-			amtMinor                           int64
+			id, posID, dt, payee, extID, transferTxID string
+			amtMinor                                  int64
 		}
 		var allRows []rawCand
 		alreadyMatchedTargets := make(map[string]bool)
 		for tRows.Next() {
-			var id, dt, payee, memo, extID, matchedTxID, transferTxID string
-			var amtMinor int64
-			if err := tRows.Scan(&id, &dt, &amtMinor, &payee, &memo, &extID, &matchedTxID, &transferTxID); err != nil {
+			var id, posID, dt, assetCode, payee, memo, extID, matchedTxID, transferTxID string
+			var amtMinor, qtyScaled int64
+			if err := tRows.Scan(&id, &posID, &dt, &amtMinor, &qtyScaled, &assetCode, &payee, &memo, &extID, &matchedTxID, &transferTxID); err != nil {
 				tRows.Close()
 				return nil, err
 			}
 			if extID != "" {
 				ctx.existingExtIDs[extID] = true
 			}
-			fp := dupFingerprint(dt, amtMinor, payee, memo)
+			if assetCode == "" {
+				assetCode = strings.ToUpper(ctx.accountCurrency)
+			}
+			fp := dupFingerprint(dt, assetCode, qtyScaled, payee, memo)
 			ctx.existingFPCount[fp]++
 			if matchedTxID != "" {
 				alreadyMatchedTargets[matchedTxID] = true
 			} else {
-				allRows = append(allRows, rawCand{id: id, dt: dt, payee: payee, extID: extID, transferTxID: transferTxID, amtMinor: amtMinor})
+				allRows = append(allRows, rawCand{id: id, posID: posID, dt: dt, payee: payee, extID: extID, transferTxID: transferTxID, amtMinor: amtMinor})
 			}
 		}
 		if err := tRows.Err(); err != nil {
@@ -489,6 +596,10 @@ func (v *Vault) loadParserRunContext(budgetID, parserID, scriptOverride, account
 		tRows.Close()
 		for _, rc := range allRows {
 			if alreadyMatchedTargets[rc.id] {
+				continue
+			}
+			// Scope fuzzy & transfer dedupe matching to the account's primary position so secondary currencies/securities never collide.
+			if ctx.primaryPositionID != "" && rc.posID != ctx.primaryPositionID {
 				continue
 			}
 			k := dateAmtKey{date: rc.dt, amtMinor: rc.amtMinor}
@@ -522,10 +633,10 @@ func loadPayeeCatHistoryDB(q sqlQuerier, budgetID, accountID string) *payeeCatHi
 		rows, err = q.Query(`
 			SELECT COALESCE(p.name, ''), t.category_id, COALESCE(c.name, ''), t.date
 			FROM transactions t
-			JOIN accounts a ON a.id = t.account_id
+			JOIN positions pos ON pos.id = t.position_id
 			JOIN payees p ON p.id = t.payee_id
 			LEFT JOIN categories c ON c.id = t.category_id
-			WHERE t.budget_id = ? AND t.account_id = ? AND a.on_budget = 1
+			WHERE t.budget_id = ? AND t.account_id = ? AND pos.on_budget = 1
 			  AND t.category_id != '' AND t.category_id != ?
 			  AND (t.category_id IN (?, ?) OR COALESCE(c.hidden, 0) = 0)
 			  AND t.transfer_account_id = '' AND t.transfer_transaction_id = ''
@@ -537,10 +648,10 @@ func loadPayeeCatHistoryDB(q sqlQuerier, budgetID, accountID string) *payeeCatHi
 		rows, err = q.Query(`
 			SELECT COALESCE(p.name, ''), t.category_id, COALESCE(c.name, ''), t.date
 			FROM transactions t
-			JOIN accounts a ON a.id = t.account_id
+			JOIN positions pos ON pos.id = t.position_id
 			JOIN payees p ON p.id = t.payee_id
 			LEFT JOIN categories c ON c.id = t.category_id
-			WHERE t.budget_id = ? AND a.on_budget = 1
+			WHERE t.budget_id = ? AND pos.on_budget = 1
 			  AND t.category_id != '' AND t.category_id != ?
 			  AND (t.category_id IN (?, ?) OR COALESCE(c.hidden, 0) = 0)
 			  AND t.transfer_account_id = '' AND t.transfer_transaction_id = ''
@@ -813,10 +924,78 @@ func (v *Vault) evaluateImportParser(budgetID, parserID, scriptOverride, account
 	}
 
 	for _, r := range runRes.Rows {
-		amtMinor := int64(math.Round(r.Amount * scale))
-		amtMilli := MinorToMilli(amtMinor, dp)
+		rowAssetCode := strings.ToUpper(strings.TrimSpace(r.AssetCode))
+		rowDP := dp
+		rowScale := scale
+		rowCurrency := ctx.accountCurrency
+		rowAssetKind := AssetKindCash
+		rowPosID := ctx.primaryPositionID
+		var amtMinor, amtMilli, qtyScaled, unitPriceMicros int64
+		unitPriceMicros = 1_000_000
+		isMultiAssetRow := rowAssetCode != "" || r.Units != nil
+
+		if !isMultiAssetRow {
+			amtMinor = int64(math.Round(r.Amount * scale))
+			amtMilli = MinorToMilli(amtMinor, dp)
+			qtyScaled = amtMinor
+		} else {
+			if rowAssetCode == "" {
+				rowAssetCode = ctx.accountCurrency
+			}
+			existingAsset, hasExistingAsset := ctx.assetsByUpperCode[rowAssetCode]
+			if existingPosID, ok := ctx.accountPosByUpperCode[rowAssetCode]; ok {
+				rowPosID = existingPosID
+			} else {
+				rowPosID = ""
+			}
+			isSecurity := r.Units != nil
+			if !isSecurity && hasExistingAsset {
+				isSecurity = existingAsset.kind == AssetKindSecurity
+			} else if !isSecurity && !hasExistingAsset {
+				// 3-letter ISO currency code without units -> cash; otherwise security (e.g. VWRA, IWDA).
+				_, isoErr := NormalizeCurrencyCode(rowAssetCode)
+				isSecurity = isoErr != nil
+			}
+			if isSecurity {
+				rowAssetKind = AssetKindSecurity
+				rowDP = 6
+				if hasExistingAsset && existingAsset.precision >= 0 {
+					rowDP = existingAsset.precision
+				}
+				rowScale = assetScaleFactor(rowDP)
+				unitsVal := r.Amount
+				if r.Units != nil {
+					unitsVal = *r.Units
+				}
+				qtyScaled = int64(math.Round(unitsVal * rowScale))
+				if r.UnitPrice != nil {
+					unitPriceMicros = int64(math.Round(*r.UnitPrice * 1e6))
+				} else if hasExistingAsset && existingAsset.unitPriceMicros > 0 {
+					unitPriceMicros = existingAsset.unitPriceMicros
+				} else if r.Units != nil && *r.Units != 0 && r.Amount != 0 {
+					unitPriceMicros = int64(math.Round(math.Abs(r.Amount / *r.Units) * 1e6))
+				} else {
+					unitPriceMicros = 0
+				}
+				if hasExistingAsset && existingAsset.quoteCurrency != "" {
+					rowCurrency = existingAsset.quoteCurrency
+				}
+				amtMinor = 0
+				amtMilli = 0
+			} else {
+				rowAssetKind = AssetKindCash
+				rowCurrency = rowAssetCode
+				rowDP = CurrencyDecimalPlaces(rowAssetCode)
+				rowScale = math.Pow10(rowDP)
+				amtMinor = int64(math.Round(r.Amount * rowScale))
+				amtMilli = MinorToMilli(amtMinor, rowDP)
+				qtyScaled = amtMinor
+				unitPriceMicros = 1_000_000
+			}
+		}
+
 		catID, catName := resolveParsedCategory(ctx, r.Category)
-		if r.Error == "" && catID == "" && strings.TrimSpace(r.Category) == "" && ctx.accountOnBudget {
+		if r.Error == "" && catID == "" && strings.TrimSpace(r.Category) == "" && ctx.accountOnBudget && rowAssetKind == AssetKindCash {
 			catID, catName = inferCategoryByPayee(ctx, r.Payee)
 		}
 
@@ -833,14 +1012,18 @@ func (v *Vault) evaluateImportParser(budgetID, parserID, scriptOverride, account
 					seenExtID[r.ExternalID] = true
 				}
 			} else {
-				fp := dupFingerprint(r.Date, amtMinor, r.Payee, r.Memo)
+				fpAsset := rowAssetCode
+				if fpAsset == "" {
+					fpAsset = ctx.accountCurrency
+				}
+				fp := dupFingerprint(r.Date, fpAsset, qtyScaled, r.Payee, r.Memo)
 				if consumedFP[fp] < ctx.existingFPCount[fp] {
 					isDup = true
 					consumedFP[fp]++
 				}
 			}
 
-			if !isDup {
+			if !isDup && rowAssetKind == AssetKindCash && (!isMultiAssetRow || strings.EqualFold(rowCurrency, ctx.accountCurrency)) {
 				// Step 1: Dedupe against an existing counter-transfer leg in this account (±2 days, exact amount_minor, no external_id yet).
 				if legs := ctx.existingTransferLegsByAmt[amtMinor]; len(legs) > 0 {
 					bestDelta := 999
@@ -903,8 +1086,13 @@ func (v *Vault) evaluateImportParser(budgetID, parserID, scriptOverride, account
 			Date:              r.Date,
 			Amount:            amtMilli,
 			AmountMinor:       amtMinor,
-			DecimalPlaces:     dp,
-			CurrencyCode:      ctx.accountCurrency,
+			DecimalPlaces:     rowDP,
+			CurrencyCode:      rowCurrency,
+			PositionID:        rowPosID,
+			AssetCode:         rowAssetCode,
+			AssetKind:         rowAssetKind,
+			QuantityScaled:    qtyScaled,
+			UnitPriceMicros:   unitPriceMicros,
 			Payee:             effectivePayee,
 			PayeeName:         effectivePayee,
 			Memo:              r.Memo,
@@ -989,11 +1177,33 @@ func (v *Vault) ExecuteImportParserRows(budgetID, parserID, scriptOverride, acco
 		defer tx.Rollback()
 
 		var accName, accCur, baseCur string
-		var accOnBudInt int
-		if err := tx.QueryRow(`SELECT name, currency_code, on_budget FROM accounts WHERE id = ? AND budget_id = ?`, ctx.accountID, budgetID).Scan(&accName, &accCur, &accOnBudInt); err != nil {
+		if err := tx.QueryRow(`SELECT name FROM accounts WHERE id = ? AND budget_id = ?`, ctx.accountID, budgetID).Scan(&accName); err != nil {
 			return nil, fmt.Errorf("account not found: %w", err)
 		}
-		accOnBudget := accOnBudInt != 0
+		var srcPosID, srcAssetID, srcAssetCode, srcAssetKind, qCur string
+		var srcAssetPrec int
+		var accOnBudget bool
+		var perr error
+		if ctx.primaryPositionID != "" {
+			var onBInt int
+			perr = tx.QueryRow(`
+				SELECT p.id, a.id, a.code, a.kind, a.quote_currency, a.precision, p.on_budget
+				FROM positions p JOIN assets a ON a.id = p.asset_id
+				WHERE p.id = ? AND p.budget_id = ? AND p.account_id = ?
+			`, ctx.primaryPositionID, budgetID, ctx.accountID).Scan(&srcPosID, &srcAssetID, &srcAssetCode, &srcAssetKind, &qCur, &srcAssetPrec, &onBInt)
+			accOnBudget = onBInt != 0
+		}
+		if srcPosID == "" {
+			srcPosID, srcAssetID, srcAssetCode, srcAssetKind, qCur, srcAssetPrec, accOnBudget, perr = resolveAccountPrimaryPositionTx(tx, budgetID, ctx.accountID)
+		}
+		if perr != nil {
+			return nil, fmt.Errorf("account position not found: %w", perr)
+		}
+		if srcAssetKind == AssetKindCash && srcAssetCode != "" {
+			accCur = srcAssetCode
+		} else {
+			accCur = qCur
+		}
 		_ = tx.QueryRow(`SELECT currency_code FROM budgets WHERE id = ?`, budgetID).Scan(&baseCur)
 		if baseCur == "" {
 			baseCur = "USD"
@@ -1001,20 +1211,123 @@ func (v *Vault) ExecuteImportParserRows(budgetID, parserID, scriptOverride, acco
 		if accCur == "" {
 			accCur = baseCur
 		}
-		accDP := CurrencyDecimalPlaces(accCur)
 		baseDP := CurrencyDecimalPlaces(baseCur)
 		fxToBase := LookupRateToBaseTx(tx, accCur, baseCur)
 
 		stmt, err := tx.Prepare(`
 			INSERT INTO transactions (
-				id, budget_id, account_id, date, amount, amount_minor, decimal_places, base_amount_minor, base_decimal_places,
-				payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_transaction_id, exchange_rate, fx_rate, external_id, matched_tx_id
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?)
+				id, budget_id, account_id, position_id, date, amount, amount_minor, decimal_places,
+				quantity_scaled, unit_price_micros, base_amount_minor, base_decimal_places,
+				payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_position_id, transfer_transaction_id,
+				exchange_rate, fx_rate, external_id, matched_tx_id
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?)
 		`)
 		if err != nil {
 			return nil, err
 		}
 		defer stmt.Close()
+
+		type resolvedImportPos struct {
+			posID     string
+			assetID   string
+			code      string
+			kind      string
+			quoteCur  string
+			precision int
+			onBudget  bool
+		}
+		posCache := map[string]resolvedImportPos{
+			strings.ToUpper(srcAssetCode): {
+				posID: srcPosID, assetID: srcAssetID, code: srcAssetCode,
+				kind: srcAssetKind, quoteCur: accCur, precision: srcAssetPrec, onBudget: accOnBudget,
+			},
+		}
+		createdAnyPos := false
+		ensureImportPosition := func(row ParsedTransactionPreview) (resolvedImportPos, error) {
+			code := strings.ToUpper(strings.TrimSpace(row.AssetCode))
+			if code == "" {
+				return posCache[strings.ToUpper(srcAssetCode)], nil
+			}
+			if cached, ok := posCache[code]; ok {
+				return cached, nil
+			}
+			// Look up or create asset in budget.
+			var astID, astKind, astQuote string
+			var astPrec int
+			err := tx.QueryRow(`
+				SELECT id, kind, quote_currency, precision
+				FROM assets WHERE budget_id = ? AND upper(code) = ? LIMIT 1
+			`, budgetID, code).Scan(&astID, &astKind, &astQuote, &astPrec)
+			if err != nil {
+				astID = uuid.NewString()
+				astKind = row.AssetKind
+				if astKind != AssetKindCash && astKind != AssetKindSecurity {
+					astKind = AssetKindCash
+				}
+				now := time.Now().UTC().Format(time.RFC3339)
+				if astKind == AssetKindCash {
+					astQuote = code
+					astPrec = CurrencyDecimalPlaces(code)
+					cashClassID := findCashClassID(tx, budgetID)
+					if _, ierr := tx.Exec(`
+						INSERT INTO assets (
+							id, budget_id, code, name, kind, quote_currency, precision, asset_class_id,
+							ticker, valuation_mode, unit_price_micros, price_plugin_id, price_params_json,
+							price_updated_at, price_error, notes
+						) VALUES (?, ?, ?, ?, 'cash', ?, ?, ?, '', 'manual', 1000000, '', '', ?, '', '')
+					`, astID, budgetID, code, code, astQuote, astPrec, cashClassID, now); ierr != nil {
+						return resolvedImportPos{}, ierr
+					}
+					_ = EnsureFXRateTx(tx, code, baseCur)
+				} else {
+					astQuote = row.CurrencyCode
+					if astQuote == "" {
+						astQuote = accCur
+					}
+					astPrec = row.DecimalPlaces
+					if astPrec <= 0 {
+						astPrec = 6
+					}
+					if _, ierr := tx.Exec(`
+						INSERT INTO assets (
+							id, budget_id, code, name, kind, quote_currency, precision, asset_class_id,
+							ticker, valuation_mode, unit_price_micros, price_plugin_id, price_params_json,
+							price_updated_at, price_error, notes
+						) VALUES (?, ?, ?, ?, 'security', ?, ?, '', ?, 'manual', ?, '', '', ?, '', '')
+					`, astID, budgetID, code, code, astQuote, astPrec, code, row.UnitPriceMicros, now); ierr != nil {
+						return resolvedImportPos{}, ierr
+					}
+				}
+			}
+			// Look up or create position in ctx.accountID for astID.
+			var pID string
+			var posOnBInt int
+			if perr := tx.QueryRow(`SELECT id, on_budget FROM positions WHERE budget_id = ? AND account_id = ? AND asset_id = ? LIMIT 1`, budgetID, ctx.accountID, astID).Scan(&pID, &posOnBInt); perr != nil {
+				pID = uuid.NewString()
+				var sortIdx int64
+				_ = tx.QueryRow(`SELECT COALESCE(MAX(sortable_index), -1) + 1 FROM positions WHERE account_id = ?`, ctx.accountID).Scan(&sortIdx)
+				posOnBInt = 0
+				inA := 1
+				if astKind == AssetKindCash && accOnBudget {
+					posOnBInt = 1
+					inA = 0
+				}
+				if _, ierr := tx.Exec(`
+					INSERT INTO positions (
+						id, budget_id, account_id, asset_id, on_budget, in_allocation,
+						asset_class_override_id, hidden, sortable_index, note
+					) VALUES (?, ?, ?, ?, ?, ?, '', 0, ?, '')
+				`, pID, budgetID, ctx.accountID, astID, posOnBInt, inA, sortIdx); ierr != nil {
+					return resolvedImportPos{}, ierr
+				}
+				createdAnyPos = true
+			}
+			resPos := resolvedImportPos{
+				posID: pID, assetID: astID, code: code, kind: astKind, quoteCur: astQuote, precision: astPrec, onBudget: posOnBInt != 0,
+			}
+			posCache[code] = resPos
+			return resPos, nil
+		}
 
 		res := &ImportExecuteResult{
 			Errors:       append([]string(nil), preview.Errors...),
@@ -1042,16 +1355,47 @@ func (v *Vault) ExecuteImportParserRows(budgetID, parserID, scriptOverride, acco
 				}
 			}
 
-			amtMinor := row.AmountMinor
-			amtMilli := MinorToMilli(amtMinor, accDP)
-			baseMinor := ConvertMinorWithRate(amtMinor, accDP, fxToBase, baseDP)
+			rowPos, rperr := ensureImportPosition(row)
+			if rperr != nil {
+				return nil, rperr
+			}
+			rowQuoteCur := rowPos.quoteCur
+			if rowQuoteCur == "" {
+				rowQuoteCur = baseCur
+			}
+			rowQuoteDP := CurrencyDecimalPlaces(rowQuoteCur)
+			rowFXToBase := fxToBase
+			if !strings.EqualFold(rowQuoteCur, accCur) {
+				rowFXToBase = LookupRateToBaseTx(tx, rowQuoteCur, baseCur)
+			}
+
+			var amtMinor, amtMilli, qtyScaled, unitPriceMicros, baseMinor int64
+			var txDP int
+			if rowPos.kind == AssetKindSecurity {
+				qtyScaled = row.QuantityScaled
+				unitPriceMicros = row.UnitPriceMicros
+				txDP = rowPos.precision
+				amtMinor = 0
+				amtMilli = 0
+				qMinor := positionMarketValueQuoteMinor(AssetKindSecurity, qtyScaled, rowPos.precision, unitPriceMicros, rowQuoteDP)
+				baseMinor = ConvertMinorWithRate(qMinor, rowQuoteDP, rowFXToBase, baseDP)
+			} else {
+				txDP = rowQuoteDP
+				amtMinor = row.AmountMinor
+				amtMilli = MinorToMilli(amtMinor, txDP)
+				qtyScaled = amtMinor
+				unitPriceMicros = 1_000_000
+				baseMinor = ConvertMinorWithRate(amtMinor, txDP, rowFXToBase, baseDP)
+			}
 
 			// Auto-create linked 2-leg transfer when TransferAccountID is set and not matched to an existing row.
-			if row.TransferAccountID != "" && matchedTxID == "" {
-				var tgtName, tgtCur string
-				var tgtOnBudInt int
-				if terr := tx.QueryRow(`SELECT name, currency_code, on_budget FROM accounts WHERE id = ? AND budget_id = ?`, row.TransferAccountID, budgetID).Scan(&tgtName, &tgtCur, &tgtOnBudInt); terr == nil {
-					tgtOnBudget := tgtOnBudInt != 0
+			if row.TransferAccountID != "" && matchedTxID == "" && rowPos.kind == AssetKindCash {
+				var tgtName string
+				if terr := tx.QueryRow(`SELECT name FROM accounts WHERE id = ? AND budget_id = ?`, row.TransferAccountID, budgetID).Scan(&tgtName); terr == nil {
+					tgtPosID, _, _, _, tgtCur, _, tgtOnBudget, tperr := resolveAccountPrimaryPositionTx(tx, budgetID, row.TransferAccountID)
+					if tperr != nil {
+						continue
+					}
 					if tgtCur == "" {
 						tgtCur = baseCur
 					}
@@ -1061,13 +1405,13 @@ func (v *Vault) ExecuteImportParserRows(budgetID, parserID, scriptOverride, acco
 					srcCatID := row.CategoryID
 					counterCatID := ""
 					switch {
-					case accOnBudget && tgtOnBudget:
+					case rowPos.onBudget && tgtOnBudget:
 						srcCatID = ""
 						counterCatID = ""
-					case !accOnBudget && !tgtOnBudget:
+					case !rowPos.onBudget && !tgtOnBudget:
 						srcCatID = ""
 						counterCatID = ""
-					case !accOnBudget && tgtOnBudget:
+					case !rowPos.onBudget && tgtOnBudget:
 						srcCatID = ""
 						counterCatID = row.CategoryID
 					default:
@@ -1075,7 +1419,7 @@ func (v *Vault) ExecuteImportParserRows(budgetID, parserID, scriptOverride, acco
 						counterCatID = ""
 					}
 
-					counterAmtMilli, exchRate, counterExchRate, fxErr := resolveTransferFX(tx, baseCur, accCur, tgtCur, amtMilli, 0, 0)
+					counterAmtMilli, exchRate, counterExchRate, fxErr := resolveTransferFX(tx, baseCur, rowQuoteCur, tgtCur, amtMilli, 0, 0)
 					if fxErr != nil {
 						return nil, fxErr
 					}
@@ -1083,68 +1427,85 @@ func (v *Vault) ExecuteImportParserRows(budgetID, parserID, scriptOverride, acco
 					counterAmtMilli = MinorToMilli(counterMinor, tgtDP)
 					counterBaseMinor := ConvertMinorWithRate(counterMinor, tgtDP, tgtFXToBase, baseDP)
 
-					srcPayeeName := "Transfer : " + tgtName
-					counterPayeeName := "Transfer : " + accName
-					srcPayeeID, err := ensurePayeeTx(tx, budgetID, srcPayeeName)
+					srcPayeeName := smartTransferPayeeNameTx(tx, budgetID, row.TransferAccountID, tgtName, tgtCur)
+					counterPayeeName := smartTransferPayeeNameTx(tx, budgetID, ctx.accountID, accName, rowPos.code)
+					srcPayeeID, err := ensurePositionTransferPayeeTx(tx, budgetID, row.TransferAccountID, tgtPosID, srcPayeeName)
 					if err != nil {
 						return nil, err
 					}
-					counterPayeeID, err := ensurePayeeTx(tx, budgetID, counterPayeeName)
+					counterPayeeID, err := ensurePositionTransferPayeeTx(tx, budgetID, ctx.accountID, rowPos.posID, counterPayeeName)
 					if err != nil {
 						return nil, err
 					}
 					txID := uuid.NewString()
 					counterID := uuid.NewString()
 					if _, err := stmt.Exec(
-						txID, budgetID, ctx.accountID, row.Date, amtMilli, amtMinor, accDP, baseMinor, baseDP,
-						srcPayeeID, srcCatID, row.Memo, row.Cleared, row.TransferAccountID, counterID, exchRate, fxToBase, row.ExternalID, "",
+						txID, budgetID, ctx.accountID, rowPos.posID, row.Date, amtMilli, amtMinor, txDP, qtyScaled, unitPriceMicros, baseMinor, baseDP,
+						srcPayeeID, srcCatID, row.Memo, row.Cleared, row.TransferAccountID, tgtPosID, counterID, exchRate, rowFXToBase, row.ExternalID, "",
 					); err != nil {
 						return nil, err
 					}
 					// Counter-leg is inserted with empty external_id and Uncleared so importing the counter account's statement dedupes against it cleanly.
 					if _, err := stmt.Exec(
-						counterID, budgetID, row.TransferAccountID, row.Date, counterAmtMilli, counterMinor, tgtDP, counterBaseMinor, baseDP,
-						counterPayeeID, counterCatID, row.Memo, "Uncleared", ctx.accountID, txID, counterExchRate, tgtFXToBase, "", "",
+						counterID, budgetID, row.TransferAccountID, tgtPosID, row.Date, counterAmtMilli, counterMinor, tgtDP, counterMinor, int64(1_000_000), counterBaseMinor, baseDP,
+						counterPayeeID, counterCatID, row.Memo, "Uncleared", ctx.accountID, rowPos.posID, txID, counterExchRate, tgtFXToBase, "", "",
 					); err != nil {
 						return nil, err
 					}
 					res.ImportedCount++
 					res.Transactions = append(res.Transactions, Transaction{
-						ID:                txID,
-						BudgetID:          budgetID,
-						AccountID:         ctx.accountID,
-						AccountName:       accName,
-						AccountCurrency:   accCur,
-						Date:              row.Date,
-						Amount:            amtMilli,
-						AmountMinor:       amtMinor,
-						DecimalPlaces:     accDP,
-						BaseAmountMinor:   baseMinor,
-						BaseDecimalPlaces: baseDP,
-						PayeeID:           srcPayeeID,
-						PayeeName:         srcPayeeName,
-						CategoryID:        srcCatID,
-						CategoryName:      row.CategoryName,
-						Memo:              row.Memo,
-						Cleared:           row.Cleared,
-						TransferAccountID: row.TransferAccountID,
-						TransferTxID:      counterID,
-						TransferCurrency:  tgtCur,
-						ExchangeRate:      exchRate,
-						FXRate:            fxToBase,
+						ID:                 txID,
+						BudgetID:           budgetID,
+						AccountID:          ctx.accountID,
+						PositionID:         rowPos.posID,
+						AssetID:            rowPos.assetID,
+						AssetCode:          rowPos.code,
+						AssetKind:          rowPos.kind,
+						AssetPrecision:     rowPos.precision,
+						AccountName:        accName,
+						AccountCurrency:    rowQuoteCur,
+						Date:               row.Date,
+						Amount:             amtMilli,
+						AmountMinor:        amtMinor,
+						DecimalPlaces:      txDP,
+						QuantityScaled:     qtyScaled,
+						UnitPriceMicros:    unitPriceMicros,
+						BaseAmountMinor:    baseMinor,
+						BaseDecimalPlaces:  baseDP,
+						PayeeID:            srcPayeeID,
+						PayeeName:          srcPayeeName,
+						CategoryID:         srcCatID,
+						CategoryName:       row.CategoryName,
+						Memo:               row.Memo,
+						Cleared:            row.Cleared,
+						TransferAccountID:  row.TransferAccountID,
+						TransferPositionID: tgtPosID,
+						TransferTxID:       counterID,
+						TransferCurrency:   tgtCur,
+						ExchangeRate:       exchRate,
+						FXRate:             rowFXToBase,
 					})
 					continue
 				}
 			}
 
+			rowCatID := row.CategoryID
+			rowCatName := row.CategoryName
+			if !rowPos.onBudget {
+				rowCatID = ""
+				rowCatName = ""
+			}
+			if isReservedTransferPayeeName(row.PayeeName) {
+				return nil, fmt.Errorf("payee name %q uses reserved 'Transfer :' prefix with no matching open account", row.PayeeName)
+			}
 			payeeID, err := ensurePayeeTx(tx, budgetID, row.PayeeName)
 			if err != nil {
 				return nil, err
 			}
 			txID := uuid.NewString()
 			if _, err := stmt.Exec(
-				txID, budgetID, ctx.accountID, row.Date, amtMilli, amtMinor, accDP, baseMinor, baseDP,
-				payeeID, row.CategoryID, row.Memo, row.Cleared, "", "", 1.0, fxToBase, row.ExternalID, matchedTxID,
+				txID, budgetID, ctx.accountID, rowPos.posID, row.Date, amtMilli, amtMinor, txDP, qtyScaled, unitPriceMicros, baseMinor, baseDP,
+				payeeID, rowCatID, row.Memo, row.Cleared, "", "", "", 1.0, rowFXToBase, row.ExternalID, matchedTxID,
 			); err != nil {
 				return nil, err
 			}
@@ -1156,24 +1517,37 @@ func (v *Vault) ExecuteImportParserRows(budgetID, parserID, scriptOverride, acco
 				ID:                txID,
 				BudgetID:          budgetID,
 				AccountID:         ctx.accountID,
+				PositionID:        rowPos.posID,
+				AssetID:           rowPos.assetID,
+				AssetCode:         rowPos.code,
+				AssetKind:         rowPos.kind,
+				AssetPrecision:    rowPos.precision,
 				AccountName:       accName,
-				AccountCurrency:   accCur,
+				AccountCurrency:   rowQuoteCur,
 				Date:              row.Date,
 				Amount:            amtMilli,
 				AmountMinor:       amtMinor,
-				DecimalPlaces:     accDP,
+				DecimalPlaces:     txDP,
+				QuantityScaled:    qtyScaled,
+				UnitPriceMicros:   unitPriceMicros,
 				BaseAmountMinor:   baseMinor,
 				BaseDecimalPlaces: baseDP,
 				PayeeID:           payeeID,
 				PayeeName:         row.PayeeName,
-				CategoryID:        row.CategoryID,
-				CategoryName:      row.CategoryName,
+				CategoryID:        rowCatID,
+				CategoryName:      rowCatName,
 				Memo:              row.Memo,
 				Cleared:           row.Cleared,
 				ExchangeRate:      1.0,
-				FXRate:            fxToBase,
+				FXRate:            rowFXToBase,
 				MatchedTxID:       matchedTxID,
 			})
+		}
+
+		if createdAnyPos {
+			if err := syncAccountTransferPayeeNamesTx(tx, budgetID, ctx.accountID, accName); err != nil {
+				return nil, err
+			}
 		}
 
 		if err := tx.Commit(); err != nil {

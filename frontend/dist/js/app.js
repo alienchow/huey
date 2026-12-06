@@ -11,22 +11,44 @@ import { showToast, openNewBudgetModal, openAccountModal } from './ui.js';
 import { renderSplashScreen } from './splash.js';
 import { renderYNABBanner, openYNABImportModal } from './ynab_modal.js';
 import { createBudgetViewController } from './budget_view.js';
-import { createAccountsViewController, closeActiveTxContextMenu } from './accounts_view.js';
+import { createAccountsViewController, closeActiveTxContextMenu, closeActiveAssetTagPopover } from './accounts_view.js';
+import { createAssetsViewController, formatScaledUnits, formatMinorToBase, minorToMilliunits, currencyDecimalPlaces } from './assets_view.js';
 import { createReportsViewController } from './reports_view.js';
 import { createVaultViewController } from './vault_view.js';
 import { createParsersViewController } from './parsers_view.js';
 import { getTheme, initTheme, getMascotSrc } from './theme.js';
 import { closeActivePayeeAutocomplete } from './payee_autocomplete.js';
 import { initCustomSelects, closeActiveCustomSelect } from './custom_select.js';
+import { initCustomDates, closeActiveCustomDate } from './custom_date.js';
 import { initHueyAnimations, triggerHueyHop } from './huey_anim.js';
 
 initTheme();
 initCustomSelects();
+initCustomDates();
 initHueyAnimations();
 
 const STORAGE_KEY_MONTH = 'huey_active_month';
 const STORAGE_KEY_VIEW = 'huey_active_view';
 const STORAGE_KEY_SIDEBAR_COLLAPSED = 'huey_sidebar_collapsed';
+const STORAGE_KEY_SIDEBAR_GROUP_MODE = 'huey_sidebar_group_mode';
+
+function loadSidebarGroupMode() {
+  try {
+    const v = localStorage.getItem(STORAGE_KEY_SIDEBAR_GROUP_MODE);
+    if (v === 'asset') return 'asset';
+  } catch {
+    // ignore
+  }
+  return 'account';
+}
+
+function saveSidebarGroupMode(mode) {
+  try {
+    localStorage.setItem(STORAGE_KEY_SIDEBAR_GROUP_MODE, mode);
+  } catch {
+    // ignore
+  }
+}
 
 function loadSidebarCollapsed() {
   try {
@@ -47,6 +69,7 @@ function saveSidebarCollapsed(collapsed) {
 const SIDEBAR_ICONS = {
   budget: `<svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/></svg>`,
   accounts: `<svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" x2="21" y1="22" y2="22"/><line x1="6" x2="6" y1="18" y2="11"/><line x1="10" x2="10" y1="18" y2="11"/><line x1="14" x2="14" y1="18" y2="11"/><line x1="18" x2="18" y1="18" y2="11"/><polygon points="12 2 20 7 4 7"/></svg>`,
+  assets: `<svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>`,
   reports: `<svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" x2="18" y1="20" y2="10"/><line x1="12" x2="12" y1="20" y2="4"/><line x1="6" x2="6" y1="20" y2="14"/><line x1="2" x2="22" y1="20" y2="20"/></svg>`,
   settings: `<svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>`,
   parsers: `<svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>`,
@@ -79,23 +102,33 @@ const state = {
   vaultInfo: null,
   budgets: [],
   activeBudgetId: '',
-  activeView: 'budget', // 'budget' | 'accounts' | 'reports' | 'vault'
+  activeView: 'budget', // 'budget' | 'accounts' | 'assets' | 'reports' | 'parsers' | 'vault'
   activeMonth: currentYearMonth(),
   selectedAccountId: null,
+  selectedPositionId: null,
+  selectedAssetId: null,
+  focusAssetId: null,
   pendingRegisterFilter: null,
   accounts: [],
+  positions: [],
+  assets: [],
   categoryGroups: [],
   payees: [],
   fxRates: [],
   detectedYNAB: [],
   ynabBannerDismissed: false,
   sidebarCollapsed: loadSidebarCollapsed(),
+  sidebarGroupMode: loadSidebarGroupMode(),
+  refreshingSidebarPrices: false,
   collapsedScopeGroups: new Set(['closed']),
   collapsedCurrencyGroups: new Set(),
+  collapsedAccountGroups: new Set(),
+  collapsedAssetGroups: new Set(),
 };
 
 const budgetView = createBudgetViewController();
 const accountsView = createAccountsViewController();
+const assetsView = createAssetsViewController();
 const reportsView = createReportsViewController();
 const vaultView = createVaultViewController();
 const parsersView = createParsersViewController();
@@ -305,7 +338,7 @@ function restoreSessionContext() {
     const savedMonth = sessionStorage.getItem(STORAGE_KEY_MONTH);
     const savedView = sessionStorage.getItem(STORAGE_KEY_VIEW);
     if (savedMonth && /^\d{4}-\d{2}$/.test(savedMonth)) state.activeMonth = savedMonth;
-    if (['budget', 'accounts', 'reports', 'vault', 'parsers'].includes(savedView)) state.activeView = savedView;
+    if (['budget', 'accounts', 'assets', 'reports', 'vault', 'parsers'].includes(savedView)) state.activeView = savedView;
   } catch {
     // ignore
   }
@@ -454,17 +487,27 @@ async function loadBudgetsAndActiveData({ preferSaved = false } = {}) {
 
 async function loadActiveBudgetMetadata(budgetId) {
   if (!budgetId) return;
-  const [accounts, groups, payees] = await Promise.all([
+  const [accounts, groups, payees, positions, assets] = await Promise.all([
     api.listAccounts(budgetId).catch(() => []),
     api.listCategoryGroups(budgetId).catch(() => []),
     api.listPayees(budgetId).catch(() => []),
+    api.getPositions(budgetId).catch(() => []),
+    api.getAssets(budgetId).catch(() => []),
   ]);
   state.accounts = Array.isArray(accounts) ? accounts : [];
   state.categoryGroups = Array.isArray(groups) ? groups : [];
   state.payees = Array.isArray(payees) ? payees : [];
+  state.positions = Array.isArray(positions) ? positions : [];
+  state.assets = Array.isArray(assets) ? assets : [];
 
   if (state.selectedAccountId && !state.accounts.some((a) => a.id === state.selectedAccountId)) {
     state.selectedAccountId = null;
+  }
+  if (state.selectedPositionId && !state.positions.some((p) => p.id === state.selectedPositionId)) {
+    state.selectedPositionId = null;
+  }
+  if (state.selectedAssetId && !state.assets.some((a) => a.id === state.selectedAssetId)) {
+    state.selectedAssetId = null;
   }
 }
 
@@ -517,27 +560,347 @@ function renderSidebar() {
   const offBudgetAccounts = state.accounts.filter((a) => !a.onBudget && !a.hidden);
   const closedAccounts = state.accounts.filter((a) => a.hidden);
 
-  const accountEffectiveNative = (a) =>
-    a.hasMarketValue && typeof a.effectiveBalance === 'number' ? a.effectiveBalance : (a.balance || 0);
+  const openPosBaseByAccount = new Map();
+  let totalOpenPositionsBaseMinor = 0;
+  for (const p of state.positions) {
+    if (p.hidden) continue;
+    const mv = Number(p.marketValueBaseMinor || 0);
+    totalOpenPositionsBaseMinor += mv;
+    openPosBaseByAccount.set(p.accountId, (openPosBaseByAccount.get(p.accountId) || 0) + mv);
+  }
+  const baseDP = currencyDecimalPlaces(baseCcy);
+
+  const accountEffectiveNative = (a) => {
+    const accPos = state.positions.filter((p) => !p.hidden && p.accountId === a.id);
+    if (accPos.some((p) => p.assetKind === 'security')) {
+      const accBaseMinor = openPosBaseByAccount.get(a.id) || 0;
+      const accCcy = (a.currencyCode || baseCcy).toUpperCase();
+      if (accCcy === baseCcy) return minorToMilliunits(accBaseMinor, baseDP);
+    }
+    return a.hasMarketValue && typeof a.effectiveBalance === 'number' ? a.effectiveBalance : (a.balance || 0);
+  };
   const accountEffectiveBase = (a) => {
+    if (!a.hidden && openPosBaseByAccount.has(a.id)) {
+      return minorToMilliunits(openPosBaseByAccount.get(a.id), baseDP);
+    }
     if (a.hasMarketValue && typeof a.effectiveBalanceInBase === 'number') return a.effectiveBalanceInBase;
     return typeof a.balanceInBase === 'number' ? a.balanceInBase : (a.balance || 0);
   };
 
   const sumBase = (list) => list.reduce((sum, a) => sum + accountEffectiveBase(a), 0);
 
-  const netWorthBase = sumBase(state.accounts);
+  const netWorthBase = state.positions.length > 0
+    ? minorToMilliunits(totalOpenPositionsBaseMinor, baseDP)
+    : sumBase(state.accounts);
   const distinctCcys = new Set(
     state.accounts.filter((a) => !a.hidden).map((a) => (a.currencyCode || baseCcy).toUpperCase())
   );
   const isMultiCcy = distinctCcys.size > 1 || (distinctCcys.size === 1 && !distinctCcys.has(baseCcy));
 
+  const positionsByAccount = new Map();
+  for (const p of state.positions) {
+    if (p.hidden) continue;
+    if (!positionsByAccount.has(p.accountId)) positionsByAccount.set(p.accountId, []);
+    positionsByAccount.get(p.accountId).push(p);
+  }
+
+  const renderPositionChildRow = (p, labelOverride = '', { showMarketValue = false, showCurrency = true } = {}) => {
+    const isPosSel = state.activeView === 'accounts' && state.selectedPositionId === p.id;
+    const isCash = p.assetKind === 'cash';
+    const nativeCcy = (isCash ? (p.assetCode || p.quoteCurrency || baseCcy) : (p.quoteCurrency || baseCcy)).toUpperCase();
+    const nativeDP = isCash
+      ? (p.precision ?? currencyDecimalPlaces(nativeCcy))
+      : currencyDecimalPlaces(nativeCcy);
+    const nativeMilli = isCash
+      ? minorToMilliunits(p.quantityScaled || 0, nativeDP)
+      : minorToMilliunits(p.marketValueQuoteMinor || 0, nativeDP);
+    const displayBal = isCash
+      ? formatMoney(nativeMilli, nativeCcy, { showCode: showCurrency })
+      : (showMarketValue
+          ? formatMoney(nativeMilli, nativeCcy, { showCode: showCurrency })
+          : `${formatScaledUnits(p.quantityScaled, p.precision)}`);
+    const baseApprox = nativeCcy !== baseCcy ? ` · ≈ ${formatMinorToBase(p.marketValueBaseMinor, baseCcy)}` : '';
+    const subTitle = isCash
+      ? `${p.accountName} · ${p.assetCode} (${formatMoney(nativeMilli, nativeCcy)}${baseApprox})`
+      : `${p.accountName} · ${p.assetCode} (${formatMoney(nativeMilli, nativeCcy)}${baseApprox})`;
+    return `
+      <button
+        type="button"
+        class="sidebar-account-item sidebar-position-child ${isPosSel ? 'active' : ''}"
+        data-sidebar-position="${escapeAttr(p.id)}"
+        data-testid="sidebar-position-${escapeAttr(p.id)}"
+        title="${escapeAttr(subTitle)}"
+      >
+        <span class="sidebar-account-name">
+          ${labelOverride
+            ? escapeHtml(labelOverride)
+            : `<span class="sidebar-pos-code">${escapeHtml(isCash ? `${p.assetCode} Cash` : p.assetCode)}</span>`}
+        </span>
+        <span class="sidebar-account-bal tabular-num ${isNegativeCents(nativeMilli) ? 'text-red' : ''}">
+          ${escapeHtml(displayBal)}
+        </span>
+      </button>
+    `;
+  };
+
+  const openPositions = state.positions.filter((p) => !p.hidden);
+  const onBudgetPositions = openPositions.filter((p) => Boolean(p.onBudget));
+  const offBudgetPositions = openPositions.filter((p) => !p.onBudget);
+
+  const renderByAccountScopeSection = ({ scopeKey, title, scopePositions, fallbackAccounts = [] }) => {
+    const isScopeCollapsed = state.collapsedScopeGroups.has(scopeKey);
+    const scopePrefix = scopeKey === 'budget' ? 'on' : 'off';
+
+    // Group scoped positions by accountId
+    const posByAcc = new Map();
+    for (const p of scopePositions) {
+      if (!posByAcc.has(p.accountId)) posByAcc.set(p.accountId, []);
+      posByAcc.get(p.accountId).push(p);
+    }
+
+    // Include any open account in this scope (even if 0 positions edge-case)
+    const accMap = new Map(state.accounts.map((a) => [a.id, a]));
+    const accIds = new Set([...posByAcc.keys(), ...fallbackAccounts.map((a) => a.id)]);
+    const scopedAccounts = [...accIds]
+      .map((id) => accMap.get(id))
+      .filter((a) => a && !a.hidden)
+      .sort((x, y) => (x.sortableIndex || 0) - (y.sortableIndex || 0) || (x.name || '').localeCompare(y.name || ''));
+
+    const scopeTotalBase = scopePositions.length > 0
+      ? minorToMilliunits(scopePositions.reduce((s, p) => s + Number(p.marketValueBaseMinor || 0), 0), baseDP)
+      : sumBase(scopedAccounts);
+
+    const rowsHtml = scopedAccounts.map((a) => {
+      const ccy = (a.currencyCode || baseCcy).toUpperCase();
+      const accent = getCurrencyAccent(ccy);
+      const accScopePositions = posByAcc.get(a.id) || [];
+      const accAllOpenPositions = positionsByAccount.get(a.id) || [];
+      const hasSecInScope = accScopePositions.some((p) => p.assetKind === 'security');
+      const isSplitOrMulti = accScopePositions.length > 1 || accAllOpenPositions.length > 1 || hasSecInScope;
+      const isSelected = state.activeView === 'accounts' && state.selectedAccountId === a.id && !state.selectedPositionId && !state.selectedAssetId;
+      const accScopeBaseMinor = accScopePositions.reduce((s, p) => s + Number(p.marketValueBaseMinor || 0), 0);
+      const effBal = (accScopePositions.length === 1 && accScopePositions[0].assetKind === 'cash')
+        ? minorToMilliunits(accScopePositions[0].quantityScaled || 0, accScopePositions[0].precision ?? currencyDecimalPlaces(ccy))
+        : accountEffectiveNative(a);
+      const showMV = isSplitOrMulti ? hasSecInScope : Boolean(a.hasMarketValue || hasSecInScope);
+      const balTitle = isSplitOrMulti
+        ? `${title} subtotal in ${baseCcy}: ${formatMinorToBase(accScopeBaseMinor, baseCcy)}`
+        : (a.hasMarketValue
+            ? `Market Value: ${formatMoney(effBal, ccy)} · Ledger: ${formatMoney(a.balance, ccy)}`
+            : '');
+
+      if (isSplitOrMulti && accScopePositions.length > 0) {
+        const toggleKey = `${scopePrefix}:${a.id}`;
+        const isAccCollapsed = state.collapsedAccountGroups.has(toggleKey);
+        return `
+          <div class="sidebar-multi-account-group" data-testid="sidebar-multi-account-${escapeAttr(a.id)}">
+            <div class="sidebar-account-item sidebar-account-nested sidebar-multi-account-row ${isSelected ? 'active' : ''}" style="${isSelected ? `border-left-color: ${accent};` : ''}">
+              <button
+                type="button"
+                class="sidebar-acc-chev-btn"
+                data-toggle-acc-group="${escapeAttr(toggleKey)}"
+                aria-label="Toggle ${escapeAttr(a.name)} positions"
+                aria-expanded="${!isAccCollapsed}"
+              >${isAccCollapsed ? '▸' : '▾'}</button>
+              <button
+                type="button"
+                class="sidebar-acc-main-btn"
+                data-sidebar-account="${escapeAttr(a.id)}"
+                data-testid="sidebar-account-${escapeAttr(a.id)}"
+              >
+                <span class="sidebar-account-name" title="${escapeAttr(a.name)}">${escapeHtml(a.name)}</span>
+                <span class="sidebar-account-bal tabular-num ${accScopeBaseMinor < 0 ? 'text-red' : ''}" title="${escapeAttr(balTitle)}">
+                  ${showMV ? '<span class="sidebar-mv-dot" aria-label="Market value">MV</span>' : ''}${escapeHtml(formatMinorToBase(accScopeBaseMinor, baseCcy))}
+                </span>
+              </button>
+            </div>
+            ${isAccCollapsed ? '' : `
+              <div class="sidebar-pos-children">
+                ${accScopePositions.map((p) => renderPositionChildRow(p, '', { showMarketValue: p.assetKind !== 'cash' })).join('')}
+              </div>
+            `}
+          </div>
+        `;
+      }
+
+      return `
+        <button
+          type="button"
+          class="sidebar-account-item sidebar-account-nested ${isSelected ? 'active' : ''}"
+          style="${isSelected ? `border-left-color: ${accent};` : ''}"
+          data-sidebar-account="${escapeAttr(a.id)}"
+          data-testid="sidebar-account-${escapeAttr(a.id)}"
+        >
+          <span class="sidebar-account-name" title="${escapeAttr(a.name)}">${escapeHtml(a.name)}</span>
+          <span class="sidebar-account-bal tabular-num ${isNegativeCents(effBal) ? 'text-red' : ''}" ${balTitle ? `title="${escapeAttr(balTitle)}"` : ''}>
+            ${showMV ? '<span class="sidebar-mv-dot" aria-label="Market value">MV</span>' : ''}${escapeHtml(formatMoney(effBal, ccy, { showCode: false }))}
+          </span>
+        </button>
+      `;
+    }).join('');
+
+    return `
+      <div class="sidebar-scope-section" data-testid="sidebar-scope-section-${escapeAttr(scopeKey)}">
+        <button
+          type="button"
+          class="sidebar-scope-header"
+          data-toggle-scope="${escapeAttr(scopeKey)}"
+          data-testid="sidebar-scope-${escapeAttr(scopeKey)}"
+          aria-expanded="${!isScopeCollapsed}"
+        >
+          <span class="sidebar-scope-left">
+            <span class="sidebar-chevron">${isScopeCollapsed ? '▸' : '▾'}</span>
+            <span class="sidebar-scope-title">${escapeHtml(title)}</span>
+            <span class="sidebar-ccy-count">(${scopedAccounts.length})</span>
+          </span>
+          <span class="sidebar-scope-total tabular-num ${isNegativeCents(scopeTotalBase) ? 'text-red' : ''}" title="Total in Base Currency (${escapeAttr(baseCcy)})">
+            ${escapeHtml(formatMoney(scopeTotalBase, baseCcy, { showCode: false }))}
+          </span>
+        </button>
+        ${isScopeCollapsed ? '' : `
+          <div class="sidebar-scope-body">
+            ${rowsHtml || `<div class="sidebar-empty-hint">No accounts</div>`}
+          </div>
+        `}
+      </div>
+    `;
+  };
+
+  const renderByAssetScopeSection = ({ scopeKey, title, scopePositions }) => {
+    const isScopeCollapsed = state.collapsedScopeGroups.has(scopeKey);
+    const scopePrefix = scopeKey === 'budget' ? 'on' : 'off';
+
+    const byAsset = new Map();
+    for (const p of scopePositions) {
+      if (!byAsset.has(p.assetId)) byAsset.set(p.assetId, []);
+      byAsset.get(p.assetId).push(p);
+    }
+    const orderedAssets = state.assets
+      .filter((a) => byAsset.has(a.id))
+      .sort((a, b) => {
+        if (a.kind !== b.kind) return a.kind === 'cash' ? -1 : 1;
+        if (a.code === baseCcy) return -1;
+        if (b.code === baseCcy) return 1;
+        return a.code.localeCompare(b.code);
+      });
+
+    const scopeTotalBase = minorToMilliunits(
+      scopePositions.reduce((s, p) => s + Number(p.marketValueBaseMinor || 0), 0),
+      baseDP
+    );
+
+    const groupsHtml = orderedAssets.map((a) => {
+      const list = (byAsset.get(a.id) || []).sort((x, y) => (x.accountName || '').localeCompare(y.accountName || ''));
+      const toggleKey = `${scopePrefix}:asset:${a.id}`;
+      const isCollapsed = state.collapsedAssetGroups.has(toggleKey);
+      const isAssetSel = state.activeView === 'accounts' && state.selectedAssetId === a.id && !state.selectedPositionId;
+      const accent = getCurrencyAccent(a.kind === 'cash' ? a.code : a.quoteCurrency);
+      const titleLabel = a.kind === 'cash' ? `${a.code} Cash` : a.code;
+      const assetScopeBaseMinor = list.reduce((s, p) => s + Number(p.marketValueBaseMinor || 0), 0);
+      let subtotalMilli = 0;
+      let subtotalCcy = baseCcy;
+      if (a.kind === 'cash') {
+        subtotalCcy = (a.code || baseCcy).toUpperCase();
+        const dp = currencyDecimalPlaces(subtotalCcy);
+        const sumQtyScaled = list.reduce((s, p) => s + Number(p.quantityScaled || 0), 0);
+        subtotalMilli = minorToMilliunits(sumQtyScaled, dp);
+      } else {
+        subtotalCcy = (a.quoteCurrency || baseCcy).toUpperCase();
+        const quoteDP = currencyDecimalPlaces(subtotalCcy);
+        const sumQuoteMinor = list.reduce((s, p) => s + Number(p.marketValueQuoteMinor || 0), 0);
+        subtotalMilli = minorToMilliunits(sumQuoteMinor, quoteDP);
+      }
+      const subtotalText = formatMoney(subtotalMilli, subtotalCcy);
+      const subtotalTitle = subtotalCcy !== baseCcy
+        ? `≈ ${formatMinorToBase(assetScopeBaseMinor, baseCcy)}`
+        : '';
+
+      return `
+        <div class="sidebar-ccy-section" data-testid="sidebar-asset-section-${escapeAttr(scopeKey)}-${escapeAttr(a.code)}">
+          <div class="sidebar-ccy-header sidebar-asset-hdr ${isAssetSel ? 'active' : ''}">
+            <button
+              type="button"
+              class="sidebar-acc-chev-btn"
+              data-toggle-asset-group="${escapeAttr(toggleKey)}"
+              data-testid="sidebar-asset-toggle-${escapeAttr(scopeKey)}-${escapeAttr(a.code)}"
+              aria-expanded="${!isCollapsed}"
+              aria-label="Toggle ${escapeAttr(titleLabel)}"
+            >${isCollapsed ? '▸' : '▾'}</button>
+            <button
+              type="button"
+              class="sidebar-asset-hdr-main"
+              data-sidebar-asset="${escapeAttr(a.id)}"
+              data-testid="sidebar-asset-group-${escapeAttr(scopeKey)}-${escapeAttr(a.code)}"
+            >
+              <span class="sidebar-ccy-header-left">
+                <span class="ccy-dot" style="background: ${accent};" aria-hidden="true"></span>
+                <span class="sidebar-ccy-code" title="${escapeAttr(titleLabel)}">${escapeHtml(titleLabel)}</span>
+                <span class="sidebar-ccy-count">(${list.length})</span>
+              </span>
+              <span class="sidebar-ccy-subtotal tabular-num ${isNegativeCents(subtotalMilli) ? 'text-red' : ''}" ${subtotalTitle ? `title="${escapeAttr(subtotalTitle)}"` : ''}>
+                ${escapeHtml(subtotalText)}
+              </span>
+            </button>
+          </div>
+          ${isCollapsed ? '' : `
+            <div class="sidebar-ccy-list">
+              ${list.map((p) => renderPositionChildRow(p, p.accountName, { showMarketValue: a.kind !== 'cash', showCurrency: false })).join('')}
+            </div>
+          `}
+        </div>
+      `;
+    }).join('');
+
+    return `
+      <div class="sidebar-scope-section" data-testid="sidebar-scope-section-${escapeAttr(scopeKey)}">
+        <button
+          type="button"
+          class="sidebar-scope-header"
+          data-toggle-scope="${escapeAttr(scopeKey)}"
+          data-testid="sidebar-scope-${escapeAttr(scopeKey)}"
+          aria-expanded="${!isScopeCollapsed}"
+        >
+          <span class="sidebar-scope-left">
+            <span class="sidebar-chevron">${isScopeCollapsed ? '▸' : '▾'}</span>
+            <span class="sidebar-scope-title">${escapeHtml(title)}</span>
+            <span class="sidebar-ccy-count">(${orderedAssets.length})</span>
+          </span>
+          <span class="sidebar-scope-total tabular-num ${isNegativeCents(scopeTotalBase) ? 'text-red' : ''}" title="Total in Base Currency (${escapeAttr(baseCcy)})">
+            ${escapeHtml(formatMoney(scopeTotalBase, baseCcy, { showCode: false }))}
+          </span>
+        </button>
+        ${isScopeCollapsed ? '' : `
+          <div class="sidebar-scope-body">
+            ${groupsHtml || `<div class="sidebar-empty-hint">No positions</div>`}
+          </div>
+        `}
+      </div>
+    `;
+  };
+
+  const renderByAccountView = () => `
+    <div class="sidebar-account-flat-list" data-testid="sidebar-mode-account-list">
+      ${renderByAccountScopeSection({ scopeKey: 'budget', title: 'Budgeted', scopePositions: onBudgetPositions, fallbackAccounts: budgetAccounts })}
+      ${(offBudgetPositions.length > 0 || offBudgetAccounts.length > 0)
+        ? renderByAccountScopeSection({ scopeKey: 'offbudget', title: 'Off-Budget', scopePositions: offBudgetPositions, fallbackAccounts: offBudgetAccounts })
+        : ''}
+    </div>
+    ${closedAccounts.length > 0 ? renderScopeSection({ scopeKey: 'closed', title: 'Closed', accountsList: closedAccounts, isClosed: true }) : ''}
+  `;
+
+  const renderByAssetView = () => `
+    <div class="sidebar-asset-group-list" data-testid="sidebar-mode-asset-list">
+      ${renderByAssetScopeSection({ scopeKey: 'budget', title: 'Budgeted', scopePositions: onBudgetPositions })}
+      ${offBudgetPositions.length > 0
+        ? renderByAssetScopeSection({ scopeKey: 'offbudget', title: 'Off-Budget', scopePositions: offBudgetPositions })
+        : ''}
+    </div>
+    ${closedAccounts.length > 0 ? renderScopeSection({ scopeKey: 'closed', title: 'Closed', accountsList: closedAccounts, isClosed: true }) : ''}
+  `;
+
   const renderAccountRow = (a, ccy, accent, isClosed) => {
-    const isSelected = state.activeView === 'accounts' && state.selectedAccountId === a.id;
+    const isSelected = state.activeView === 'accounts' && state.selectedAccountId === a.id && !state.selectedPositionId && !state.selectedAssetId;
     const effBal = accountEffectiveNative(a);
-    const balTitle = a.hasMarketValue
-      ? `Market Value (Holdings): ${formatMoney(effBal, ccy)} · Ledger: ${formatMoney(a.balance, ccy)}`
-      : '';
     return `
       <button
         type="button"
@@ -547,8 +910,8 @@ function renderSidebar() {
         data-testid="${isClosed ? 'sidebar-closed-account-' : 'sidebar-account-'}${escapeAttr(a.id)}"
       >
         <span class="sidebar-account-name" title="${escapeAttr(a.name)}">${escapeHtml(a.name)}</span>
-        <span class="sidebar-account-bal tabular-num ${isNegativeCents(effBal) ? 'text-red' : ''}" ${balTitle ? `title="${escapeAttr(balTitle)}"` : ''}>
-          ${a.hasMarketValue ? '<span class="sidebar-mv-dot" aria-label="Market value">MV</span>' : ''}${escapeHtml(formatMoney(effBal, ccy, { showCode: false }))}
+        <span class="sidebar-account-bal tabular-num ${isNegativeCents(effBal) ? 'text-red' : ''}">
+          ${escapeHtml(formatMoney(effBal, ccy, { showCode: false }))}
         </span>
       </button>
     `;
@@ -638,7 +1001,7 @@ function renderSidebar() {
   const collapsed = Boolean(state.sidebarCollapsed);
   const accNavActive = collapsed
     ? state.activeView === 'accounts'
-    : (state.activeView === 'accounts' && !state.selectedAccountId);
+    : (state.activeView === 'accounts' && !state.selectedAccountId && !state.selectedPositionId && !state.selectedAssetId);
 
   dom.sidebar.innerHTML = `
     <!-- Brand Mark -->
@@ -693,6 +1056,10 @@ function renderSidebar() {
         <span class="nav-icon">${SIDEBAR_ICONS.accounts}</span>
         <span class="nav-label">Accounts</span>
       </button>
+      <button type="button" class="nav-item ${state.activeView === 'assets' ? 'active' : ''}" data-nav="assets" data-testid="nav-assets" title="Assets" aria-label="Assets">
+        <span class="nav-icon">${SIDEBAR_ICONS.assets}</span>
+        <span class="nav-label">Assets</span>
+      </button>
       <button type="button" class="nav-item ${state.activeView === 'reports' ? 'active' : ''}" data-nav="reports" data-testid="nav-reports" title="Analytics" aria-label="Analytics">
         <span class="nav-icon">${SIDEBAR_ICONS.reports}</span>
         <span class="nav-label">Analytics</span>
@@ -707,12 +1074,18 @@ function renderSidebar() {
     <div class="sidebar-accounts-scroll" data-testid="sidebar-accounts">
       ${activeBudget ? `
         <div class="sidebar-accounts-topbar">
-          <span class="micro-label">ACCOUNTS</span>
+          <select
+            id="sidebar-group-select"
+            class="select sidebar-group-select"
+            data-testid="sidebar-group-select"
+            aria-label="Group accounts by"
+          >
+            <option value="account" ${state.sidebarGroupMode !== 'asset' ? 'selected' : ''}>By Account</option>
+            <option value="asset" ${state.sidebarGroupMode === 'asset' ? 'selected' : ''}>By Asset</option>
+          </select>
           <button type="button" class="micro-link-btn" id="sidebar-add-account-btn" data-testid="sidebar-add-account-btn">+ Add</button>
         </div>
-        ${renderScopeSection({ scopeKey: 'budget', title: 'Budget', accountsList: budgetAccounts })}
-        ${offBudgetAccounts.length > 0 ? renderScopeSection({ scopeKey: 'offbudget', title: 'Off-Budget', accountsList: offBudgetAccounts }) : ''}
-        ${closedAccounts.length > 0 ? renderScopeSection({ scopeKey: 'closed', title: 'Closed', accountsList: closedAccounts, isClosed: true }) : ''}
+        ${state.sidebarGroupMode === 'asset' ? renderByAssetView() : renderByAccountView()}
       ` : `
         <div class="sidebar-empty-hint" style="padding: 12px 16px;">Import legacy budget files or start a blank ledger to manage accounts.</div>
       `}
@@ -721,8 +1094,21 @@ function renderSidebar() {
     <!-- Net Worth & Lock Footer -->
     <div class="sidebar-footer">
       <div class="networth-box">
-        <div>
-          <span class="micro-label">NET WORTH</span>
+        <div class="networth-label-col">
+          <div class="networth-label-row">
+            <span class="micro-label">NET WORTH</span>
+            ${activeBudget ? `
+              <button
+                type="button"
+                class="sidebar-refresh-btn ${state.refreshingSidebarPrices ? 'is-spinning' : ''}"
+                id="sidebar-refresh-prices-btn"
+                data-testid="sidebar-refresh-prices-btn"
+                title="Refresh Live Prices & FX"
+                aria-label="Refresh Live Prices & FX"
+                ${state.refreshingSidebarPrices ? 'disabled' : ''}
+              ><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg></button>
+            ` : ''}
+          </div>
           ${isMultiCcy ? `<div class="networth-sub">Rolled up in ${escapeHtml(baseCcy)}</div>` : ''}
         </div>
         <span class="networth-val tabular-num ${isNegativeCents(netWorthBase) ? 'text-red' : ''}" data-testid="sidebar-net-worth">
@@ -767,7 +1153,7 @@ function bindSidebarEvents() {
   });
 
   dom.sidebar.querySelector('#sidebar-fx-settings-btn')?.addEventListener('click', () => {
-    state.activeView = 'vault';
+    state.activeView = 'assets';
     saveSessionContext();
     renderShell();
   });
@@ -781,6 +1167,8 @@ function bindSidebarEvents() {
       state.activeView = target;
       if (target === 'accounts') {
         state.selectedAccountId = null;
+        state.selectedPositionId = null;
+        state.selectedAssetId = null;
         state.pendingRegisterFilter = { categoryId: '', month: '', search: '' };
       }
       if (changed) {
@@ -817,10 +1205,85 @@ function bindSidebarEvents() {
     });
   });
 
+  dom.sidebar.querySelector('#sidebar-group-select')?.addEventListener('change', (e) => {
+    const mode = e.target.value === 'asset' ? 'asset' : 'account';
+    state.sidebarGroupMode = mode;
+    saveSidebarGroupMode(mode);
+    renderSidebar();
+  });
+
+  dom.sidebar.querySelector('#sidebar-refresh-prices-btn')?.addEventListener('click', async () => {
+    const budget = getActiveBudget();
+    if (!budget || state.refreshingSidebarPrices) return;
+    state.refreshingSidebarPrices = true;
+    renderSidebar();
+    try {
+      const res = await api.refreshAllPricesAndFX(budget.id);
+      const updated = Number(res?.updatedCount || 0);
+      showToast(`Refreshed ${updated} price${updated === 1 ? '' : 's'} & FX rates`, 'success');
+      await handleDataMutated();
+    } catch (err) {
+      showToast(err.message || 'Price refresh failed', 'error');
+    } finally {
+      state.refreshingSidebarPrices = false;
+      renderSidebar();
+    }
+  });
+
+  dom.sidebar.querySelectorAll('[data-toggle-acc-group]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const id = btn.getAttribute('data-toggle-acc-group');
+      if (!id) return;
+      if (state.collapsedAccountGroups.has(id)) state.collapsedAccountGroups.delete(id);
+      else state.collapsedAccountGroups.add(id);
+      renderSidebar();
+    });
+  });
+
+  dom.sidebar.querySelectorAll('[data-toggle-asset-group]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const id = btn.getAttribute('data-toggle-asset-group');
+      if (!id) return;
+      if (state.collapsedAssetGroups.has(id)) state.collapsedAssetGroups.delete(id);
+      else state.collapsedAssetGroups.add(id);
+      renderSidebar();
+    });
+  });
+
   dom.sidebar.querySelectorAll('[data-sidebar-account]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.activeView = 'accounts';
       state.selectedAccountId = btn.getAttribute('data-sidebar-account');
+      state.selectedPositionId = null;
+      state.selectedAssetId = null;
+      state.pendingRegisterFilter = { categoryId: '', month: '', search: '' };
+      saveSessionContext();
+      renderShell();
+    });
+  });
+
+  dom.sidebar.querySelectorAll('[data-sidebar-position]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const posId = btn.getAttribute('data-sidebar-position');
+      const pos = state.positions.find((p) => p.id === posId);
+      state.activeView = 'accounts';
+      state.selectedPositionId = posId;
+      state.selectedAccountId = pos?.accountId || null;
+      state.selectedAssetId = null;
+      state.pendingRegisterFilter = { categoryId: '', month: '', search: '' };
+      saveSessionContext();
+      renderShell();
+    });
+  });
+
+  dom.sidebar.querySelectorAll('[data-sidebar-asset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.activeView = 'accounts';
+      state.selectedAssetId = btn.getAttribute('data-sidebar-asset');
+      state.selectedAccountId = null;
+      state.selectedPositionId = null;
       state.pendingRegisterFilter = { categoryId: '', month: '', search: '' };
       saveSessionContext();
       renderShell();
@@ -866,7 +1329,9 @@ window.addEventListener('huey:theme-change', (ev) => {
 function renderActiveView() {
   closeActivePayeeAutocomplete();
   closeActiveCustomSelect();
+  closeActiveCustomDate();
   closeActiveTxContextMenu();
+  closeActiveAssetTagPopover();
   viewRenderSeq += 1;
   const renderSeq = viewRenderSeq;
   const isStale = () => renderSeq !== viewRenderSeq;
@@ -880,7 +1345,13 @@ function renderActiveView() {
     vaultInfo: state.vaultInfo,
     month: state.activeMonth,
     selectedAccountId: state.selectedAccountId,
+    selectedPositionId: state.selectedPositionId,
+    selectedAssetId: state.selectedAssetId,
+    focusAssetId: state.focusAssetId,
+    clearFocusAsset: () => { state.focusAssetId = null; },
     accounts: state.accounts,
+    positions: state.positions,
+    assets: state.assets,
     categoryGroups: state.categoryGroups,
     payees: state.payees,
     fxRates: state.fxRates,
@@ -892,11 +1363,45 @@ function renderActiveView() {
     },
     onSelectAccount: (accId) => {
       state.selectedAccountId = accId;
+      state.selectedPositionId = null;
+      state.selectedAssetId = null;
+      renderShell();
+    },
+    onSelectPosition: (posId) => {
+      const pos = state.positions.find((p) => p.id === posId);
+      state.activeView = 'accounts';
+      state.selectedPositionId = posId || null;
+      state.selectedAccountId = pos?.accountId || state.selectedAccountId;
+      state.selectedAssetId = null;
+      renderShell();
+    },
+    onSelectAssetGroup: (assetId) => {
+      state.activeView = 'accounts';
+      state.selectedAssetId = assetId || null;
+      state.selectedAccountId = null;
+      state.selectedPositionId = null;
+      renderShell();
+    },
+    onNavigateToAsset: (assetId = null) => {
+      state.activeView = 'assets';
+      state.focusAssetId = assetId || null;
+      saveSessionContext();
+      renderShell();
+    },
+    onNavigatePosition: (posId) => {
+      const pos = state.positions.find((p) => p.id === posId);
+      state.activeView = 'accounts';
+      state.selectedPositionId = posId || null;
+      state.selectedAccountId = pos?.accountId || null;
+      state.selectedAssetId = null;
+      saveSessionContext();
       renderShell();
     },
     onJumpToAccount: (accId, filters = null) => {
       state.activeView = 'accounts';
       state.selectedAccountId = accId || null;
+      state.selectedPositionId = null;
+      state.selectedAssetId = null;
       state.pendingRegisterFilter = filters
         ? {
             categoryId: filters.categoryId || '',
@@ -946,6 +1451,8 @@ function renderActiveView() {
     return budgetView.render(dom.viewRoot, ctx);
   } else if (state.activeView === 'accounts') {
     return accountsView.render(dom.viewRoot, ctx);
+  } else if (state.activeView === 'assets') {
+    return assetsView.render(dom.viewRoot, ctx);
   } else if (state.activeView === 'reports') {
     return reportsView.render(dom.viewRoot, ctx);
   } else if (state.activeView === 'vault') {
@@ -1030,7 +1537,9 @@ function openGuidedYNABModal() {
 async function handleLockVault() {
   closeActivePayeeAutocomplete();
   closeActiveCustomSelect();
+  closeActiveCustomDate();
   closeActiveTxContextMenu();
+  closeActiveAssetTagPopover();
   stopLiveSync();
   try {
     await api.lockVault();
@@ -1048,6 +1557,10 @@ async function handleLockVault() {
   state.payees = [];
   state.fxRates = [];
   state.selectedAccountId = null;
+  state.selectedPositionId = null;
+  state.selectedAssetId = null;
+  state.positions = [];
+  state.assets = [];
   state.collapsedScopeGroups = new Set(['closed']);
   state.collapsedCurrencyGroups.clear();
   try {

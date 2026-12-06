@@ -69,11 +69,23 @@ func (f *portfolioFixture) holding(req SaveInvestmentHoldingRequest) *Investment
 
 func (f *portfolioFixture) holdingRow(id string) (mode string, micros, value int64, updated, perr string) {
 	f.t.Helper()
-	err := f.v.db.QueryRow(`SELECT valuation_mode, unit_price_micros, value_minor, price_updated_at, price_error FROM investment_holdings WHERE id = ?`, id).
-		Scan(&mode, &micros, &value, &updated, &perr)
+	var kind, ccy string
+	var prec int
+	err := f.v.db.QueryRow(`
+		SELECT a.valuation_mode, a.unit_price_micros, a.kind, a.quote_currency, a.precision, a.price_updated_at, a.price_error
+		FROM positions p
+		JOIN assets a ON a.id = p.asset_id
+		WHERE p.id = ?
+	`, id).Scan(&mode, &micros, &kind, &ccy, &prec, &updated, &perr)
 	if err != nil {
 		f.t.Fatalf("holdingRow(%s): %v", id, err)
 	}
+	var qty int64
+	_ = f.v.db.QueryRow(`SELECT COALESCE(SUM(quantity_scaled), 0) FROM transactions WHERE position_id = ?`, id).Scan(&qty)
+	if ccy == "" {
+		ccy = f.bud.CurrencyCode
+	}
+	value = positionMarketValueQuoteMinor(kind, qty, prec, micros, CurrencyDecimalPlaces(ccy))
 	return
 }
 
@@ -101,13 +113,25 @@ func TestHoldingValuationModesPrecisionAndExclusivity(t *testing.T) {
 		t.Fatalf("legacy conversion: %+v", legacy)
 	}
 
-	// account_balance must be the ONLY holding on its account, in both directions.
-	if _, err := f.v.SaveInvestmentHoldingReq(SaveInvestmentHoldingRequest{BudgetID: f.bud.ID, AccountID: brokerage.ID, Name: "Sync", AssetClassID: f.classes["Global Equities"], ValuationMode: ValuationAccountBalance}); err == nil {
-		t.Fatalf("expected account_balance to be rejected on an account that already has holdings")
+	// Schema v18: an Account can hold both a cash position in allocation and security positions,
+	// while UNIQUE(account_id, asset_id) prevents duplicate positions for the same asset in one account.
+	syncCash := f.holding(SaveInvestmentHoldingRequest{AccountID: brokerage.ID, Name: "Sync", AssetClassID: f.classes["Cash & Equivalents"], ValuationMode: ValuationAccountBalance})
+	if !syncCash.UseAccountBalance || syncCash.CurrencyCode != "USD" {
+		t.Fatalf("expected cash position in allocation: %+v", syncCash)
 	}
 	f.holding(SaveInvestmentHoldingRequest{AccountID: cpf.ID, Name: "CPF OA", AssetClassID: f.classes["Social Security / CPF"], ValuationMode: ValuationAccountBalance})
-	if _, err := f.v.SaveInvestmentHoldingReq(SaveInvestmentHoldingRequest{BudgetID: f.bud.ID, AccountID: cpf.ID, Name: "Extra", AssetClassID: f.classes["Global Equities"], ValueMinor: 100}); err == nil {
-		t.Fatalf("expected other holdings to be rejected on an account_balance account")
+	positions, err := f.v.GetPositions(f.bud.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var brokAssetID string
+	for _, p := range positions {
+		if p.ID == legacy.ID {
+			brokAssetID = p.AssetID
+		}
+	}
+	if _, err := f.v.CreatePosition(CreatePositionRequest{BudgetID: f.bud.ID, AccountID: brokerage.ID, AssetID: brokAssetID}); err == nil {
+		t.Fatalf("expected duplicate (account_id, asset_id) position to be rejected")
 	}
 
 	// Validation.
@@ -131,10 +155,70 @@ func TestHoldingValuationModesPrecisionAndExclusivity(t *testing.T) {
 func TestRealTimeNetWorthMarketValue(t *testing.T) {
 	f := newPortfolioFixture(t, "USD")
 	bank := f.account("Bank", true, "USD", 2_000_000)
-	brokerage := f.account("Brokerage", false, "USD", 1_000_000) // ledger $1,000
-	f.holding(SaveInvestmentHoldingRequest{AccountID: brokerage.ID, Name: "VWRA", Units: 10, UnitPriceMicros: 150_000_000, CurrencyCode: "USD"}) // $1,500
-	// On-budget accounts are never overridden even when they hold priced holdings.
-	f.holding(SaveInvestmentHoldingRequest{AccountID: bank.ID, Name: "Bank ETF", ValueMinor: 999_999, CurrencyCode: "USD"})
+	brokerage := f.account("Brokerage", false, "USD", 1_000_000) // cash deposit $1,000
+
+	today := time.Now().Format("2006-01-02")
+	month := today[:7]
+
+	// Resolve primary cash positions for Bank and Brokerage.
+	initPos, err := f.v.GetPositions(f.bud.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bankCashPosID, brokCashPosID string
+	for _, p := range initPos {
+		if p.AccountID == bank.ID && p.AssetKind == AssetKindCash {
+			bankCashPosID = p.ID
+		}
+		if p.AccountID == brokerage.ID && p.AssetKind == AssetKindCash {
+			brokCashPosID = p.ID
+		}
+	}
+
+	// Buy 10 sh VWRA in Brokerage spending the $1,000 cash deposit ($100/sh cost), then VWRA rises to $150/sh ($1,500 MV).
+	vwraAsset, err := f.v.SaveAsset(SaveAssetRequest{
+		BudgetID: f.bud.ID, Code: "VWRA", Name: "VWRA", Kind: AssetKindSecurity, QuoteCurrency: "USD",
+		Precision: 6, AssetClassID: f.classes["Global Equities"], Ticker: "VWRA", ValuationMode: ValuationManual, UnitPriceMicros: 100_000_000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vwraPos, err := f.v.CreatePosition(CreatePositionRequest{BudgetID: f.bud.ID, AccountID: brokerage.ID, AssetID: vwraAsset.ID, OnBudget: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.v.CreateTradeOrConvert(TradeOrConvertRequest{
+		BudgetID: f.bud.ID, Date: today, FromPositionID: brokCashPosID, FromQuantityScaled: 100_000,
+		ToPositionID: vwraPos.ID, ToQuantityScaled: 10_000_000, Cleared: "Cleared",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.v.UpsertAssetPrice(f.bud.ID, vwraAsset.ID, today, 150_000_000, 0, "USD", "manual"); err != nil {
+		t.Fatal(err)
+	}
+
+	// On-budget accounts never override HasMarketValue / EffectiveBalance even when they hold an on-budget security position;
+	// ToBeBudgeted + TotalAvailable stays frozen at $2,000 book value while NetWorth reflects live market value.
+	mmfAsset, err := f.v.SaveAsset(SaveAssetRequest{
+		BudgetID: f.bud.ID, Code: "MMF", Name: "Bank MMF", Kind: AssetKindSecurity, QuoteCurrency: "USD",
+		Precision: 6, AssetClassID: f.classes["Cash & Equivalents"], ValuationMode: ValuationManual, UnitPriceMicros: 100_000_000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mmfPos, err := f.v.CreatePosition(CreatePositionRequest{BudgetID: f.bud.ID, AccountID: bank.ID, AssetID: mmfAsset.ID, OnBudget: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.v.CreateTradeOrConvert(TradeOrConvertRequest{
+		BudgetID: f.bud.ID, Date: today, FromPositionID: bankCashPosID, FromQuantityScaled: 50_000,
+		ToPositionID: mmfPos.ID, ToQuantityScaled: 5_000_000, Cleared: "Cleared",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.v.UpsertAssetPrice(f.bud.ID, mmfAsset.ID, today, 120_000_000, 0, "USD", "manual"); err != nil {
+		t.Fatal(err)
+	}
 
 	accs, err := f.v.ListAccounts(f.bud.ID)
 	if err != nil {
@@ -143,25 +227,27 @@ func TestRealTimeNetWorthMarketValue(t *testing.T) {
 	for _, a := range accs {
 		switch a.Name {
 		case "Brokerage":
-			if !a.HasMarketValue || a.Balance != 1_000_000 || a.MarketValue != 1_500_000 || a.EffectiveBalance != 1_500_000 || a.EffectiveBalanceInBase != 1_500_000 {
+			if !a.HasMarketValue || a.Balance != 0 || a.MarketValue != 1_500_000 || a.EffectiveBalance != 1_500_000 || a.EffectiveBalanceInBase != 1_500_000 {
 				t.Fatalf("brokerage account fields: %+v", a)
 			}
 		case "Bank":
-			if a.HasMarketValue || a.EffectiveBalance != a.Balance {
-				t.Fatalf("on-budget account must stay on ledger: %+v", a)
+			// Cash ledger Balance stays at $1,500 while MarketValueInBase / EffectiveBalanceInBase include
+			// all open positions ($1,500 cash + 5 MMF @ $120 = $2,100) so Account totals match Positions & NetWorth.
+			if a.Balance != 1_500_000 || !a.HasMarketValue || a.MarketValueInBase != 2_100_000 || a.EffectiveBalanceInBase != 2_100_000 {
+				t.Fatalf("on-budget multi-position account fields: %+v", a)
 			}
 		}
 	}
 
-	month := time.Now().Format("2006-01")
 	mv, err := f.v.GetBudgetMonth(f.bud.ID, month)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mv.ToBeBudgeted+mv.TotalAvailable != mv.OnBudgetCash {
+	if mv.ToBeBudgeted+mv.TotalAvailable != mv.OnBudgetCash || mv.OnBudgetCash != 2_000_000 {
 		t.Fatalf("accounting identity: TBB(%d)+Avail(%d) != Cash(%d)", mv.ToBeBudgeted, mv.TotalAvailable, mv.OnBudgetCash)
 	}
-	if mv.TrackingBalance != 1_500_000 || mv.NetWorth != 2_000_000+1_500_000 {
+	// Bank live MV = $1,500 cash + $600 MMF = $2,100; Brokerage live MV = $1,500 VWRA -> NetWorth = $3,600.
+	if mv.TrackingBalance != 1_500_000 || mv.NetWorth != 2_100_000+1_500_000 {
 		t.Fatalf("budget month net worth: tracking=%d netWorth=%d", mv.TrackingBalance, mv.NetWorth)
 	}
 	rep, err := f.v.GetReport(f.bud.ID, "6m", "")
@@ -169,71 +255,49 @@ func TestRealTimeNetWorthMarketValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	last := rep.NetWorthTrends[len(rep.NetWorthTrends)-1]
-	if rep.TrackingBalance != 1_500_000 || rep.NetWorth != 3_500_000 || last.NetWorth != rep.NetWorth {
+	if rep.TrackingBalance != 1_500_000 || rep.NetWorth != 3_600_000 || last.NetWorth != rep.NetWorth {
 		t.Fatalf("report net worth: tracking=%d netWorth=%d latestPoint=%d", rep.TrackingBalance, rep.NetWorth, last.NetWorth)
 	}
-	// Historical range must NOT get today's live mvAdjustment stamped onto 2024-12.
+	// Historical range before any positions existed must report 0.
 	histRep, err := f.v.GetReport(f.bud.ID, "2024-01..2024-12", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if histLast := histRep.NetWorthTrends[len(histRep.NetWorthTrends)-1]; histLast.Tracking != 0 {
-		t.Fatalf("historical 2024-12 trend should not receive today's mvAdjustment, got tracking=%d", histLast.Tracking)
-	}
-
-	// Mixed priced + unpriced live_ticker holding must fall back to ledger instead of dropping Net Worth.
-	unpriced := f.holding(SaveInvestmentHoldingRequest{AccountID: brokerage.ID, Name: "Unpriced Live", Ticker: "NEWETF", Units: 100, ValuationMode: ValuationLiveTicker, CurrencyCode: "USD"})
-	accsMixed, _ := f.v.ListAccounts(f.bud.ID)
-	for _, a := range accsMixed {
-		if a.ID == brokerage.ID && (a.HasMarketValue || a.EffectiveBalance != a.Balance) {
-			t.Fatalf("account with unpriced live_ticker holding must fall back to ledger: %+v", a)
-		}
-	}
-	if err := f.v.DeleteInvestmentHolding(f.bud.ID, unpriced.ID); err != nil {
-		t.Fatal(err)
-	}
-
-	// ledger_remainder mode: Net Worth reverts to the ledger; Allocation carves max(0, ledger - holdings) into Cash.
-	if err := f.v.SetAccountAllocationMode(f.bud.ID, brokerage.ID, AllocModeLedgerRemainder); err != nil {
-		t.Fatal(err)
-	}
-	mv2, _ := f.v.GetBudgetMonth(f.bud.ID, month)
-	if mv2.TrackingBalance != 1_000_000 {
-		t.Fatalf("ledger_remainder must keep tracking balance on ledger, got %d", mv2.TrackingBalance)
-	}
-	// Re-value the holding below ledger so a remainder exists: 4 x $150 = $600 -> remainder $400.
-	for _, a := range accs {
-		if a.Name == "Brokerage" {
-			h := f.holding(SaveInvestmentHoldingRequest{AccountID: a.ID, Name: "VWRA2", Units: 4, UnitPriceMicros: 150_000_000, CurrencyCode: "USD"})
-			_ = h
-		}
-	}
-	view, err := f.v.GetAssetAllocation(f.bud.ID, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var remainder int64
-	for _, c := range view.Classes {
-		for _, h := range c.Holdings {
-			if h.Virtual && h.AccountID == brokerage.ID {
-				remainder += h.ValueMinor
-				if c.Name != "Cash & Equivalents" || h.ValuationMode != ValuationLedgerRemainder {
-					t.Fatalf("remainder filed under wrong class/mode: %s %+v", c.Name, h)
-				}
-			}
-		}
-	}
-	// Ledger $1,000 minus holdings ($1,500 VWRA + $600 VWRA2 = $2,100) is negative -> no remainder at all.
-	if remainder != 0 {
-		t.Fatalf("expected max(0, ledger - holdings) = 0, got %d", remainder)
+		t.Fatalf("historical 2024-12 trend should be 0 before deposits/trades, got tracking=%d", histLast.Tracking)
 	}
 }
 
 func TestLedgerRemainderCarvesCash(t *testing.T) {
 	f := newPortfolioFixture(t, "USD")
-	brokerage := f.account("Brokerage", false, "USD", 1_000_000)
-	f.holding(SaveInvestmentHoldingRequest{AccountID: brokerage.ID, Name: "ETF", Units: 4, UnitPriceMicros: 150_000_000, CurrencyCode: "USD"}) // $600
-	if err := f.v.SetAccountAllocationMode(f.bud.ID, brokerage.ID, AllocModeLedgerRemainder); err != nil {
+	brokerage := f.account("Brokerage", false, "USD", 1_000_000) // $1,000 cash in Brokerage · USD (in_allocation = true)
+	initPos, err := f.v.GetPositions(f.bud.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var brokCashPosID string
+	for _, p := range initPos {
+		if p.AccountID == brokerage.ID && p.AssetKind == AssetKindCash {
+			brokCashPosID = p.ID
+		}
+	}
+	etfAsset, err := f.v.SaveAsset(SaveAssetRequest{
+		BudgetID: f.bud.ID, Code: "ETF", Name: "ETF", Kind: AssetKindSecurity, QuoteCurrency: "USD",
+		Precision: 6, AssetClassID: f.classes["Global Equities"], ValuationMode: ValuationManual, UnitPriceMicros: 150_000_000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	etfPos, err := f.v.CreatePosition(CreatePositionRequest{BudgetID: f.bud.ID, AccountID: brokerage.ID, AssetID: etfAsset.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Spend $600 of Brokerage · USD to buy 4 sh ETF @ $150 -> $400 uninvested cash remains in Brokerage · USD.
+	if _, err := f.v.CreateTradeOrConvert(TradeOrConvertRequest{
+		BudgetID: f.bud.ID, Date: time.Now().Format("2006-01-02"),
+		FromPositionID: brokCashPosID, FromQuantityScaled: 60_000,
+		ToPositionID: etfPos.ID, ToQuantityScaled: 4_000_000, Cleared: "Cleared",
+	}); err != nil {
 		t.Fatal(err)
 	}
 	view, err := f.v.GetAssetAllocation(f.bud.ID, 0)
@@ -248,12 +312,7 @@ func TestLedgerRemainderCarvesCash(t *testing.T) {
 		}
 	}
 	if cash != 40_000 || total != 100_000 || view.TotalBaseMinor != 100_000 {
-		t.Fatalf("remainder carve-out: cash=%d total=%d view.Total=%d (want 40000/100000/100000)", cash, total, view.TotalBaseMinor)
-	}
-	for _, a := range view.Accounts {
-		if a.ID == brokerage.ID && (a.UnassignedBaseMinor != 0 || a.HasMarketValue) {
-			t.Fatalf("ledger_remainder account summary: %+v", a)
-		}
+		t.Fatalf("uninvested brokerage cash: cash=%d total=%d view.Total=%d (want 40000/100000/100000)", cash, total, view.TotalBaseMinor)
 	}
 }
 
@@ -308,23 +367,23 @@ func TestBudgetCategoryAvailableHolding(t *testing.T) {
 		t.Fatalf("expected double-counting warning, got %v", view2.Warnings)
 	}
 
-	// Lifecycle: merge re-points the holding to the target; delete removes it.
+	_ = hGroc
+	// Lifecycle: merge re-points the category allocation link to the target; delete removes it.
 	if err := f.v.MergeCategories(f.bud.ID, groc.ID, other.ID); err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, _, _ = f.holdingRow(hGroc.ID)
-	var catID string
-	_ = f.v.db.QueryRow(`SELECT category_id FROM investment_holdings WHERE id = ?`, hGroc.ID).Scan(&catID)
-	if catID != other.ID {
-		t.Fatalf("merge should re-point holding to %s, got %q", other.ID, catID)
+	var linkedClass string
+	_ = f.v.db.QueryRow(`SELECT allocation_asset_class_id FROM categories WHERE id = ?`, other.ID).Scan(&linkedClass)
+	if linkedClass != cash {
+		t.Fatalf("merge should re-point category allocation link to %s, got %q", cash, linkedClass)
 	}
 	if err := f.v.DeleteCategory(f.bud.ID, other.ID); err != nil {
 		t.Fatal(err)
 	}
 	var n int
-	_ = f.v.db.QueryRow(`SELECT COUNT(*) FROM investment_holdings WHERE id = ?`, hGroc.ID).Scan(&n)
+	_ = f.v.db.QueryRow(`SELECT COUNT(*) FROM categories WHERE id = ?`, other.ID).Scan(&n)
 	if n != 0 {
-		t.Fatalf("deleting a category must remove its holding")
+		t.Fatalf("deleting a category must remove its category link")
 	}
 
 	// No RWMutex re-entrancy deadlock while writers contend with GetAssetAllocation.
@@ -519,8 +578,8 @@ func TestRefreshHoldingPrices(t *testing.T) {
 		t.Fatalf("plugin: micros=%d val=%d err=%q", micros, val, perr)
 	}
 	// Manual holdings are never touched by refresh.
-	if _, micros, val, updated, _ := f.holdingRow(manual.ID); micros != 0 || val != 5555 || updated != "" {
-		t.Fatalf("manual changed: micros=%d val=%d", micros, val)
+	if mode, _, val, _, _ := f.holdingRow(manual.ID); mode != ValuationManual || val != 5555 {
+		t.Fatalf("manual changed: mode=%s val=%d", mode, val)
 	}
 	if res.Updated < 4 || res.Failed != 2 || res.Skipped != 1 {
 		t.Fatalf("summary: updated=%d failed=%d skipped=%d items=%+v", res.Updated, res.Failed, res.Skipped, res.Items)
@@ -599,64 +658,31 @@ func TestChangePasswordKeepsAllUserTables(t *testing.T) {
 		t.Fatalf("user tables lost on rekey: hooks=%d fetchers=%d", len(hooks), len(fetchers))
 	}
 	var micros int64
-	if err := v2.db.QueryRow(`SELECT unit_price_micros FROM investment_holdings WHERE id = ?`, h.ID).Scan(&micros); err != nil || micros != 14_283_700 {
-		t.Fatalf("holding columns lost on rekey: micros=%d err=%v", micros, err)
+	if err := v2.db.QueryRow(`SELECT a.unit_price_micros FROM positions p JOIN assets a ON a.id = p.asset_id WHERE p.id = ?`, h.ID).Scan(&micros); err != nil || micros != 14_283_700 {
+		t.Fatalf("asset/position columns lost on rekey: micros=%d err=%v", micros, err)
+	}
+	var apCount int
+	if err := v2.db.QueryRow(`SELECT COUNT(*) FROM asset_prices`).Scan(&apCount); err != nil || apCount == 0 {
+		t.Fatalf("asset_prices lost on rekey: count=%d err=%v", apCount, err)
 	}
 }
 
 func TestSchemaV14MigrationBackfill(t *testing.T) {
 	f := newPortfolioFixture(t, "USD")
 	brokerage := f.account("Brokerage", false, "USD", 0)
-	cpf := f.account("CPF", false, "USD", 1000)
-	h := f.holding(SaveInvestmentHoldingRequest{AccountID: brokerage.ID, Name: "Legacy ETF", Units: 5, UnitPriceMinor: 485, CurrencyCode: "USD"})
-	c := f.holding(SaveInvestmentHoldingRequest{AccountID: cpf.ID, Name: "Legacy CPF", AssetClassID: f.classes["Social Security / CPF"], ValuationMode: ValuationAccountBalance})
+	cpf := f.account("CPF", false, "USD", 1_000_000)
 
-	// Simulate a pre-v14 vault row: new columns zeroed, schema_version 13.
+	// Rewind vault to a pre-v14 (v13) schema with legacy accounts columns and investment_holdings rows.
 	for _, q := range []string{
-		`UPDATE investment_holdings SET valuation_mode = '', unit_price_micros = 0`,
-		`UPDATE _huey_meta SET value = '13' WHERE key = 'schema_version'`,
-		`DROP INDEX IF EXISTS idx_holdings_budget_category`,
-	} {
-		if _, err := f.v.db.Exec(q); err != nil {
-			t.Fatalf("%s: %v", q, err)
-		}
-	}
-	_ = f.v.Close()
-	v2, err := Open(f.path, "portfolio-pass-1")
-	if err != nil {
-		t.Fatalf("reopen: %v", err)
-	}
-	defer v2.Close()
-	var mode string
-	var micros int64
-	_ = v2.db.QueryRow(`SELECT valuation_mode, unit_price_micros FROM investment_holdings WHERE id = ?`, h.ID).Scan(&mode, &micros)
-	if mode != ValuationManual || micros != 4_850_000 {
-		t.Fatalf("legacy manual backfill: mode=%s micros=%d", mode, micros)
-	}
-	_ = v2.db.QueryRow(`SELECT valuation_mode FROM investment_holdings WHERE id = ?`, c.ID).Scan(&mode)
-	if mode != ValuationAccountBalance {
-		t.Fatalf("legacy account-balance backfill: %s", mode)
-	}
-	var ver string
-	_ = v2.db.QueryRow(`SELECT value FROM _huey_meta WHERE key = 'schema_version'`).Scan(&ver)
-	var idx int
-	_ = v2.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_holdings_budget_category'`).Scan(&idx)
-	if ver != SchemaVersion || idx != 1 {
-		t.Fatalf("schema_version=%s (want %s) categoryIndex=%d", ver, SchemaVersion, idx)
-	}
-}
-
-func TestMigrateRealV13SchemaToV14(t *testing.T) {
-	f := newPortfolioFixture(t, "SGD")
-	brokerage := f.account("Brokerage", false, "SGD", 10000)
-	h := f.holding(SaveInvestmentHoldingRequest{AccountID: brokerage.ID, Name: "V13 ETF", Units: 10, UnitPriceMinor: 2500, CurrencyCode: "SGD"})
-
-	// Rebuild investment_holdings with the exact v13 schema (NO category_id or other v14 columns),
-	// drop price_fetchers, and set schema_version = '13'.
-	for _, q := range []string{
-		`DROP INDEX IF EXISTS idx_holdings_budget_category`,
-		`DROP TABLE IF EXISTS price_fetchers`,
-		`CREATE TABLE investment_holdings_v13 (
+		`PRAGMA foreign_keys = OFF`,
+		`DROP TABLE IF EXISTS positions`,
+		`DROP TABLE IF EXISTS asset_prices`,
+		`DROP TABLE IF EXISTS assets`,
+		`ALTER TABLE accounts ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'USD'`,
+		`ALTER TABLE accounts ADD COLUMN on_budget BOOLEAN NOT NULL DEFAULT 0`,
+		`ALTER TABLE accounts ADD COLUMN allocation_mode TEXT NOT NULL DEFAULT 'holdings_valued'`,
+		`UPDATE transactions SET position_id = ''`,
+		`CREATE TABLE investment_holdings (
 			id TEXT PRIMARY KEY,
 			budget_id TEXT NOT NULL REFERENCES budgets(id) ON DELETE CASCADE,
 			account_id TEXT NOT NULL DEFAULT '',
@@ -669,21 +695,103 @@ func TestMigrateRealV13SchemaToV14(t *testing.T) {
 			units REAL NOT NULL DEFAULT 0,
 			unit_price_minor INTEGER NOT NULL DEFAULT 0,
 			use_account_balance INTEGER NOT NULL DEFAULT 0,
+			notes TEXT NOT NULL DEFAULT '',
+			valuation_mode TEXT NOT NULL DEFAULT '',
+			unit_price_micros INTEGER NOT NULL DEFAULT 0
+		)`,
+		`UPDATE _huey_meta SET value = '13' WHERE key = 'schema_version'`,
+		`PRAGMA foreign_keys = ON`,
+	} {
+		if _, err := f.v.db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if _, err := f.v.db.Exec(`
+		INSERT INTO investment_holdings (id, budget_id, account_id, name, ticker, asset_class_id, currency_code, value_minor, decimal_places, units, unit_price_minor, use_account_balance)
+		VALUES ('h1', ?, ?, 'Legacy ETF', 'LETF', ?, 'USD', 2425, 2, 5, 485, 0),
+		       ('h2', ?, ?, 'Legacy CPF', '', ?, 'USD', 0, 2, 0, 0, 1)
+	`, f.bud.ID, brokerage.ID, f.classes["Global Equities"], f.bud.ID, cpf.ID, f.classes["Social Security / CPF"]); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.v.Close()
+
+	v2, err := Open(f.path, "portfolio-pass-1")
+	if err != nil {
+		t.Fatalf("reopen v13 -> v18: %v", err)
+	}
+	defer v2.Close()
+
+	var mode string
+	var micros int64
+	if err := v2.db.QueryRow(`SELECT valuation_mode, unit_price_micros FROM assets WHERE budget_id = ? AND kind = 'security' AND name = 'Legacy ETF'`, f.bud.ID).Scan(&mode, &micros); err != nil {
+		t.Fatalf("query migrated security asset: %v", err)
+	}
+	if mode != ValuationManual || micros != 4_850_000 {
+		t.Fatalf("legacy manual backfill -> v18 asset: mode=%s micros=%d", mode, micros)
+	}
+	var inAlloc int
+	var overrideClass string
+	if err := v2.db.QueryRow(`SELECT in_allocation, asset_class_override_id FROM positions WHERE account_id = ?`, cpf.ID).Scan(&inAlloc, &overrideClass); err != nil {
+		t.Fatalf("query migrated CPF position: %v", err)
+	}
+	if inAlloc != 1 || overrideClass != f.classes["Social Security / CPF"] {
+		t.Fatalf("legacy account_balance -> v18 position: inAlloc=%d override=%q", inAlloc, overrideClass)
+	}
+	var ver string
+	_ = v2.db.QueryRow(`SELECT value FROM _huey_meta WHERE key = 'schema_version'`).Scan(&ver)
+	hasLegacyHoldings, _ := tableExists(v2.db, "investment_holdings")
+	if ver != SchemaVersion || hasLegacyHoldings {
+		t.Fatalf("schema_version=%s (want %s) hasLegacyHoldings=%v", ver, SchemaVersion, hasLegacyHoldings)
+	}
+}
+
+func TestMigrateRealV13SchemaToV14(t *testing.T) {
+	f := newPortfolioFixture(t, "SGD")
+	brokerage := f.account("Brokerage", false, "SGD", 10_000_000)
+
+	// Rebuild exact v13 schema (NO category_id or v14+ columns on investment_holdings, legacy columns on accounts),
+	// drop price_fetchers & v18 tables, and set schema_version = '13'.
+	for _, q := range []string{
+		`PRAGMA foreign_keys = OFF`,
+		`DROP TABLE IF EXISTS positions`,
+		`DROP TABLE IF EXISTS asset_prices`,
+		`DROP TABLE IF EXISTS assets`,
+		`DROP TABLE IF EXISTS price_fetchers`,
+		`ALTER TABLE accounts ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'SGD'`,
+		`ALTER TABLE accounts ADD COLUMN on_budget BOOLEAN NOT NULL DEFAULT 0`,
+		`ALTER TABLE accounts ADD COLUMN allocation_mode TEXT NOT NULL DEFAULT 'holdings_valued'`,
+		`UPDATE transactions SET position_id = ''`,
+		`CREATE TABLE investment_holdings (
+			id TEXT PRIMARY KEY,
+			budget_id TEXT NOT NULL REFERENCES budgets(id) ON DELETE CASCADE,
+			account_id TEXT NOT NULL DEFAULT '',
+			name TEXT NOT NULL,
+			ticker TEXT NOT NULL DEFAULT '',
+			asset_class_id TEXT NOT NULL REFERENCES asset_classes(id) ON DELETE CASCADE,
+			currency_code TEXT NOT NULL DEFAULT 'SGD',
+			value_minor INTEGER NOT NULL DEFAULT 0,
+			decimal_places INTEGER NOT NULL DEFAULT 2,
+			units REAL NOT NULL DEFAULT 0,
+			unit_price_minor INTEGER NOT NULL DEFAULT 0,
+			use_account_balance INTEGER NOT NULL DEFAULT 0,
 			notes TEXT NOT NULL DEFAULT ''
 		)`,
-		`INSERT INTO investment_holdings_v13 (id, budget_id, account_id, name, ticker, asset_class_id, currency_code, value_minor, decimal_places, units, unit_price_minor, use_account_balance, notes)
-		 SELECT id, budget_id, account_id, name, ticker, asset_class_id, currency_code, value_minor, decimal_places, units, unit_price_minor, use_account_balance, notes FROM investment_holdings`,
-		`DROP TABLE investment_holdings`,
-		`ALTER TABLE investment_holdings_v13 RENAME TO investment_holdings`,
 		`UPDATE _huey_meta SET value = '13' WHERE key = 'schema_version'`,
+		`PRAGMA foreign_keys = ON`,
 	} {
 		if _, err := f.v.db.Exec(q); err != nil {
 			t.Fatalf("setup v13 (%s): %v", q, err)
 		}
 	}
+	if _, err := f.v.db.Exec(`
+		INSERT INTO investment_holdings (id, budget_id, account_id, name, ticker, asset_class_id, currency_code, value_minor, decimal_places, units, unit_price_minor, use_account_balance, notes)
+		VALUES ('v13-etf', ?, ?, 'V13 ETF', 'V13E', ?, 'SGD', 25000, 2, 10, 2500, 0, '')
+	`, f.bud.ID, brokerage.ID, f.classes["Global Equities"]); err != nil {
+		t.Fatal(err)
+	}
 	_ = f.v.Close()
 
-	// Reopening must migrate seamlessly from real v13 -> v14 without "no such column: category_id".
+	// Reopening must migrate seamlessly from real v13 -> v18 without "no such column: category_id".
 	v2, err := Open(f.path, "portfolio-pass-1")
 	if err != nil {
 		t.Fatalf("Open real v13 vault failed: %v", err)
@@ -691,19 +799,23 @@ func TestMigrateRealV13SchemaToV14(t *testing.T) {
 	defer v2.Close()
 
 	if _, err := v2.GetBudgetMonth(f.bud.ID, "2026-12"); err != nil {
-		t.Fatalf("GetBudgetMonth after v13->v14 migration: %v", err)
+		t.Fatalf("GetBudgetMonth after v13->v18 migration: %v", err)
 	}
 	if _, err := v2.ListAccounts(f.bud.ID); err != nil {
-		t.Fatalf("ListAccounts after v13->v14 migration: %v", err)
+		t.Fatalf("ListAccounts after v13->v18 migration: %v", err)
 	}
-	if _, err := v2.GetAssetAllocation(f.bud.ID, 0); err != nil {
-		t.Fatalf("GetAssetAllocation after v13->v14 migration: %v", err)
+	alloc, err := v2.GetAssetAllocation(f.bud.ID, 0)
+	if err != nil {
+		t.Fatalf("GetAssetAllocation after v13->v18 migration: %v", err)
+	}
+	if alloc.TotalBaseMinor != 25_000 {
+		t.Fatalf("TotalBaseMinor after v13->v18 migration = %d, want 25000", alloc.TotalBaseMinor)
 	}
 
 	var mode string
 	var micros int64
-	if err := v2.db.QueryRow(`SELECT valuation_mode, unit_price_micros FROM investment_holdings WHERE id = ?`, h.ID).Scan(&mode, &micros); err != nil {
-		t.Fatalf("query migrated holding: %v", err)
+	if err := v2.db.QueryRow(`SELECT valuation_mode, unit_price_micros FROM assets WHERE budget_id = ? AND kind = 'security' AND name = 'V13 ETF'`, f.bud.ID).Scan(&mode, &micros); err != nil {
+		t.Fatalf("query migrated security asset: %v", err)
 	}
 	if mode != ValuationManual || micros != 25_000_000 {
 		t.Fatalf("expected backfilled manual/25000000, got mode=%s micros=%d", mode, micros)

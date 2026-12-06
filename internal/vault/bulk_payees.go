@@ -190,7 +190,7 @@ func (v *Vault) BulkUpdateTransactions(budgetID string, txIDs []string, patch Bu
 		}
 	}
 
-	var targetAccID, targetAccName, targetAccCurrency string
+	var targetAccID, targetPosID, targetAccName, targetAccCurrency string
 	var targetOnBudgetInt, targetDP, baseDP int
 	var targetFX float64
 	var targetTransferPayeeID string
@@ -199,9 +199,18 @@ func (v *Vault) BulkUpdateTransactions(budgetID string, txIDs []string, patch Bu
 		if targetAccID == "" {
 			return 0, fmt.Errorf("accountId cannot be empty")
 		}
-		if err := tx.QueryRow(`SELECT name, currency_code, on_budget FROM accounts WHERE id = ? AND budget_id = ?`, targetAccID, budgetID).
-			Scan(&targetAccName, &targetAccCurrency, &targetOnBudgetInt); err != nil {
+		if err := tx.QueryRow(`SELECT name FROM accounts WHERE id = ? AND budget_id = ?`, targetAccID, budgetID).
+			Scan(&targetAccName); err != nil {
 			return 0, fmt.Errorf("account %q not found in budget", targetAccID)
+		}
+		pID, _, _, _, qCur, _, ob, perr := resolveAccountPrimaryPositionTx(tx, budgetID, targetAccID)
+		if perr != nil {
+			return 0, fmt.Errorf("position not found for account %q: %w", targetAccID, perr)
+		}
+		targetPosID = pID
+		targetAccCurrency = qCur
+		if ob {
+			targetOnBudgetInt = 1
 		}
 		var baseCurrency string
 		if err := tx.QueryRow(`SELECT currency_code FROM budgets WHERE id = ?`, budgetID).Scan(&baseCurrency); err != nil {
@@ -226,14 +235,17 @@ func (v *Vault) BulkUpdateTransactions(budgetID string, txIDs []string, patch Bu
 
 	updated := 0
 	for _, txID := range ids {
-		var curAccID, transferAccID, transferTxID, curCatID string
+		var curAccID, transferAccID, transferTxID, curCatID, curAssetKind string
 		var curAmtMilli, curAmtMinor int64
 		var curDP int
 		err := tx.QueryRow(`
-			SELECT account_id, transfer_account_id, transfer_transaction_id, category_id, amount, amount_minor, decimal_places
-			FROM transactions
-			WHERE id = ? AND budget_id = ?
-		`, txID, budgetID).Scan(&curAccID, &transferAccID, &transferTxID, &curCatID, &curAmtMilli, &curAmtMinor, &curDP)
+			SELECT t.account_id, t.transfer_account_id, t.transfer_transaction_id, t.category_id,
+			       t.amount, t.amount_minor, t.decimal_places, COALESCE(ast.kind, 'cash')
+			FROM transactions t
+			LEFT JOIN positions p ON p.id = t.position_id
+			LEFT JOIN assets ast ON ast.id = p.asset_id
+			WHERE t.id = ? AND t.budget_id = ?
+		`, txID, budgetID).Scan(&curAccID, &transferAccID, &transferTxID, &curCatID, &curAmtMilli, &curAmtMinor, &curDP, &curAssetKind)
 		if err == sql.ErrNoRows {
 			continue
 		}
@@ -244,6 +256,9 @@ func (v *Vault) BulkUpdateTransactions(budgetID string, txIDs []string, patch Bu
 		isTransfer := transferAccID != ""
 		isSplit := curCatID == CatSplit
 		movingAccount := patch.AccountID != nil && curAccID != targetAccID
+		if movingAccount && curAssetKind == AssetKindSecurity {
+			return 0, fmt.Errorf("cannot bulk-move security transactions between accounts; edit or transfer positions individually")
+		}
 		if movingAccount && transferAccID == targetAccID {
 			// Skip self-transfer: cannot move a transfer leg into its own counter-leg's account.
 			movingAccount = false
@@ -272,10 +287,10 @@ func (v *Vault) BulkUpdateTransactions(budgetID string, txIDs []string, patch Bu
 			}
 			newBaseMinor := ConvertMinorWithRate(newAmtMinor, targetDP, targetFX, baseDP)
 			setCols = append(setCols,
-				"account_id = ?", "amount = ?", "amount_minor = ?", "decimal_places = ?",
-				"base_amount_minor = ?", "base_decimal_places = ?", "fx_rate = ?", "matched_tx_id = ''",
+				"account_id = ?", "position_id = ?", "amount = ?", "amount_minor = ?", "decimal_places = ?",
+				"quantity_scaled = ?", "base_amount_minor = ?", "base_decimal_places = ?", "fx_rate = ?", "matched_tx_id = ''",
 			)
-			args = append(args, targetAccID, newAmtMilli, newAmtMinor, targetDP, newBaseMinor, baseDP, targetFX)
+			args = append(args, targetAccID, targetPosID, newAmtMilli, newAmtMinor, targetDP, newAmtMinor, newBaseMinor, baseDP, targetFX)
 			if targetOnBudgetInt == 0 && !isSplit {
 				setCols = append(setCols, "category_id = ''")
 			}
@@ -376,8 +391,7 @@ func (v *Vault) BulkUpdateTransactions(budgetID string, txIDs []string, patch Bu
 				// (ToBeBudgeted + TotalAvailable == OnBudgetCash) stays invariant.
 				clearSameScopeCat := false
 				if targetOnBudgetInt != 0 && transferAccID != "" {
-					var counterOnBudget int
-					if err := tx.QueryRow(`SELECT on_budget FROM accounts WHERE id = ? AND budget_id = ?`, transferAccID, budgetID).Scan(&counterOnBudget); err == nil && counterOnBudget != 0 {
+					if _, _, _, _, _, _, counterOB, perr := resolveAccountPrimaryPositionTx(tx, budgetID, transferAccID); perr == nil && counterOB {
 						clearSameScopeCat = true
 					}
 				}
@@ -388,30 +402,30 @@ func (v *Vault) BulkUpdateTransactions(budgetID string, txIDs []string, patch Bu
 						}
 					}
 					if _, err := tx.Exec(`
-						UPDATE transactions SET transfer_account_id = ?, payee_id = ?, category_id = ''
+						UPDATE transactions SET transfer_account_id = ?, transfer_position_id = ?, payee_id = ?, category_id = ''
 						WHERE id = ? AND budget_id = ?
-					`, targetAccID, targetTransferPayeeID, transferTxID, budgetID); err != nil {
+					`, targetAccID, targetPosID, targetTransferPayeeID, transferTxID, budgetID); err != nil {
 						return 0, err
 					}
 					if _, err := tx.Exec(`
-						UPDATE sub_transactions SET transfer_account_id = ?, payee_id = ?, category_id = ''
+						UPDATE sub_transactions SET transfer_account_id = ?, transfer_position_id = ?, payee_id = ?, category_id = ''
 						WHERE (transfer_transaction_id = ? OR id = ?)
 						  AND transaction_id IN (SELECT id FROM transactions WHERE budget_id = ?)
-					`, targetAccID, targetTransferPayeeID, txID, transferTxID, budgetID); err != nil {
+					`, targetAccID, targetPosID, targetTransferPayeeID, txID, transferTxID, budgetID); err != nil {
 						return 0, err
 					}
 				} else {
 					if _, err := tx.Exec(`
-						UPDATE transactions SET transfer_account_id = ?, payee_id = ?
+						UPDATE transactions SET transfer_account_id = ?, transfer_position_id = ?, payee_id = ?
 						WHERE id = ? AND budget_id = ?
-					`, targetAccID, targetTransferPayeeID, transferTxID, budgetID); err != nil {
+					`, targetAccID, targetPosID, targetTransferPayeeID, transferTxID, budgetID); err != nil {
 						return 0, err
 					}
 					if _, err := tx.Exec(`
-						UPDATE sub_transactions SET transfer_account_id = ?, payee_id = ?
+						UPDATE sub_transactions SET transfer_account_id = ?, transfer_position_id = ?, payee_id = ?
 						WHERE (transfer_transaction_id = ? OR id = ?)
 						  AND transaction_id IN (SELECT id FROM transactions WHERE budget_id = ?)
-					`, targetAccID, targetTransferPayeeID, txID, transferTxID, budgetID); err != nil {
+					`, targetAccID, targetPosID, targetTransferPayeeID, txID, transferTxID, budgetID); err != nil {
 						return 0, err
 					}
 				}
@@ -501,7 +515,7 @@ func (v *Vault) BulkDeleteTransactions(budgetID string, txIDs []string) (int, er
 		// Unlink any split sub_transaction pointing to this row as a counter-leg.
 		if _, err := tx.Exec(`
 			UPDATE sub_transactions
-			SET transfer_account_id = '', transfer_transaction_id = ''
+			SET transfer_account_id = '', transfer_position_id = '', transfer_transaction_id = ''
 			WHERE transfer_transaction_id = ?
 			  AND transaction_id IN (SELECT id FROM transactions WHERE budget_id = ?)
 		`, txID, budgetID); err != nil {

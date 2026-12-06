@@ -136,6 +136,7 @@ function openCustomSelect(selectEl) {
     popover.setAttribute('data-testid', `${origTestId}-popover`);
   }
 
+  const showSearch = allOptions.length > 5;
   const searchWrap = document.createElement('div');
   searchWrap.className = 'huey-select-search-wrap';
   const searchInput = document.createElement('input');
@@ -153,7 +154,11 @@ function openCustomSelect(selectEl) {
   const listEl = document.createElement('div');
   listEl.className = 'huey-select-options';
 
-  popover.appendChild(searchWrap);
+  if (showSearch) {
+    popover.appendChild(searchWrap);
+  } else {
+    popover.tabIndex = -1;
+  }
   popover.appendChild(listEl);
   document.body.appendChild(popover);
 
@@ -292,8 +297,7 @@ function openCustomSelect(selectEl) {
     }
   };
 
-  searchInput.addEventListener('input', () => renderList(searchInput.value));
-  searchInput.addEventListener('keydown', (e) => {
+  const handleKeyDown = (e) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       moveActive(1);
@@ -325,7 +329,14 @@ function openCustomSelect(selectEl) {
         e.stopPropagation();
       }
     }
-  });
+  };
+
+  if (showSearch) {
+    searchInput.addEventListener('input', () => renderList(searchInput.value));
+    searchInput.addEventListener('keydown', handleKeyDown);
+  } else {
+    popover.addEventListener('keydown', handleKeyDown);
+  }
 
   const onOutsideMouseDown = (e) => {
     if (popover.contains(e.target) || trigger.contains(e.target)) return;
@@ -367,7 +378,11 @@ function openCustomSelect(selectEl) {
   };
 
   renderList('');
-  searchInput.focus();
+  if (showSearch) {
+    searchInput.focus();
+  } else {
+    popover.focus({ preventScroll: true });
+  }
 }
 
 function copyLayoutClasses(selectEl, wrap, trigger) {

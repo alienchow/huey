@@ -116,17 +116,17 @@ func (v *Vault) RefreshHoldingPricesWith(ctx context.Context, budgetID, holdingI
 		return nil, ErrVaultLocked
 	}
 	q := `
-		SELECT h.id, h.name, h.valuation_mode, h.ticker, h.price_plugin_id, h.price_params_json, h.currency_code,
+		SELECT a.id, a.name, a.valuation_mode, a.ticker, a.price_plugin_id, a.price_params_json, a.quote_currency,
 		       COALESCE(p.script, '')
-		FROM investment_holdings h
-		LEFT JOIN price_fetchers p ON p.id = h.price_plugin_id AND p.budget_id = h.budget_id
-		WHERE h.budget_id = ? AND h.valuation_mode IN ('live_ticker', 'price_plugin')`
+		FROM assets a
+		LEFT JOIN price_fetchers p ON p.id = a.price_plugin_id AND p.budget_id = a.budget_id
+		WHERE a.budget_id = ? AND a.kind = 'security' AND a.valuation_mode IN ('live_ticker', 'price_plugin')`
 	args := []any{budgetID}
 	if holdingID != "" {
-		q += ` AND h.id = ?`
-		args = append(args, holdingID)
+		q += ` AND (a.id = ? OR a.id IN (SELECT asset_id FROM positions WHERE id = ? AND budget_id = ?))`
+		args = append(args, holdingID, holdingID, budgetID)
 	}
-	q += ` ORDER BY h.name ASC, h.id ASC`
+	q += ` ORDER BY a.name ASC, a.id ASC`
 	rows, err := v.db.Query(q, args...)
 	if err != nil {
 		v.mu.RUnlock()
@@ -238,24 +238,23 @@ func (v *Vault) RefreshHoldingPricesWith(ctx context.Context, budgetID, holdingI
 		baseCurrency = "USD"
 	}
 
+	today := time.Now().Format("2006-01-02")
 	for _, j := range jobs {
 		o := outcomes[j.key()]
 		item := PriceRefreshItem{HoldingID: j.holdingID, Name: j.name, Mode: j.mode}
 
 		var curMode, curTicker, curPlugin, curParams, curCur string
-		var curUnits float64
-		var curValue int64
 		if err := tx.QueryRow(`
-			SELECT valuation_mode, ticker, price_plugin_id, price_params_json, currency_code, units, value_minor
-			FROM investment_holdings WHERE id = ? AND budget_id = ?`, j.holdingID, budgetID).
-			Scan(&curMode, &curTicker, &curPlugin, &curParams, &curCur, &curUnits, &curValue); err != nil {
-			item.Skipped, item.Error = true, "holding was removed during refresh"
+			SELECT valuation_mode, ticker, price_plugin_id, price_params_json, quote_currency
+			FROM assets WHERE id = ? AND budget_id = ?`, j.holdingID, budgetID).
+			Scan(&curMode, &curTicker, &curPlugin, &curParams, &curCur); err != nil {
+			item.Skipped, item.Error = true, "asset was removed during refresh"
 			res.Skipped++
 			res.Items = append(res.Items, item)
 			continue
 		}
 		if curMode != j.mode || curTicker != j.ticker || curPlugin != j.pluginID || curParams != j.params || !strings.EqualFold(curCur, j.currency) {
-			item.Skipped, item.Error = true, "holding changed during refresh; retry"
+			item.Skipped, item.Error = true, "asset changed during refresh; retry"
 			res.Skipped++
 			res.Items = append(res.Items, item)
 			continue
@@ -266,7 +265,7 @@ func (v *Vault) RefreshHoldingPricesWith(ctx context.Context, budgetID, holdingI
 			if len(msg) > maxStoredPriceErrBytes {
 				msg = msg[:maxStoredPriceErrBytes]
 			}
-			if _, err := tx.Exec(`UPDATE investment_holdings SET price_error = ? WHERE id = ? AND budget_id = ?`, msg, j.holdingID, budgetID); err != nil {
+			if _, err := tx.Exec(`UPDATE assets SET price_error = ? WHERE id = ? AND budget_id = ?`, msg, j.holdingID, budgetID); err != nil {
 				return nil, err
 			}
 			item.Error = msg
@@ -277,8 +276,8 @@ func (v *Vault) RefreshHoldingPricesWith(ctx context.Context, budgetID, holdingI
 
 		quote := o.quote
 		if quote.Currency != "" && curCur != "" && !strings.EqualFold(quote.Currency, curCur) {
-			msg := fmt.Sprintf("quote currency %s does not match holding currency %s", quote.Currency, strings.ToUpper(curCur))
-			if _, err := tx.Exec(`UPDATE investment_holdings SET price_error = ? WHERE id = ? AND budget_id = ?`, msg, j.holdingID, budgetID); err != nil {
+			msg := fmt.Sprintf("quote currency %s does not match asset currency %s", quote.Currency, strings.ToUpper(curCur))
+			if _, err := tx.Exec(`UPDATE assets SET price_error = ? WHERE id = ? AND budget_id = ?`, msg, j.holdingID, budgetID); err != nil {
 				return nil, err
 			}
 			item.Error = msg
@@ -286,21 +285,28 @@ func (v *Vault) RefreshHoldingPricesWith(ctx context.Context, budgetID, holdingI
 			res.Items = append(res.Items, item)
 			continue
 		}
-		dp := CurrencyDecimalPlaces(curCur)
 		micros := int64(math.RoundToEven(quote.Price * 1e6))
 		if micros <= 0 || micros > MaxMonetaryMilliunits {
 			msg := "quote price out of range"
-			_, _ = tx.Exec(`UPDATE investment_holdings SET price_error = ? WHERE id = ? AND budget_id = ?`, msg, j.holdingID, budgetID)
+			_, _ = tx.Exec(`UPDATE assets SET price_error = ? WHERE id = ? AND budget_id = ?`, msg, j.holdingID, budgetID)
 			item.Error = msg
 			res.Failed++
 			res.Items = append(res.Items, item)
 			continue
 		}
-		newValue := calcHoldingValueMinor(curUnits, micros, dp, curValue)
 		if _, err := tx.Exec(`
-			UPDATE investment_holdings
-			SET unit_price_micros = ?, unit_price_minor = ?, value_minor = ?, price_updated_at = ?, price_error = ''
-			WHERE id = ? AND budget_id = ?`, micros, minorFromMicros(micros, dp), newValue, now, j.holdingID, budgetID); err != nil {
+			UPDATE assets
+			SET unit_price_micros = ?, price_updated_at = ?, price_error = ''
+			WHERE id = ? AND budget_id = ?`, micros, now, j.holdingID, budgetID); err != nil {
+			return nil, err
+		}
+		src := "live"
+		if j.mode == ValuationPricePlugin {
+			src = "plugin"
+		}
+		if _, err := tx.Exec(`
+			INSERT OR REPLACE INTO asset_prices (asset_id, date, price_micros, rate, quote_currency, source, updated_at)
+			VALUES (?, ?, ?, 0, ?, ?, ?)`, j.holdingID, today, micros, strings.ToUpper(curCur), src, now); err != nil {
 			return nil, err
 		}
 		if err := EnsureFXRateTx(tx, curCur, baseCurrency); err != nil {

@@ -331,7 +331,7 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
     const vaultPath = path.join(tmpDir, 'alloc-perf-e2e.huey.db');
     await rpc(baseUrl, 'CreateVault', vaultPath, 'e2e-pass-2026');
     const budget = await rpc(baseUrl, 'CreateBudget', 'Alloc Perf E2E', 'USD', true);
-    const acc = await rpc(baseUrl, 'CreateAccount', budget.id, 'Brokerage', 'InvestmentAccount', 'USD', false, 10000_000);
+    const acc = await rpc(baseUrl, 'CreateAccount', budget.id, 'Brokerage', 'InvestmentAccount', 'USD', false, 0);
     const initAlloc = await rpc(baseUrl, 'GetAssetAllocation', budget.id, 0);
     const eqClass = initAlloc.classes.find((c) => c.name === 'Global Equities');
 
@@ -778,11 +778,11 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
     await expect(page.getByTestId('app-shell')).toBeVisible();
 
-    // 1. Plugins -> Price Fetchers via universal custom dropdown (click trigger -> fuzzy search -> click option)
+    // 1. Plugins -> Price Fetchers via universal custom dropdown (compact <= 5-option popover omits search box)
     await page.getByTestId('nav-parsers').click();
     await page.getByTestId('plugins-type-select-trigger').click();
     await expect(page.getByTestId('plugins-type-select-popover')).toBeVisible();
-    await page.getByTestId('plugins-type-select-search').fill('pf');
+    await expect(page.getByTestId('plugins-type-select-search')).toHaveCount(0);
     await page.getByTestId('plugins-type-select-popover').locator('.huey-select-option', { hasText: 'Price Fetchers' }).click();
     await expect(page.getByTestId('plugins-type-select-popover')).toHaveCount(0);
     await expect(page.getByTestId('price-fetchers-view')).toBeVisible();
@@ -821,15 +821,15 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
     await expect(page.getByTestId(`alloc-account-card-${brokerage.id}`)).toContainText('123.4567');
     await expect(page.getByTestId(`alloc-account-card-${brokerage.id}`)).toContainText('12,345.67');
 
-    // Sidebar displays Market Value (MV) for Holdings-Valued off-budget account
+    // Sidebar displays Market Value (MV) for multi-position off-budget account ($10,000 cash + $12,345.67 VTI = $22,345.67)
     const sidebarAcc = page.getByTestId(`sidebar-account-${brokerage.id}`);
     await expect(sidebarAcc).toContainText('MV');
-    await expect(sidebarAcc).toContainText('12,345.67');
+    await expect(sidebarAcc).toContainText('22,345.67');
 
     // Register keeps ledger balance pure while showing additive MV badge
     await sidebarAcc.click();
     await expect(page.getByTestId('accounts-view')).toBeVisible();
-    await expect(page.getByTestId('register-market-value-badge')).toContainText('12,345.67');
+    await expect(page.getByTestId('register-market-value-badge')).toContainText('22,345.67');
 
     // 3. Back to Asset Allocation: Budget Category -> Cash Reserves + Per-Account Mode Toggle
     await page.getByTestId('nav-reports').click();
@@ -910,6 +910,31 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
     await page.getByTestId('nav-accounts').click();
     await expect(page.getByTestId('register-tbody')).toContainText('Initial Paycheck');
     await expect(page.getByTestId('register-tbody')).not.toContainText('Accidental Purchase');
+
+    // 5. Multi-select Shift+Click range selection + Bulk Delete on Backups table
+    await page.getByTestId('nav-vault').click();
+    await expect(page.getByTestId('vault-backups-card')).toBeVisible();
+    for (const lbl of ['Bulk Snap 1', 'Bulk Snap 2', 'Bulk Snap 3']) {
+      await page.getByTestId('backup-label-input').fill(lbl);
+      await page.getByTestId('backup-create-btn').click();
+      await expect(page.getByTestId('backups-table')).toContainText(lbl);
+    }
+    const allSnaps = await rpc(baseUrl, 'ListBackupSnapshots');
+    const bulk1 = allSnaps.find((s) => s.label === 'Bulk Snap 1');
+    const bulk2 = allSnaps.find((s) => s.label === 'Bulk Snap 2');
+    const bulk3 = allSnaps.find((s) => s.label === 'Bulk Snap 3');
+    expect(bulk1 && bulk2 && bulk3).toBeTruthy();
+
+    await page.getByTestId(`backup-select-${bulk3.id}`).click();
+    await page.getByTestId(`backup-select-${bulk1.id}`).click({ modifiers: ['Shift'] });
+    await expect(page.getByTestId(`backup-select-${bulk2.id}`)).toBeChecked();
+    await expect(page.getByTestId('backup-bulk-delete-btn')).toHaveText('Delete Selected (3)');
+    await page.getByTestId('backup-bulk-delete-btn').click();
+    await page.getByTestId('confirm-ok-btn').click();
+    await expect(page.getByTestId(`backup-row-${bulk1.id}`)).toHaveCount(0);
+    await expect(page.getByTestId(`backup-row-${bulk2.id}`)).toHaveCount(0);
+    await expect(page.getByTestId(`backup-row-${bulk3.id}`)).toHaveCount(0);
+    await expect(page.getByTestId('backup-bulk-delete-btn')).toHaveCount(0);
   });
 
   test('Budget DnD reorders categories within master, moves across masters, reorders masters, and persists across reload', async ({ page }) => {
@@ -1203,34 +1228,48 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
     await expect(page.getByTestId(`tx-row-${txBulkB.id}`)).toContainText('Rent');
   });
 
-  test('Settings FX Rates adds a tracked currency, shows it in dropdowns, persists across reload, and removes it cleanly', async ({ page }) => {
+  test('Assets Currencies & FX adds a tracked currency, shows it in Settings Base Currency, persists across reload, and deletes cleanly', async ({ page }) => {
     await rpc(baseUrl, 'CreateBudget', 'FX Currencies Ledger', 'USD', true);
 
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
     await expect(page.getByTestId('app-shell')).toBeVisible();
 
+    // Settings has Base Currency + link directly to Assets (no duplicate FX table)
     await page.getByTestId('nav-vault').click();
     await expect(page.getByTestId('vault-fx-card')).toBeVisible();
+    await expect(page.getByTestId('fx-rates-table')).toHaveCount(0);
+    await page.getByTestId('settings-open-assets-btn').click();
+    await expect(page.getByTestId('assets-view')).toBeVisible();
 
-    // 1. Add a new tracked currency (THB) with rate 0.0295
-    await page.getByTestId('fx-add-code-input').fill('thb');
-    await expect(page.getByTestId('fx-add-code-input')).toHaveValue('THB');
-    await page.getByTestId('fx-add-rate-input').fill('0.0295');
-    await page.getByTestId('fx-add-btn').click();
-    await expect(page.getByTestId('fx-rate-row-THB')).toBeVisible();
-    await expect(page.getByTestId('fx-rate-input-THB')).toHaveValue('0.0295');
+    // 1. Add a new cash currency (THB) in Assets and record manual FX rate 0.0295
+    await page.getByTestId('assets-new-btn').click();
+    await expect(page.getByTestId('asset-editor-modal')).toBeVisible();
+    await page.getByTestId('asset-code-input').fill('THB');
+    await page.getByTestId('asset-kind-select').selectOption('cash');
+    await page.getByTestId('asset-name-input').fill('Thai Baht');
+    await page.getByTestId('asset-save-btn').click();
+    await expect(page.getByTestId('asset-row-THB')).toBeVisible();
 
-    // 2. Verify THB appears in Base Currency dropdown and persists across reload
+    await page.getByTestId('asset-row-THB').click();
+    await expect(page.getByTestId('asset-detail-modal')).toBeVisible();
+    await page.getByTestId('asset-price-val-input').fill('0.0295');
+    await page.getByTestId('asset-price-save-btn').click();
+    await expect(page.getByTestId('asset-row-THB')).toContainText('USD 0.0295');
+
+    // 2. Verify THB appears in Settings Base Currency dropdown and persists across reload
+    await page.getByTestId('nav-vault').click();
     await expect(page.getByTestId('base-currency-select').locator('option[value="THB"]')).toHaveCount(1);
     await page.reload({ waitUntil: 'networkidle' });
-    await page.getByTestId('nav-vault').click();
-    await expect(page.getByTestId('fx-rate-row-THB')).toBeVisible();
+    await page.getByTestId('nav-assets').click();
+    await expect(page.getByTestId('asset-row-THB')).toContainText('USD 0.0295');
 
-    // 3. Remove THB cleanly and verify it disappears from table & Base Currency dropdown
-    await page.getByTestId('fx-rate-remove-THB').click();
-    await expect(page.getByTestId('fx-rate-row-THB')).toHaveCount(0);
-    await expect(page.getByTestId('base-currency-select').locator('option[value="THB"]')).toHaveCount(0);
+    // 3. Delete unused THB cash asset cleanly
+    await page.getByTestId('asset-row-THB').click();
+    await expect(page.getByTestId('asset-detail-modal')).toBeVisible();
+    await page.getByTestId('asset-detail-delete-btn').click();
+    await page.getByTestId('confirm-ok-btn').click();
+    await expect(page.getByTestId('asset-row-THB')).toHaveCount(0);
   });
 
   test('Little Huey Mascot Animations: eye overlay, pointer tracking, password privacy, and celebration hop', async ({ page }) => {
@@ -1364,7 +1403,20 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
     await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
     await page.mouse.down();
     await page.mouse.move(handleBox.x + handleBox.width / 2 + 90, handleBox.y + handleBox.height / 2, { steps: 8 });
+
+    // Full-height guideline is visible (real painted background, table-height) strictly while dragging
+    const guide = page.getByTestId('col-resize-guide');
+    await expect(guide).toBeVisible();
+    const guideInfo = await guide.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      const tbl = document.querySelector('.register-table').getBoundingClientRect();
+      return { bg: cs.backgroundColor, h: el.getBoundingClientRect().height, tableH: tbl.height };
+    });
+    expect(guideInfo.bg).not.toBe('rgba(0, 0, 0, 0)');
+    expect(Math.abs(guideInfo.h - guideInfo.tableH)).toBeLessThanOrEqual(2);
+
     await page.mouse.up();
+    await expect(page.getByTestId('col-resize-guide')).toHaveCount(0);
 
     const afterBox = await payeeTh.boundingBox();
     expect(afterBox.width).toBeGreaterThan(beforeBox.width + 60);
@@ -1910,5 +1962,406 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
     const advanced = updatedScheds.find((s) => s.id === savedSched.id);
     expect(advanced).toBeTruthy();
     expect(advanced.date > yesterdayISO).toBe(true);
+  });
+
+  test('Multi-Asset Unified Ledger (Phase 3): Assets view, 3-mode Sidebar, Add Position, Trade/Convert, Security Reconcile, Revalue to Market & Allocation Links', async ({ page }) => {
+    const budget = await rpc(baseUrl, 'CreateBudget', 'Multi-Asset Portfolio', 'USD', true);
+    const ibkr = await rpc(baseUrl, 'CreateAccount', budget.id, 'IBKR', 'InvestmentAccount', 'USD', false, 5000_000);
+    const groups = await rpc(baseUrl, 'ListCategoryGroups', budget.id);
+    const firstCat = groups.flatMap((g) => g.categories || [])[0];
+    const eqClass = await rpc(baseUrl, 'SaveAssetClass', budget.id, '', 'Global Equities', '#2563EB', 8000, 0, 'variable', '');
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    await expect(page.getByTestId('app-shell')).toBeVisible();
+
+    // 1. Assets View: verify horizontal 3-col .kpi-strip-3 layout & create new Security asset VWRA
+    await page.getByTestId('nav-assets').click();
+    await expect(page.getByTestId('assets-view')).toBeVisible();
+    const kpiCells = page.locator('.assets-page .kpi-strip-3 .kpi-cell');
+    const b0 = await kpiCells.nth(0).boundingBox();
+    const b1 = await kpiCells.nth(1).boundingBox();
+    const b2 = await kpiCells.nth(2).boundingBox();
+    expect(Math.abs(b0.y - b1.y)).toBeLessThan(4);
+    expect(Math.abs(b1.y - b2.y)).toBeLessThan(4);
+    await page.getByTestId('assets-new-btn').click();
+    await expect(page.getByTestId('asset-editor-modal')).toBeVisible();
+    await page.getByTestId('asset-code-input').fill('VWRA');
+    await page.getByTestId('asset-name-input').fill('Vanguard FTSE All-World ETF');
+    await page.getByTestId('asset-precision-input').fill('4');
+    await page.getByTestId('asset-class-select').selectOption(eqClass.id);
+    await page.getByTestId('asset-unit-price-input').fill('125.00');
+    await page.getByTestId('asset-save-btn').click();
+    await expect(page.getByTestId('asset-row-VWRA')).toBeVisible();
+
+    const assetsList = await rpc(baseUrl, 'GetAssets', budget.id);
+    const vwraAsset = assetsList.find((a) => a.code === 'VWRA');
+    expect(vwraAsset).toBeTruthy();
+
+    // 2. Add VWRA position to IBKR (onBudget=true so we can test Revalue to Market!)
+    await page.getByTestId(`sidebar-account-${ibkr.id}`).click();
+    await expect(page.getByTestId('add-position-btn')).toBeVisible();
+    await page.getByTestId('add-position-btn').click();
+    await expect(page.getByTestId('add-position-modal')).toBeVisible();
+    await page.getByTestId('add-pos-asset-select').selectOption(vwraAsset.id);
+    await page.getByTestId('add-pos-onbudget').check();
+    await page.getByTestId('add-pos-inalloc').check();
+    await page.getByTestId('add-pos-qty-input').fill('0');
+    await page.getByTestId('add-pos-submit-btn').click();
+    await expect(page.getByTestId('asset-tag-filter')).toBeVisible();
+    const pickAsset = async (code) => {
+      // Idempotent: selecting an already-scoped asset (single chip) must not toggle it off.
+      if (await page.getByTestId(`asset-tag-chip-${code}`).count() > 0) return;
+      await page.getByTestId('asset-tag-input').click();
+      await page.getByTestId(`asset-tag-option-${code}`).click();
+      // The view re-renders and reopens the popover with focus once the chip lands; then dismiss it.
+      await expect(page.getByTestId(`asset-tag-chip-${code}`)).toBeVisible();
+      await expect(page.getByTestId('asset-tag-popover')).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('asset-tag-popover')).toHaveCount(0);
+    };
+    await page.getByTestId('asset-tag-input').click();
+    await expect(page.getByTestId('asset-tag-option-VWRA')).toBeVisible();
+    await expect(page.getByTestId('asset-tag-option-USD')).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    const positionsList = await rpc(baseUrl, 'GetPositions', budget.id);
+    const usdPos = positionsList.find((p) => p.accountId === ibkr.id && p.assetCode === 'USD');
+    const vwraPos = positionsList.find((p) => p.accountId === ibkr.id && p.assetCode === 'VWRA');
+    expect(usdPos).toBeTruthy();
+    expect(vwraPos).toBeTruthy();
+
+    // 3. Sidebar 2-Mode Grouping via compact header dropdown: By Account (default) & By Asset, both scoped under Budgeted / Off-Budget + Sidebar Price Sync
+    const groupOpts = await page.getByTestId('sidebar-group-select').locator('option').evaluateAll((opts) => opts.map((o) => o.value));
+    expect(groupOpts).toEqual(['account', 'asset']);
+
+    await page.getByTestId('sidebar-group-select').selectOption('account');
+    await expect(page.getByTestId('sidebar-mode-account-list')).toBeVisible();
+    await expect(page.getByTestId('sidebar-scope-budget')).toBeVisible();
+    await expect(page.getByTestId('sidebar-scope-offbudget')).toBeVisible();
+    await expect(page.getByTestId('sidebar-scope-section-budget').getByTestId(`sidebar-position-${vwraPos.id}`)).toBeVisible();
+    await expect(page.getByTestId('sidebar-scope-section-offbudget').getByTestId(`sidebar-position-${usdPos.id}`)).toBeVisible();
+
+    await page.getByTestId('sidebar-group-select').selectOption('asset');
+    await expect(page.getByTestId('sidebar-mode-asset-list')).toBeVisible();
+    await expect(page.getByTestId('sidebar-scope-budget')).toBeVisible();
+    await expect(page.getByTestId('sidebar-scope-offbudget')).toBeVisible();
+    await expect(page.getByTestId('sidebar-asset-group-budget-VWRA')).toBeVisible();
+    await expect(page.getByTestId('sidebar-asset-group-offbudget-USD')).toBeVisible();
+
+    await expect(page.getByTestId('sidebar-refresh-prices-btn')).toBeVisible();
+    await page.getByTestId('sidebar-group-select').selectOption('account');
+
+    // 4. Execute 2-leg Trade / Convert (IBKR · USD 1250 -> IBKR · VWRA 10 units) + RFC3339 Custom Date Picker check
+    await page.getByTestId('trade-convert-btn').click();
+    await expect(page.getByTestId('trade-convert-modal')).toBeVisible();
+    expect(await page.evaluate(() => document.querySelectorAll('input[type="date"]').length)).toBe(0);
+    const tcDateVal = await page.getByTestId('tc-date').inputValue();
+    expect(tcDateVal).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    // Open calendar popover and click day 15 of displayed month -> sets strict YYYY-MM-15
+    await page.getByTestId('tc-date').click();
+    await expect(page.getByTestId('tc-date-popover')).toBeVisible();
+    const targetDay15 = `${tcDateVal.slice(0, 7)}-15`;
+    await page.getByTestId(`huey-date-day-${targetDay15}`).click();
+    await expect(page.getByTestId('tc-date-popover')).toHaveCount(0);
+    await expect(page.getByTestId('tc-date')).toHaveValue(targetDay15);
+    await page.getByTestId('tc-date').fill(tcDateVal);
+    await page.getByTestId('tc-from-pos').selectOption(usdPos.id);
+    await page.getByTestId('tc-from-qty').fill('1250');
+    await page.getByTestId('tc-to-pos').selectOption(vwraPos.id);
+    await page.getByTestId('tc-to-qty').fill('10');
+    await page.getByTestId('tc-memo').fill('Buy 10 VWRA');
+    await page.getByTestId('tc-submit-btn').click();
+    await expect(page.getByTestId('trade-convert-modal')).toHaveCount(0);
+
+    // Navigate to VWRA position register and verify 10 units + non-zero VALUE + unit equation in bottom bar
+    await pickAsset('VWRA');
+    await expect(page.getByTestId('register-balance')).toContainText('10');
+    await expect(page.getByTestId('register-tbody')).toContainText('1,250.00');
+    await expect(page.getByTestId('bottom-balance-equation')).toContainText('VWRA');
+    await expect(page.getByTestId('asset-tag-chip-VWRA')).toBeVisible();
+
+    // Combined register shows .tx-asset-badge on both cash & security rows
+    await page.getByTestId('asset-tag-clear').click();
+    await expect(page.getByTestId('asset-tag-chip-VWRA')).toHaveCount(0);
+    await expect(page.getByTestId('asset-tag-input')).toHaveAttribute('placeholder', /All assets \(2\)/);
+
+    // All KPI rolls up non-zero base-currency market value across the account's positions (not the primary cash position's 0.00)
+    const ibkrPositionsNow = (await rpc(baseUrl, 'GetPositions', budget.id)).filter((p) => p.accountId === ibkr.id);
+    const ibkrTotalMinor = ibkrPositionsNow.reduce((s, p) => s + Number(p.marketValueBaseMinor || 0), 0);
+    const ibkrCashMinor = ibkrPositionsNow.filter((p) => p.assetKind === 'cash').reduce((s, p) => s + Number(p.marketValueBaseMinor || 0), 0);
+    const ibkrHoldingsMinor = ibkrPositionsNow.filter((p) => p.assetKind === 'security').reduce((s, p) => s + Number(p.marketValueBaseMinor || 0), 0);
+    expect(ibkrHoldingsMinor).toBeGreaterThan(0);
+    const numOf = (t) => Number(String(t).replace(/[^0-9.]/g, ''));
+    const allTotal = numOf(await page.getByTestId('register-balance').innerText());
+    expect(allTotal).toBeGreaterThan(0);
+    expect(Math.abs(allTotal - ibkrTotalMinor / 100)).toBeLessThan(0.011);
+    expect(Math.abs(numOf(await page.getByTestId('register-rollup-cash').innerText()) - ibkrCashMinor / 100)).toBeLessThan(0.011);
+    expect(Math.abs(numOf(await page.getByTestId('register-rollup-holdings').innerText()) - ibkrHoldingsMinor / 100)).toBeLessThan(0.011);
+    await expect(page.getByTestId('bottom-balance-equation')).toContainText('HOLDINGS');
+
+    // 2 chips (USD + VWRA) = rolled-up subset on the account scope; removing one chip scopes to the other position
+    await page.getByTestId('asset-tag-input').click();
+    await page.getByTestId('asset-tag-option-USD').click();
+    await expect(page.getByTestId('asset-tag-chip-USD')).toBeVisible();
+    await expect(page.getByTestId('asset-tag-option-VWRA')).toBeVisible();
+    await page.getByTestId('asset-tag-option-VWRA').click();
+    await expect(page.getByTestId('asset-tag-chip-VWRA')).toBeVisible();
+    await expect(page.getByTestId('asset-tag-chip-USD')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('asset-tag-popover')).toHaveCount(0);
+    await expect(page.getByTestId('register-tbody').locator('.tx-asset-badge', { hasText: 'VWRA' }).first()).toBeVisible();
+    await expect(page.getByTestId('register-tbody').locator('.tx-asset-badge', { hasText: 'USD' }).first()).toBeVisible();
+    expect(Math.abs(numOf(await page.getByTestId('register-balance').innerText()) - ibkrTotalMinor / 100)).toBeLessThan(0.011);
+    await page.getByTestId('asset-tag-remove-USD').click();
+    await expect(page.getByTestId('asset-tag-chip-USD')).toHaveCount(0);
+    await expect(page.getByTestId('asset-tag-chip-VWRA')).toBeVisible();
+    await expect(page.getByTestId('register-balance')).toContainText('10');
+    await page.getByTestId('asset-tag-clear').click();
+    await expect(page.getByTestId('asset-tag-chip-VWRA')).toHaveCount(0);
+    await expect(page.locator('.register-table tbody .tx-asset-badge', { hasText: 'USD' }).first()).toBeVisible();
+    await expect(page.locator('.register-table tbody .tx-asset-badge', { hasText: 'VWRA' }).first()).toBeVisible();
+
+    // Dedicated ASSET column: badges live in td.col-asset, DATE stays strictly YYYY-MM-DD, header/cell column counts match
+    await expect(page.getByTestId('sort-col-asset')).toBeVisible();
+    expect(await page.locator('.register-table tbody td.col-date .tx-asset-badge').count()).toBe(0);
+    const dateCellTexts = await page.locator('.register-table tbody tr.tx-row td.col-date').allInnerTexts();
+    expect(dateCellTexts.length).toBeGreaterThan(0);
+    for (const t of dateCellTexts) expect(t.trim()).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    const colCounts = await page.evaluate(() => {
+      const headCols = document.querySelectorAll('.register-table thead tr th').length;
+      const rowCols = Array.from(document.querySelectorAll('.register-table tbody tr.tx-row')).map((r) => r.children.length);
+      return { headCols, rowCols };
+    });
+    for (const n of colCounts.rowCols) expect(n).toBe(colCounts.headCols);
+
+    // Edit Memo inline on the no-fee "Buy 10 VWRA" cash leg -> both legs & balances remain intact (#530)
+    const cashTradeRow = page
+      .locator('.register-table tbody tr.tx-row', { hasText: 'Buy 10 VWRA' })
+      .filter({ has: page.locator('.tx-asset-badge', { hasText: 'USD' }) })
+      .first();
+    await expect(cashTradeRow).toBeVisible();
+    await cashTradeRow.locator('td.col-memo').click();
+    await expect(page.getByTestId('ie-memo')).toBeVisible();
+    expect(await page.evaluate(() => document.querySelectorAll('input[type="date"]').length)).toBe(0);
+    expect(await page.getByTestId('ie-date').inputValue()).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    await page.getByTestId('ie-memo').fill('Buy 10 VWRA (checked)');
+    await page.getByTestId('ie-save-btn').click();
+    await expect(page.getByTestId('register-tbody')).toContainText('Buy 10 VWRA (checked)');
+
+    // Verify Quick-Add & Scheduled modal have zero native input[type="date"] and strict YYYY-MM-DD
+    await page.getByTestId('add-tx-inline-btn').click();
+    await expect(page.getByTestId('qa-date-input')).toBeVisible();
+    expect(await page.evaluate(() => document.querySelectorAll('input[type="date"]').length)).toBe(0);
+    expect(await page.getByTestId('qa-date-input').inputValue()).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    await page.getByTestId('qa-cancel-btn').click();
+
+    await page.getByTestId('scheduled-tx-toggle-btn').click();
+    await page.getByTestId('add-scheduled-btn').click();
+    await expect(page.getByTestId('sched-date-input')).toBeVisible();
+    expect(await page.evaluate(() => document.querySelectorAll('input[type="date"]').length)).toBe(0);
+    expect(await page.getByTestId('sched-date-input').inputValue()).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    await page.locator('[data-modal-close]').first().click();
+    await page.getByTestId('scheduled-tx-toggle-btn').click();
+
+    await pickAsset('VWRA');
+    await expect(page.getByTestId('register-balance')).toContainText('10');
+
+    // 5. Per-position Reconcile on VWRA security position
+    await page.getByTestId('reconcile-account-btn').click();
+    await expect(page.getByTestId('reconcile-position-modal')).toBeVisible();
+    await page.getByTestId('rec-pos-qty').fill('10');
+    await page.getByTestId('rec-pos-submit-btn').click();
+    await expect(page.getByTestId('reconcile-position-modal')).toHaveCount(0);
+
+    // 6. Revalue to Market on on_budget VWRA position after price rises to 135.00
+    const todayLocalISO = (() => {
+      const d = new Date();
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    })();
+    await rpc(baseUrl, 'UpsertAssetPrice', budget.id, vwraAsset.id, todayLocalISO, 135_000_000, 0, 'USD');
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByTestId('sidebar-group-select').selectOption('account');
+    await page.getByTestId(`sidebar-position-${vwraPos.id}`).click();
+    await expect(page.getByTestId('revalue-market-btn')).toBeVisible();
+    await page.getByTestId('revalue-market-btn').click();
+    await expect(page.getByTestId('revalue-market-modal')).toBeVisible();
+    await page.getByTestId('revalue-submit-btn').click();
+    await expect(page.getByTestId('revalue-market-modal')).toHaveCount(0);
+
+    // Edit Memo in place on the Revalue to Market row (no modal) -> shares & book value stay intact!
+    const revalRow = page.locator('tr.tx-sec-row', { hasText: 'Mark-to-market revaluation' }).first();
+    await expect(revalRow).toBeVisible();
+    await revalRow.locator('td.col-memo').click();
+    await expect(page.getByTestId('security-tx-modal')).toHaveCount(0);
+    await expect(page.getByTestId('sec-ie-memo')).toBeVisible();
+    await expect(page.getByTestId('sec-ie-units')).toBeDisabled();
+    await page.getByTestId('sec-ie-memo').fill('Verified MTM note');
+    await page.getByTestId('sec-ie-memo').press('Enter');
+    await expect(page.getByTestId('sec-ie-memo')).toHaveCount(0);
+    await expect(page.getByTestId('register-tbody')).toContainText('Verified MTM note');
+    await expect(page.getByTestId('register-balance')).toContainText('10');
+
+    // Contextual pen icon: on a position it opens Edit Asset (not Edit Account); update note and verify persistence
+    await expect(page.getByTestId('edit-position-btn')).toHaveCount(0);
+    await expect(page.getByTestId('edit-account-btn')).toHaveAttribute('aria-label', 'Edit Asset');
+    await page.getByTestId('edit-account-btn').click();
+    await expect(page.getByTestId('edit-position-modal')).toBeVisible();
+    await expect(page.getByTestId('edit-position-modal')).toContainText('Edit Asset');
+    await expect(page.getByTestId('edit-pos-delete-btn')).toHaveText('Delete Asset');
+    await expect(page.getByTestId('edit-pos-on-budget')).toBeChecked();
+    await page.getByTestId('edit-pos-note').fill('Core global equity');
+    await page.getByTestId('edit-pos-save-btn').click();
+    await expect(page.getByTestId('edit-position-modal')).toHaveCount(0);
+    const posAfterEdit = (await rpc(baseUrl, 'GetPositions', budget.id)).find((p) => p.id === vwraPos.id);
+    expect(posAfterEdit.note).toBe('Core global equity');
+    await page.getByTestId('edit-account-btn').click();
+    await expect(page.getByTestId('edit-pos-note')).toHaveValue('Core global equity');
+    // Delete confirmation is gated on typing the asset code
+    await page.getByTestId('edit-pos-delete-btn').click();
+    await expect(page.getByTestId('edit-pos-delete-confirm-btn')).toBeDisabled();
+    await page.getByTestId('edit-pos-delete-input').fill('vwr');
+    await expect(page.getByTestId('edit-pos-delete-confirm-btn')).toBeDisabled();
+    await page.locator('[data-modal-cancel]').first().click();
+    await expect(page.getByTestId('edit-position-modal')).toHaveCount(0);
+
+    // In-place Security Register row edit: add a standalone row via modal, then edit UNITS/VALUE/MEMO directly in the <tr>
+    await page.getByTestId('add-tx-inline-btn').click();
+    await expect(page.getByTestId('security-tx-modal')).toBeVisible();
+    await page.getByTestId('stx-units').fill('2');
+    await page.getByTestId('stx-price').fill('100');
+    await page.getByTestId('stx-memo').fill('Inline edit target');
+    await page.getByTestId('stx-submit-btn').click();
+    await expect(page.getByTestId('security-tx-modal')).toHaveCount(0);
+    const inlineRow = page.locator('tr.tx-sec-row', { hasText: 'Inline edit target' }).first();
+    await expect(inlineRow).toBeVisible();
+    await inlineRow.locator('td[data-sec-col="units"]').click();
+    await expect(page.getByTestId('security-tx-modal')).toHaveCount(0);
+    await expect(page.getByTestId('sec-ie-units')).toBeVisible();
+    expect(await page.evaluate(() => document.querySelectorAll('input[type="date"]').length)).toBe(0);
+    await expect(page.getByTestId('sec-ie-value')).toHaveValue('200.00');
+    await page.getByTestId('sec-ie-units').fill('3');
+    await expect(page.getByTestId('sec-ie-value')).toHaveValue('300.00');
+    await page.getByTestId('sec-ie-memo').fill('Inline edited');
+    await page.getByTestId('sec-ie-memo').press('Enter');
+    await expect(page.getByTestId('sec-ie-units')).toHaveCount(0);
+    await expect(page.getByTestId('register-tbody')).toContainText('Inline edited');
+    await expect(page.getByTestId('register-balance')).toContainText('13');
+    // Esc cancels without saving
+    await page.locator('tr.tx-sec-row', { hasText: 'Inline edited' }).first().locator('td.col-memo').click();
+    await page.getByTestId('sec-ie-memo').fill('Should not persist');
+    await page.getByTestId('sec-ie-memo').press('Escape');
+    await expect(page.getByTestId('sec-ie-memo')).toHaveCount(0);
+    await expect(page.getByTestId('register-tbody')).not.toContainText('Should not persist');
+
+    // Reconcile on a multi-position account (All view) routes through ReconcilePosition with an ASSET TO RECONCILE selector
+    await page.getByTestId('asset-tag-clear').click();
+    await expect(page.getByTestId('asset-tag-chip-VWRA')).toHaveCount(0);
+    await page.getByTestId('reconcile-account-btn').click();
+    await expect(page.getByTestId('reconcile-position-modal')).toBeVisible();
+    await expect(page.getByTestId('reconcile-modal')).toHaveCount(0);
+    const recOpts = await page.getByTestId('rec-pos-asset').locator('option').evaluateAll((os) => os.map((o) => o.textContent.trim()));
+    expect(recOpts.length).toBe(2);
+    expect(recOpts.some((t) => t.startsWith('USD'))).toBe(true);
+    expect(recOpts.some((t) => t.startsWith('VWRA'))).toBe(true);
+    await page.getByTestId('rec-pos-asset').selectOption({ value: usdPos.id });
+    await expect(page.getByTestId('rec-pos-cleared')).toContainText('USD');
+    await page.getByTestId('rec-pos-asset').selectOption({ value: vwraPos.id });
+    await expect(page.getByTestId('rec-pos-cleared')).toContainText('VWRA');
+    await page.getByTestId('rec-pos-submit-btn').click();
+    await expect(page.getByTestId('reconcile-position-modal')).toHaveCount(0);
+    await expect(page.getByTestId('rec-pos-error')).toHaveCount(0);
+
+    // Verify Sidebar NET WORTH matches Assets TOTAL MARKET VALUE to the exact cent with on_budget VWRA
+    await page.getByTestId('nav-assets').click();
+    const assetsTotalText = (await page.getByTestId('assets-total-value').innerText()).trim();
+    const sidebarNWText = (await page.getByTestId('sidebar-net-worth').innerText()).trim();
+    expect(sidebarNWText).toBe(assetsTotalText);
+
+    // Verify .assets-table column alignment invariant (th/td padding & textAlign match + >=12px VALUE->SOURCE gap)
+    const tableMetrics = await page.evaluate(() => {
+      const firstRow = document.querySelector('.assets-table tbody tr.asset-catalog-row');
+      const table = firstRow?.closest('table');
+      if (!table || !firstRow) return null;
+      const ths = Array.from(table.querySelectorAll('thead th'));
+      const tds = Array.from(firstRow.querySelectorAll('td'));
+      const cols = ths.map((th, i) => {
+        const td = tds[i];
+        const thS = getComputedStyle(th);
+        const tdS = getComputedStyle(td);
+        return {
+          i,
+          thPL: thS.paddingLeft,
+          tdPL: tdS.paddingLeft,
+          thPR: thS.paddingRight,
+          tdPR: tdS.paddingRight,
+          thAlign: thS.textAlign,
+          tdAlign: tdS.textAlign,
+        };
+      });
+      const valEl = tds[5]?.querySelector('strong') || tds[5];
+      const srcEl = tds[6]?.querySelector('.swiss-tag') || tds[6];
+      const gapPx = (srcEl.getBoundingClientRect().left) - (valEl.getBoundingClientRect().right);
+      return { cols, gapPx };
+    });
+    expect(tableMetrics).toBeTruthy();
+    for (const c of tableMetrics.cols) {
+      expect(c.tdPL).toBe(c.thPL);
+      expect(c.tdPR).toBe(c.thPR);
+      expect(c.tdAlign).toBe(c.thAlign);
+    }
+    expect(tableMetrics.gapPx).toBeGreaterThanOrEqual(12);
+
+    // Verify Assets Price Snapshot modal uses RFC3339 custom date picker (0 native input[type="date"])
+    await page.getByTestId('asset-row-VWRA').click();
+    await expect(page.getByTestId('asset-price-date-input')).toBeVisible();
+    expect(await page.evaluate(() => document.querySelectorAll('input[type="date"]').length)).toBe(0);
+    expect(await page.getByTestId('asset-price-date-input').inputValue()).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    await page.locator('[data-modal-close]').first().click();
+
+    // Verify Arbitrary Custom Asset Types (#553): create "Real Estate" directly in Assets, assign new asset, filter by it
+    await page.getByTestId('assets-new-type-btn').click();
+    await expect(page.getByTestId('asset-type-modal')).toBeVisible();
+    await page.getByTestId('asset-type-name-input').fill('Real Estate');
+    await page.getByTestId('asset-type-save-btn').click();
+    await expect(page.getByTestId('asset-type-modal')).toHaveCount(0);
+    await expect(page.getByTestId('assets-group-real-estate')).toBeVisible();
+
+    await page.getByTestId('assets-new-btn').click();
+    await expect(page.getByTestId('asset-editor-modal')).toBeVisible();
+    await page.getByTestId('asset-code-input').fill('HOME');
+    await page.getByTestId('asset-name-input').fill('Primary Residence');
+    const reOptVal = await page
+      .getByTestId('asset-class-select')
+      .locator('option')
+      .evaluateAll((opts) => opts.find((o) => o.textContent.trim() === 'Real Estate')?.value || '');
+    expect(reOptVal).toBeTruthy();
+    await page.getByTestId('asset-class-select').selectOption(reOptVal);
+    await page.getByTestId('asset-unit-price-input').fill('500000');
+    await page.getByTestId('asset-save-btn').click();
+    await expect(page.getByTestId('asset-editor-modal')).toHaveCount(0);
+    await expect(page.getByTestId('assets-group-real-estate').getByTestId('asset-row-HOME')).toBeVisible();
+
+    await page.getByTestId('assets-type-filter').selectOption(reOptVal);
+    await expect(page.getByTestId('assets-group-real-estate')).toBeVisible();
+    await expect(page.getByTestId('assets-group-cash')).toHaveCount(0);
+    await page.getByTestId('assets-type-filter').selectOption('all');
+
+    // 7. Analytics -> Allocation: toggle in_allocation & link budget category to asset class (never duplicate warnings)
+    await page.getByTestId('nav-reports').click();
+    await page.getByTestId('reports-tab-allocation').click();
+    await expect(page.getByTestId('alloc-positions-card')).toBeVisible();
+    await page.getByTestId(`alloc-pos-toggle-${vwraPos.id}`).uncheck();
+    await expect(page.getByTestId('alloc-positions-card')).toContainText('1 OF 3 IN ALLOCATION');
+    await page.getByTestId(`alloc-pos-toggle-${vwraPos.id}`).check();
+    await expect(page.getByTestId('alloc-positions-card')).toContainText('2 OF 3 IN ALLOCATION');
+    await page.getByTestId('alloc-link-cat-select').selectOption(firstCat.id);
+    await page.getByTestId('alloc-link-class-select').selectOption(eqClass.id);
+    await page.getByTestId('alloc-link-cat-btn').click();
+    await expect(page.getByTestId(`alloc-linked-cat-${firstCat.id}`)).toBeVisible();
+    expect(await page.getByTestId('alloc-warnings-banner').count()).toBeLessThanOrEqual(1);
+
+    // Restore default sidebar grouping for clean state
+    await page.getByTestId('sidebar-group-select').selectOption('account');
   });
 });

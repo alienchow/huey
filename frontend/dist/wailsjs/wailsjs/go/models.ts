@@ -227,6 +227,58 @@ export namespace vault {
 		    return a;
 		}
 	}
+	export class Asset {
+	    id: string;
+	    budgetId: string;
+	    code: string;
+	    name: string;
+	    kind: string;
+	    quoteCurrency: string;
+	    precision: number;
+	    assetClassId?: string;
+	    assetClassName?: string;
+	    ticker?: string;
+	    valuationMode: string;
+	    unitPriceMicros: number;
+	    pricePluginId?: string;
+	    priceParamsJson?: string;
+	    priceUpdatedAt?: string;
+	    priceError?: string;
+	    notes?: string;
+	    totalQuantityScaled?: number;
+	    totalUnits?: number;
+	    totalMarketBaseMinor?: number;
+	    positionCount?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Asset(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.budgetId = source["budgetId"];
+	        this.code = source["code"];
+	        this.name = source["name"];
+	        this.kind = source["kind"];
+	        this.quoteCurrency = source["quoteCurrency"];
+	        this.precision = source["precision"];
+	        this.assetClassId = source["assetClassId"];
+	        this.assetClassName = source["assetClassName"];
+	        this.ticker = source["ticker"];
+	        this.valuationMode = source["valuationMode"];
+	        this.unitPriceMicros = source["unitPriceMicros"];
+	        this.pricePluginId = source["pricePluginId"];
+	        this.priceParamsJson = source["priceParamsJson"];
+	        this.priceUpdatedAt = source["priceUpdatedAt"];
+	        this.priceError = source["priceError"];
+	        this.notes = source["notes"];
+	        this.totalQuantityScaled = source["totalQuantityScaled"];
+	        this.totalUnits = source["totalUnits"];
+	        this.totalMarketBaseMinor = source["totalMarketBaseMinor"];
+	        this.positionCount = source["positionCount"];
+	    }
+	}
 	export class RebalanceAction {
 	    fromClassId: string;
 	    fromClassName: string;
@@ -402,6 +454,30 @@ export namespace vault {
 	    }
 	}
 	
+	export class AssetPrice {
+	    assetId: string;
+	    date: string;
+	    priceMicros: number;
+	    rate?: number;
+	    quoteCurrency: string;
+	    source: string;
+	    updatedAt: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AssetPrice(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.assetId = source["assetId"];
+	        this.date = source["date"];
+	        this.priceMicros = source["priceMicros"];
+	        this.rate = source["rate"];
+	        this.quoteCurrency = source["quoteCurrency"];
+	        this.source = source["source"];
+	        this.updatedAt = source["updatedAt"];
+	    }
+	}
 	export class AutoBudgetResult {
 	    month: string;
 	    updatedCount: number;
@@ -460,6 +536,11 @@ export namespace vault {
 	    amount: number;
 	    cleared: string;
 	    isTransfer: boolean;
+	    positionId?: string;
+	    assetCode?: string;
+	    assetKind?: string;
+	    quantityScaled?: number;
+	    unitPriceMicros?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new AutomationTxEvent(source);
@@ -476,6 +557,11 @@ export namespace vault {
 	        this.amount = source["amount"];
 	        this.cleared = source["cleared"];
 	        this.isTransfer = source["isTransfer"];
+	        this.positionId = source["positionId"];
+	        this.assetCode = source["assetCode"];
+	        this.assetKind = source["assetKind"];
+	        this.quantityScaled = source["quantityScaled"];
+	        this.unitPriceMicros = source["unitPriceMicros"];
 	    }
 	}
 	export class AutomationTestResult {
@@ -742,6 +828,7 @@ export namespace vault {
 	    targetAmount?: number;
 	    autofillMode: string;
 	    autofillAvgMonths: number;
+	    allocationAssetClassId?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Category(source);
@@ -759,6 +846,7 @@ export namespace vault {
 	        this.targetAmount = source["targetAmount"];
 	        this.autofillMode = source["autofillMode"];
 	        this.autofillAvgMonths = source["autofillAvgMonths"];
+	        this.allocationAssetClassId = source["allocationAssetClassId"];
 	    }
 	}
 	
@@ -778,6 +866,36 @@ export namespace vault {
 	        this.name = source["name"];
 	        this.amount = source["amount"];
 	        this.percentage = source["percentage"];
+	    }
+	}
+	export class CreatePositionRequest {
+	    budgetId: string;
+	    accountId: string;
+	    assetId: string;
+	    onBudget: boolean;
+	    inAllocation?: boolean;
+	    assetClassOverrideId?: string;
+	    note?: string;
+	    openingQuantityScaled?: number;
+	    openingUnitPriceMicros?: number;
+	    openingDate?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new CreatePositionRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.budgetId = source["budgetId"];
+	        this.accountId = source["accountId"];
+	        this.assetId = source["assetId"];
+	        this.onBudget = source["onBudget"];
+	        this.inAllocation = source["inAllocation"];
+	        this.assetClassOverrideId = source["assetClassOverrideId"];
+	        this.note = source["note"];
+	        this.openingQuantityScaled = source["openingQuantityScaled"];
+	        this.openingUnitPriceMicros = source["openingUnitPriceMicros"];
+	        this.openingDate = source["openingDate"];
 	    }
 	}
 	export class DetectedVault {
@@ -837,6 +955,7 @@ export namespace vault {
 	    payeeId?: string;
 	    payeeName?: string;
 	    transferAccountId?: string;
+	    transferPositionId?: string;
 	    transferTransactionId?: string;
 	    transferCurrency?: string;
 	    exchangeRate?: number;
@@ -862,6 +981,7 @@ export namespace vault {
 	        this.payeeId = source["payeeId"];
 	        this.payeeName = source["payeeName"];
 	        this.transferAccountId = source["transferAccountId"];
+	        this.transferPositionId = source["transferPositionId"];
 	        this.transferTransactionId = source["transferTransactionId"];
 	        this.transferCurrency = source["transferCurrency"];
 	        this.exchangeRate = source["exchangeRate"];
@@ -874,10 +994,17 @@ export namespace vault {
 	    accountId: string;
 	    accountName?: string;
 	    accountCurrency: string;
+	    positionId?: string;
+	    assetId?: string;
+	    assetCode?: string;
+	    assetKind?: string;
+	    assetPrecision: number;
 	    date: string;
 	    amount: number;
 	    amountMinor: number;
 	    decimalPlaces: number;
+	    quantityScaled: number;
+	    unitPriceMicros?: number;
 	    baseAmountMinor: number;
 	    baseDecimalPlaces: number;
 	    payeeId?: string;
@@ -889,6 +1016,7 @@ export namespace vault {
 	    cleared: string;
 	    flag?: string;
 	    transferAccountId?: string;
+	    transferPositionId?: string;
 	    transferTransactionId?: string;
 	    transferCurrency?: string;
 	    exchangeRate: number;
@@ -908,10 +1036,17 @@ export namespace vault {
 	        this.accountId = source["accountId"];
 	        this.accountName = source["accountName"];
 	        this.accountCurrency = source["accountCurrency"];
+	        this.positionId = source["positionId"];
+	        this.assetId = source["assetId"];
+	        this.assetCode = source["assetCode"];
+	        this.assetKind = source["assetKind"];
+	        this.assetPrecision = source["assetPrecision"];
 	        this.date = source["date"];
 	        this.amount = source["amount"];
 	        this.amountMinor = source["amountMinor"];
 	        this.decimalPlaces = source["decimalPlaces"];
+	        this.quantityScaled = source["quantityScaled"];
+	        this.unitPriceMicros = source["unitPriceMicros"];
 	        this.baseAmountMinor = source["baseAmountMinor"];
 	        this.baseDecimalPlaces = source["baseDecimalPlaces"];
 	        this.payeeId = source["payeeId"];
@@ -923,6 +1058,7 @@ export namespace vault {
 	        this.cleared = source["cleared"];
 	        this.flag = source["flag"];
 	        this.transferAccountId = source["transferAccountId"];
+	        this.transferPositionId = source["transferPositionId"];
 	        this.transferTransactionId = source["transferTransactionId"];
 	        this.transferCurrency = source["transferCurrency"];
 	        this.exchangeRate = source["exchangeRate"];
@@ -994,6 +1130,7 @@ export namespace vault {
 	    name: string;
 	    description: string;
 	    accountId: string;
+	    positionId?: string;
 	    accountName?: string;
 	    fileTypes: string;
 	    script: string;
@@ -1012,6 +1149,7 @@ export namespace vault {
 	        this.name = source["name"];
 	        this.description = source["description"];
 	        this.accountId = source["accountId"];
+	        this.positionId = source["positionId"];
 	        this.accountName = source["accountName"];
 	        this.fileTypes = source["fileTypes"];
 	        this.script = source["script"];
@@ -1027,6 +1165,11 @@ export namespace vault {
 	    amountMinor: number;
 	    decimalPlaces: number;
 	    currencyCode: string;
+	    positionId?: string;
+	    assetCode?: string;
+	    assetKind?: string;
+	    quantityScaled?: number;
+	    unitPriceMicros?: number;
 	    payee: string;
 	    payeeName: string;
 	    memo: string;
@@ -1053,6 +1196,11 @@ export namespace vault {
 	        this.amountMinor = source["amountMinor"];
 	        this.decimalPlaces = source["decimalPlaces"];
 	        this.currencyCode = source["currencyCode"];
+	        this.positionId = source["positionId"];
+	        this.assetCode = source["assetCode"];
+	        this.assetKind = source["assetKind"];
+	        this.quantityScaled = source["quantityScaled"];
+	        this.unitPriceMicros = source["unitPriceMicros"];
 	        this.payee = source["payee"];
 	        this.payeeName = source["payeeName"];
 	        this.memo = source["memo"];
@@ -1194,6 +1342,7 @@ export namespace vault {
 	    budgetId: string;
 	    name: string;
 	    targetAccountId?: string;
+	    targetPositionId?: string;
 	    autoFillCategoryId?: string;
 	
 	    static createFrom(source: any = {}) {
@@ -1206,6 +1355,7 @@ export namespace vault {
 	        this.budgetId = source["budgetId"];
 	        this.name = source["name"];
 	        this.targetAccountId = source["targetAccountId"];
+	        this.targetPositionId = source["targetPositionId"];
 	        this.autoFillCategoryId = source["autoFillCategoryId"];
 	    }
 	}
@@ -1266,6 +1416,68 @@ export namespace vault {
 		}
 	}
 	
+	export class Position {
+	    id: string;
+	    budgetId: string;
+	    accountId: string;
+	    accountName?: string;
+	    accountType?: string;
+	    assetId: string;
+	    assetCode?: string;
+	    assetName?: string;
+	    assetKind?: string;
+	    quoteCurrency?: string;
+	    precision: number;
+	    unitPriceMicros?: number;
+	    onBudget: boolean;
+	    inAllocation: boolean;
+	    assetClassOverrideId?: string;
+	    effectiveAssetClassId?: string;
+	    hidden: boolean;
+	    sortableIndex: number;
+	    note?: string;
+	    quantityScaled: number;
+	    clearedQuantityScaled: number;
+	    unclearedQuantityScaled: number;
+	    units: number;
+	    bookValueBaseMinor: number;
+	    marketValueQuoteMinor: number;
+	    marketValueBaseMinor: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Position(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.budgetId = source["budgetId"];
+	        this.accountId = source["accountId"];
+	        this.accountName = source["accountName"];
+	        this.accountType = source["accountType"];
+	        this.assetId = source["assetId"];
+	        this.assetCode = source["assetCode"];
+	        this.assetName = source["assetName"];
+	        this.assetKind = source["assetKind"];
+	        this.quoteCurrency = source["quoteCurrency"];
+	        this.precision = source["precision"];
+	        this.unitPriceMicros = source["unitPriceMicros"];
+	        this.onBudget = source["onBudget"];
+	        this.inAllocation = source["inAllocation"];
+	        this.assetClassOverrideId = source["assetClassOverrideId"];
+	        this.effectiveAssetClassId = source["effectiveAssetClassId"];
+	        this.hidden = source["hidden"];
+	        this.sortableIndex = source["sortableIndex"];
+	        this.note = source["note"];
+	        this.quantityScaled = source["quantityScaled"];
+	        this.clearedQuantityScaled = source["clearedQuantityScaled"];
+	        this.unclearedQuantityScaled = source["unclearedQuantityScaled"];
+	        this.units = source["units"];
+	        this.bookValueBaseMinor = source["bookValueBaseMinor"];
+	        this.marketValueQuoteMinor = source["marketValueQuoteMinor"];
+	        this.marketValueBaseMinor = source["marketValueBaseMinor"];
+	    }
+	}
 	export class PriceFetchTestResult {
 	    ok: boolean;
 	    price: number;
@@ -1417,6 +1629,66 @@ export namespace vault {
 	        this.adjustmentTxId = source["adjustmentTxId"];
 	    }
 	}
+	export class ReconcilePositionRequest {
+	    budgetId: string;
+	    positionId: string;
+	    statementQuantityScaled: number;
+	    statementDate?: string;
+	    categoryId?: string;
+	    memo?: string;
+	    createAdjustmentIfDiff: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ReconcilePositionRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.budgetId = source["budgetId"];
+	        this.positionId = source["positionId"];
+	        this.statementQuantityScaled = source["statementQuantityScaled"];
+	        this.statementDate = source["statementDate"];
+	        this.categoryId = source["categoryId"];
+	        this.memo = source["memo"];
+	        this.createAdjustmentIfDiff = source["createAdjustmentIfDiff"];
+	    }
+	}
+	export class ReconcilePositionResult {
+	    positionId: string;
+	    reconciledCount: number;
+	    deltaQuantityScaled: number;
+	    adjustmentTx?: Transaction;
+	
+	    static createFrom(source: any = {}) {
+	        return new ReconcilePositionResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.positionId = source["positionId"];
+	        this.reconciledCount = source["reconciledCount"];
+	        this.deltaQuantityScaled = source["deltaQuantityScaled"];
+	        this.adjustmentTx = this.convertValues(source["adjustmentTx"], Transaction);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class ReportData {
 	    budgetId: string;
 	    currencyCode: string;
@@ -1477,6 +1749,44 @@ export namespace vault {
 		    return a;
 		}
 	}
+	export class SaveAssetRequest {
+	    id?: string;
+	    budgetId: string;
+	    code: string;
+	    name: string;
+	    kind: string;
+	    quoteCurrency: string;
+	    precision: number;
+	    assetClassId?: string;
+	    ticker?: string;
+	    valuationMode?: string;
+	    unitPriceMicros?: number;
+	    pricePluginId?: string;
+	    priceParamsJson?: string;
+	    notes?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SaveAssetRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.budgetId = source["budgetId"];
+	        this.code = source["code"];
+	        this.name = source["name"];
+	        this.kind = source["kind"];
+	        this.quoteCurrency = source["quoteCurrency"];
+	        this.precision = source["precision"];
+	        this.assetClassId = source["assetClassId"];
+	        this.ticker = source["ticker"];
+	        this.valuationMode = source["valuationMode"];
+	        this.unitPriceMicros = source["unitPriceMicros"];
+	        this.pricePluginId = source["pricePluginId"];
+	        this.priceParamsJson = source["priceParamsJson"];
+	        this.notes = source["notes"];
+	    }
+	}
 	export class SaveInvestmentHoldingRequest {
 	    budgetId: string;
 	    id: string;
@@ -1525,6 +1835,7 @@ export namespace vault {
 	    id?: string;
 	    budgetId: string;
 	    accountId: string;
+	    positionId?: string;
 	    date: string;
 	    frequency: string;
 	    amount: number;
@@ -1541,6 +1852,7 @@ export namespace vault {
 	        this.id = source["id"];
 	        this.budgetId = source["budgetId"];
 	        this.accountId = source["accountId"];
+	        this.positionId = source["positionId"];
 	        this.date = source["date"];
 	        this.frequency = source["frequency"];
 	        this.amount = source["amount"];
@@ -1553,14 +1865,18 @@ export namespace vault {
 	    id?: string;
 	    budgetId: string;
 	    accountId: string;
+	    positionId?: string;
 	    date: string;
 	    amount: number;
+	    quantityScaled?: number;
+	    unitPriceMicros?: number;
 	    payeeName: string;
 	    categoryId: string;
 	    memo: string;
 	    cleared: string;
 	    flag: string;
 	    transferAccountId?: string;
+	    transferPositionId?: string;
 	    exchangeRate?: number;
 	    transferAmount?: number;
 	    subTransactions?: SubTransaction[];
@@ -1574,14 +1890,18 @@ export namespace vault {
 	        this.id = source["id"];
 	        this.budgetId = source["budgetId"];
 	        this.accountId = source["accountId"];
+	        this.positionId = source["positionId"];
 	        this.date = source["date"];
 	        this.amount = source["amount"];
+	        this.quantityScaled = source["quantityScaled"];
+	        this.unitPriceMicros = source["unitPriceMicros"];
 	        this.payeeName = source["payeeName"];
 	        this.categoryId = source["categoryId"];
 	        this.memo = source["memo"];
 	        this.cleared = source["cleared"];
 	        this.flag = source["flag"];
 	        this.transferAccountId = source["transferAccountId"];
+	        this.transferPositionId = source["transferPositionId"];
 	        this.exchangeRate = source["exchangeRate"];
 	        this.transferAmount = source["transferAmount"];
 	        this.subTransactions = this.convertValues(source["subTransactions"], SubTransaction);
@@ -1609,6 +1929,7 @@ export namespace vault {
 	    id: string;
 	    budgetId: string;
 	    accountId: string;
+	    positionId?: string;
 	    accountName?: string;
 	    accountCurrency: string;
 	    date: string;
@@ -1629,6 +1950,7 @@ export namespace vault {
 	        this.id = source["id"];
 	        this.budgetId = source["budgetId"];
 	        this.accountId = source["accountId"];
+	        this.positionId = source["positionId"];
 	        this.accountName = source["accountName"];
 	        this.accountCurrency = source["accountCurrency"];
 	        this.date = source["date"];
@@ -1642,7 +1964,99 @@ export namespace vault {
 	    }
 	}
 	
+	export class TradeOrConvertRequest {
+	    budgetId: string;
+	    date: string;
+	    fromPositionId: string;
+	    fromQuantityScaled: number;
+	    toPositionId: string;
+	    toQuantityScaled: number;
+	    feeMinor?: number;
+	    feeQuantityScaled?: number;
+	    feeCategoryId?: string;
+	    categoryId?: string;
+	    cleared?: string;
+	    memo?: string;
 	
+	    static createFrom(source: any = {}) {
+	        return new TradeOrConvertRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.budgetId = source["budgetId"];
+	        this.date = source["date"];
+	        this.fromPositionId = source["fromPositionId"];
+	        this.fromQuantityScaled = source["fromQuantityScaled"];
+	        this.toPositionId = source["toPositionId"];
+	        this.toQuantityScaled = source["toQuantityScaled"];
+	        this.feeMinor = source["feeMinor"];
+	        this.feeQuantityScaled = source["feeQuantityScaled"];
+	        this.feeCategoryId = source["feeCategoryId"];
+	        this.categoryId = source["categoryId"];
+	        this.cleared = source["cleared"];
+	        this.memo = source["memo"];
+	    }
+	}
+	export class TradeOrConvertResult {
+	    fromTx?: Transaction;
+	    toTx?: Transaction;
+	
+	    static createFrom(source: any = {}) {
+	        return new TradeOrConvertResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.fromTx = this.convertValues(source["fromTx"], Transaction);
+	        this.toTx = this.convertValues(source["toTx"], Transaction);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class TransactionFilterRequest {
+	    budgetId: string;
+	    accountId?: string;
+	    positionId?: string;
+	    assetId?: string;
+	    search?: string;
+	    categoryId?: string;
+	    limit?: number;
+	    offset?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new TransactionFilterRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.budgetId = source["budgetId"];
+	        this.accountId = source["accountId"];
+	        this.positionId = source["positionId"];
+	        this.assetId = source["assetId"];
+	        this.search = source["search"];
+	        this.categoryId = source["categoryId"];
+	        this.limit = source["limit"];
+	        this.offset = source["offset"];
+	    }
+	}
 	export class TransactionListResult {
 	    transactions: Transaction[];
 	    currencyCode: string;
@@ -1682,6 +2096,32 @@ export namespace vault {
 		    }
 		    return a;
 		}
+	}
+	export class UpdatePositionRequest {
+	    budgetId: string;
+	    positionId: string;
+	    onBudget?: boolean;
+	    inAllocation?: boolean;
+	    assetClassOverrideId?: string;
+	    hidden?: boolean;
+	    sortableIndex?: number;
+	    note?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new UpdatePositionRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.budgetId = source["budgetId"];
+	        this.positionId = source["positionId"];
+	        this.onBudget = source["onBudget"];
+	        this.inAllocation = source["inAllocation"];
+	        this.assetClassOverrideId = source["assetClassOverrideId"];
+	        this.hidden = source["hidden"];
+	        this.sortableIndex = source["sortableIndex"];
+	        this.note = source["note"];
+	    }
 	}
 	export class VaultInfo {
 	    path: string;

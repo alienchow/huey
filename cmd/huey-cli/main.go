@@ -174,12 +174,14 @@ Commands:
   price-fetchers            list | save | delete | test | export (Starlark price plugins for holdings)
   status                    Vault info, active budget, account count, latest month summary
   accounts                  list | create | update | reconcile
-  transactions (tx)         list | add | update | delete | bulk-update | bulk-delete | matches | approve-match | reject-match | clear | set-fx | import-json
+  assets                    list | save | delete | refresh | prices | set-price
+  positions                 list | create | update | delete | reconcile | revalue
+  transactions (tx)         list | add | update | delete | trade | bulk-update | bulk-delete | matches | approve-match | reject-match | clear | set-fx | import-json
   payee (payees)            list | duplicates | similar | rename | merge | delete
   categories                list | create | merge | move | reorder-master | hide
   budget                    show | set | set-autofill | auto | zero-out
   report (reports)          Analytics report (--period 6m|12m|24m|all|YYYY-MM..YYYY-MM)
-  allocation                show | set-holding | delete-holding | set-targets | set-account-mode | refresh-prices
+  allocation                show | link-category | set-holding | delete-holding | set-targets | set-account-mode | refresh-prices
   fx                        list | refresh | set | set-base | add | remove
 
 All amounts use decimal major units (e.g. -45.50, 1200.00, 142.50).
@@ -217,11 +219,30 @@ Supported types:
   huey-cli accounts update --account <id|name> [--name ...] [--type ...] [--currency ...] [--on-budget=true|false] [--hidden=true|false]
   huey-cli accounts reconcile --account <id|name> --balance <decimal> [--date YYYY-MM-DD] [--category <id|name>] [--memo <text>] [--no-adjustment]
 `)
+	case "assets", "asset":
+		_, _ = fmt.Fprint(w, `Usage:
+  huey-cli assets list
+  huey-cli assets save [--id <id>] --code <CODE> [--name <name>] [--kind cash|security] [--quote-currency <CCY>] [--precision 6] [--asset-class <id|name>] [--ticker <sym>] [--mode manual|live_ticker|price_plugin] [--unit-price <decimal>] [--plugin <id|name>] [--params <json>] [--notes <text>]
+  huey-cli assets delete --asset <id|code>
+  huey-cli assets refresh
+  huey-cli assets prices --asset <id|code> [--limit <n>]
+  huey-cli assets set-price --asset <id|code> [--date YYYY-MM-DD] [--price <decimal>] [--rate <float>] [--quote-currency <CCY>]
+`)
+	case "positions", "position", "pos":
+		_, _ = fmt.Fprint(w, `Usage:
+  huey-cli positions list
+  huey-cli positions create --account <id|name> --asset <id|code> [--on-budget=true|false] [--in-allocation=true|false] [--asset-class <id|name>] [--note <text>] [--opening-qty <decimal>] [--opening-price <decimal>] [--opening-date YYYY-MM-DD]
+  huey-cli positions update --position <id|account:asset> [--on-budget=true|false] [--in-allocation=true|false] [--asset-class <id|name|none>] [--hidden=true|false] [--sortable-index <n>] [--note <text>]
+  huey-cli positions delete --position <id|account:asset>
+  huey-cli positions reconcile --position <id|account:asset> --qty <decimal> [--date YYYY-MM-DD] [--category <id|name>] [--memo <text>] [--no-adjustment]
+  huey-cli positions revalue --position <id|account:asset> [--date YYYY-MM-DD] [--memo <text>]
+`)
 	case "transactions", "tx":
 		_, _ = fmt.Fprint(w, `Usage:
-  huey-cli transactions list [--account <id|name>] [--month YYYY-MM] [--category <id|name>] [--uncategorized] [--search <q>] [--limit 100] [--offset 0]
-  huey-cli transactions add --account <id|name> --amount <decimal> [--date YYYY-MM-DD] [--payee <name>] [--category <id|name>] [--memo <text>] [--cleared Uncleared|Cleared|Reconciled] [--flag <color>] [--transfer-account <id|name>] [--transfer-amount <decimal>] [--exchange-rate <float>]
-  huey-cli transactions update --id <txID> [--account ...] [--date ...] [--amount ...] [--payee ...] [--category ...] [--memo ...] [--cleared ...] [--flag ...] [--transfer-account ...] [--transfer-amount ...] [--exchange-rate ...]
+  huey-cli transactions list [--account <id|name>] [--position <id|account:asset>] [--asset <id|code>] [--month YYYY-MM] [--category <id|name>] [--uncategorized] [--search <q>] [--limit 100] [--offset 0]
+  huey-cli transactions add (--account <id|name> | --position <id|account:asset>) (--amount <decimal> | --qty <decimal>) [--unit-price <decimal>] [--date YYYY-MM-DD] [--payee <name>] [--category <id|name>] [--memo <text>] [--cleared Uncleared|Cleared|Reconciled] [--flag <color>] [--transfer-account <id|name>] [--transfer-position <id|account:asset>] [--transfer-amount <decimal>] [--exchange-rate <float>]
+  huey-cli transactions update --id <txID> [--account ...] [--position ...] [--date ...] [--amount ...] [--qty ...] [--unit-price ...] [--payee ...] [--category ...] [--memo ...] [--cleared ...] [--flag ...] [--transfer-account ...] [--transfer-position ...] [--transfer-amount ...] [--exchange-rate ...]
+  huey-cli transactions trade --from-position <id|account:asset> --from-qty <decimal> --to-position <id|account:asset> --to-qty <decimal> [--fee <decimal>] [--fee-category <id|name>] [--category <id|name>] [--date YYYY-MM-DD] [--cleared Uncleared|Cleared|Reconciled] [--memo <text>]
   huey-cli transactions delete --id <txID>
   huey-cli transactions bulk-update --ids <id1,id2> [--cleared Uncleared|Cleared|Reconciled] [--category <id|name|none>] [--payee <name>] [--memo <text>] [--flag Red|Orange|Yellow|Green|Blue|Purple|none]
   huey-cli transactions bulk-delete --ids <id1,id2>
@@ -290,6 +311,7 @@ Supported types:
 	case "allocation":
 		_, _ = fmt.Fprint(w, `Usage:
   huey-cli allocation show [--new-cash <decimal>]
+  huey-cli allocation link-category --category <id|name> [--asset-class <id|name|none>]
   huey-cli allocation set-holding [--id <id>] [--account <id|name>] --name <name> [--ticker <sym>] --asset-class <id|name> [--currency <CCY>] [--units <float>] [--unit-price <decimal, up to 6dp>] [--value <decimal>] [--mode manual|live_ticker|price_plugin|account_balance|category_available] [--plugin <id|name>] [--params <json>] [--category <id|name>] [--sync-balance] [--notes <text>]
   huey-cli allocation set-account-mode --account <id|name> --mode holdings_valued|ledger_remainder
   huey-cli allocation refresh-prices [--holding <id>] [--dry-run]
@@ -431,6 +453,10 @@ func dispatchWithVault(v *vault.Vault, bud *vault.Budget, cmd string, args []str
 		return cmdStatus(v, bud, args)
 	case "accounts":
 		return cmdAccounts(v, bud, args)
+	case "assets", "asset":
+		return cmdAssets(v, bud, args)
+	case "positions", "position", "pos":
+		return cmdPositions(v, bud, args)
 	case "transactions", "tx":
 		return cmdTransactions(v, bud, args, stdin)
 	case "payee", "payees":
@@ -1238,6 +1264,8 @@ func cmdTransactions(v *vault.Vault, bud *vault.Budget, args []string, stdin io.
 	case "list":
 		fs := newFlagSet("transactions list")
 		accRef := fs.String("account", "", "Filter by account ID or name")
+		posRef := fs.String("position", "", "Filter by position ID or 'Account:Asset'")
+		assetRef := fs.String("asset", "", "Filter by asset ID or code")
 		month := fs.String("month", "", "Filter by YYYY-MM month")
 		catRef := fs.String("category", "", "Filter by category ID or name")
 		uncat := fs.Bool("uncategorized", false, "Only show uncategorized non-transfer transactions")
@@ -1255,6 +1283,22 @@ func cmdTransactions(v *vault.Vault, bud *vault.Budget, args []string, stdin io.
 			}
 			accountID = acc.ID
 		}
+		positionID := ""
+		if strings.TrimSpace(*posRef) != "" {
+			pos, err := resolvePosition(v, bud.ID, *posRef)
+			if err != nil {
+				return nil, err
+			}
+			positionID = pos.ID
+		}
+		assetID := ""
+		if strings.TrimSpace(*assetRef) != "" {
+			ast, err := resolveAsset(v, bud.ID, *assetRef)
+			if err != nil {
+				return nil, err
+			}
+			assetID = ast.ID
+		}
 		categoryID := ""
 		if strings.TrimSpace(*catRef) != "" {
 			cid, _, err := resolveCategoryID(v, bud.ID, *catRef)
@@ -1268,7 +1312,16 @@ func cmdTransactions(v *vault.Vault, bud *vault.Budget, args []string, stdin io.
 			return nil, errUsage("invalid --month %q: expected YYYY-MM", monthFilter)
 		}
 		if monthFilter == "" && !*uncat && *limit <= 500 {
-			return v.ListTransactions(bud.ID, accountID, *search, categoryID, *limit, *offset)
+			return v.ListTransactionsFiltered(vault.TransactionFilterRequest{
+				BudgetID:   bud.ID,
+				AccountID:  accountID,
+				PositionID: positionID,
+				AssetID:    assetID,
+				Search:     *search,
+				CategoryID: categoryID,
+				Limit:      *limit,
+				Offset:     *offset,
+			})
 		}
 		// Paginate in chunks of 500 so ledgers with >200 transactions are scanned completely
 		// (ListTransactions clamps single-page limit > 500 to 200).
@@ -1279,7 +1332,16 @@ func cmdTransactions(v *vault.Vault, bud *vault.Budget, args []string, stdin io.
 		baseDP := vault.CurrencyDecimalPlaces(bud.CurrencyCode)
 
 		for scanOffset := 0; ; {
-			page, err := v.ListTransactions(bud.ID, accountID, *search, categoryID, pageSize, scanOffset)
+			page, err := v.ListTransactionsFiltered(vault.TransactionFilterRequest{
+				BudgetID:   bud.ID,
+				AccountID:  accountID,
+				PositionID: positionID,
+				AssetID:    assetID,
+				Search:     *search,
+				CategoryID: categoryID,
+				Limit:      pageSize,
+				Offset:     scanOffset,
+			})
 			if err != nil {
 				return nil, err
 			}
@@ -1298,7 +1360,7 @@ func cmdTransactions(v *vault.Vault, bud *vault.Budget, args []string, stdin io.
 				}
 				filtered = append(filtered, tx)
 				val := tx.Amount
-				if accountID == "" {
+				if accountID == "" && positionID == "" {
 					val = vault.MinorToMilli(tx.BaseAmountMinor, baseDP)
 				}
 				if val > 0 {
@@ -1334,33 +1396,73 @@ func cmdTransactions(v *vault.Vault, bud *vault.Budget, args []string, stdin io.
 
 	case "add":
 		fs := newFlagSet("transactions add")
-		accRef := fs.String("account", "", "Account ID or name (required)")
+		accRef := fs.String("account", "", "Account ID or name")
+		posRef := fs.String("position", "", "Position ID or 'Account:Asset'")
 		date := fs.String("date", time.Now().Format("2006-01-02"), "YYYY-MM-DD date")
-		amtStr := fs.String("amount", "", "Signed decimal amount (negative=outflow, positive=inflow) (required)")
+		amtStr := fs.String("amount", "", "Signed decimal amount (negative=outflow, positive=inflow)")
+		qtyStr := fs.String("qty", "", "Signed decimal quantity/units (for security or explicit position quantity)")
+		unitPriceStr := fs.String("unit-price", "", "Unit price in quote currency decimal units (for security tx)")
 		payee := fs.String("payee", "", "Payee name")
 		catRef := fs.String("category", "", "Category ID or name")
 		memo := fs.String("memo", "", "Memo")
 		cleared := fs.String("cleared", "Uncleared", "Cleared status (Uncleared, Cleared, Reconciled)")
 		flagColor := fs.String("flag", "", "Flag color")
 		transferAccRef := fs.String("transfer-account", "", "Target transfer account ID or name")
+		transferPosRef := fs.String("transfer-position", "", "Target transfer position ID or 'Account:Asset'")
 		transferAmtStr := fs.String("transfer-amount", "", "Signed target transfer decimal amount")
 		exRate := fs.Float64("exchange-rate", 0, "Cross-currency transfer exchange rate")
 		if err := parseFlags(fs, subArgs); err != nil {
 			return nil, err
 		}
-		if strings.TrimSpace(*accRef) == "" || strings.TrimSpace(*amtStr) == "" {
-			return nil, errUsage("transactions add requires --account and --amount")
+		if (strings.TrimSpace(*accRef) == "" && strings.TrimSpace(*posRef) == "") ||
+			(strings.TrimSpace(*amtStr) == "" && strings.TrimSpace(*qtyStr) == "") {
+			return nil, errUsage("transactions add requires (--account or --position) and (--amount or --qty)")
 		}
-		acc, err := resolveAccount(v, bud.ID, *accRef)
-		if err != nil {
-			return nil, err
+		var accountID, positionID string
+		var posPrec int
+		if strings.TrimSpace(*posRef) != "" {
+			pos, err := resolvePosition(v, bud.ID, *posRef)
+			if err != nil {
+				return nil, err
+			}
+			positionID = pos.ID
+			accountID = pos.AccountID
+			posPrec = pos.Precision
+		} else {
+			acc, err := resolveAccount(v, bud.ID, *accRef)
+			if err != nil {
+				return nil, err
+			}
+			accountID = acc.ID
+			posPrec = acc.DecimalPlaces
 		}
-		amtMilli, err := parseDecimalToMilli(*amtStr)
-		if err != nil {
-			return nil, err
+		var amtMilli int64
+		if strings.TrimSpace(*amtStr) != "" {
+			var err error
+			amtMilli, err = parseDecimalToMilli(*amtStr)
+			if err != nil {
+				return nil, err
+			}
+		}
+		var qtyScaledPtr *int64
+		if strings.TrimSpace(*qtyStr) != "" {
+			q, err := parseDecimalToMinor(*qtyStr, posPrec)
+			if err != nil {
+				return nil, err
+			}
+			qtyScaledPtr = &q
+		}
+		var unitPriceMicros int64
+		if strings.TrimSpace(*unitPriceStr) != "" {
+			m, err := parseDecimalToMicros(*unitPriceStr)
+			if err != nil {
+				return nil, err
+			}
+			unitPriceMicros = m
 		}
 		catID := ""
 		if strings.TrimSpace(*catRef) != "" {
+			var err error
 			catID, _, err = resolveCategoryID(v, bud.ID, *catRef)
 			if err != nil {
 				return nil, err
@@ -1374,40 +1476,58 @@ func cmdTransactions(v *vault.Vault, bud *vault.Budget, args []string, stdin io.
 			}
 			transferAccID = tAcc.ID
 		}
+		transferPosID := ""
+		if strings.TrimSpace(*transferPosRef) != "" {
+			tPos, err := resolvePosition(v, bud.ID, *transferPosRef)
+			if err != nil {
+				return nil, err
+			}
+			transferPosID = tPos.ID
+			transferAccID = tPos.AccountID
+		}
 		var transferAmtMilli int64
 		if strings.TrimSpace(*transferAmtStr) != "" {
+			var err error
 			transferAmtMilli, err = parseDecimalToMilli(*transferAmtStr)
 			if err != nil {
 				return nil, err
 			}
 		}
 		return v.SaveTransaction(vault.SaveTransactionRequest{
-			BudgetID:          bud.ID,
-			AccountID:         acc.ID,
-			Date:              strings.TrimSpace(*date),
-			Amount:            amtMilli,
-			PayeeName:         strings.TrimSpace(*payee),
-			CategoryID:        catID,
-			Memo:              strings.TrimSpace(*memo),
-			Cleared:           strings.TrimSpace(*cleared),
-			Flag:              strings.TrimSpace(*flagColor),
-			TransferAccountID: transferAccID,
-			TransferAmount:    transferAmtMilli,
-			ExchangeRate:      *exRate,
+			BudgetID:           bud.ID,
+			AccountID:          accountID,
+			PositionID:         positionID,
+			Date:               strings.TrimSpace(*date),
+			Amount:             amtMilli,
+			QuantityScaled:     qtyScaledPtr,
+			UnitPriceMicros:    unitPriceMicros,
+			PayeeName:          strings.TrimSpace(*payee),
+			CategoryID:         catID,
+			Memo:               strings.TrimSpace(*memo),
+			Cleared:            strings.TrimSpace(*cleared),
+			Flag:               strings.TrimSpace(*flagColor),
+			TransferAccountID:  transferAccID,
+			TransferPositionID: transferPosID,
+			TransferAmount:     transferAmtMilli,
+			ExchangeRate:       *exRate,
 		})
 
 	case "update":
 		fs := newFlagSet("transactions update")
 		txID := fs.String("id", "", "Transaction ID (required)")
 		accRef := fs.String("account", "", "Account ID or name")
+		posRef := fs.String("position", "", "Position ID or 'Account:Asset'")
 		date := fs.String("date", "", "YYYY-MM-DD date")
 		amtStr := fs.String("amount", "", "Signed decimal amount")
+		qtyStr := fs.String("qty", "", "Signed decimal quantity/units")
+		unitPriceStr := fs.String("unit-price", "", "Unit price in quote currency decimal units")
 		payee := fs.String("payee", "", "Payee name")
 		catRef := fs.String("category", "", "Category ID or name")
 		memo := fs.String("memo", "", "Memo")
 		cleared := fs.String("cleared", "", "Cleared status")
 		flagColor := fs.String("flag", "", "Flag color")
 		transferAccRef := fs.String("transfer-account", "", "Target transfer account ID or name")
+		transferPosRef := fs.String("transfer-position", "", "Target transfer position ID or 'Account:Asset'")
 		transferAmtStr := fs.String("transfer-amount", "", "Signed target transfer decimal amount")
 		exRate := fs.Float64("exchange-rate", 0, "Cross-currency transfer exchange rate")
 		if err := parseFlags(fs, subArgs); err != nil {
@@ -1421,20 +1541,28 @@ func cmdTransactions(v *vault.Vault, bud *vault.Budget, args []string, stdin io.
 			return nil, err
 		}
 		req := vault.SaveTransactionRequest{
-			ID:                existing.ID,
-			BudgetID:          bud.ID,
-			AccountID:         existing.AccountID,
-			Date:              existing.Date,
-			Amount:            existing.Amount,
-			PayeeName:         existing.PayeeName,
-			CategoryID:        existing.CategoryID,
-			Memo:              existing.Memo,
-			Cleared:           existing.Cleared,
-			Flag:              existing.Flag,
-			TransferAccountID: existing.TransferAccountID,
-			ExchangeRate:      existing.ExchangeRate,
-			TransferAmount:    existing.TransferAmount,
-			SubTransactions:   existing.SubTransactions,
+			ID:                 existing.ID,
+			BudgetID:           bud.ID,
+			AccountID:          existing.AccountID,
+			PositionID:         existing.PositionID,
+			Date:               existing.Date,
+			Amount:             existing.Amount,
+			UnitPriceMicros:    existing.UnitPriceMicros,
+			PayeeName:          existing.PayeeName,
+			CategoryID:         existing.CategoryID,
+			Memo:               existing.Memo,
+			Cleared:            existing.Cleared,
+			Flag:               existing.Flag,
+			TransferAccountID:  existing.TransferAccountID,
+			TransferPositionID: existing.TransferPositionID,
+			ExchangeRate:       existing.ExchangeRate,
+			TransferAmount:     existing.TransferAmount,
+			SubTransactions:    existing.SubTransactions,
+		}
+		posPrec := existing.AssetPrecision
+		if existing.AssetKind == vault.AssetKindSecurity {
+			q := existing.QuantityScaled
+			req.QuantityScaled = &q
 		}
 		if flagProvided(fs, "account") {
 			acc, err := resolveAccount(v, bud.ID, *accRef)
@@ -1442,6 +1570,16 @@ func cmdTransactions(v *vault.Vault, bud *vault.Budget, args []string, stdin io.
 				return nil, err
 			}
 			req.AccountID = acc.ID
+			req.PositionID = ""
+		}
+		if flagProvided(fs, "position") {
+			pos, err := resolvePosition(v, bud.ID, *posRef)
+			if err != nil {
+				return nil, err
+			}
+			req.PositionID = pos.ID
+			req.AccountID = pos.AccountID
+			posPrec = pos.Precision
 		}
 		if flagProvided(fs, "date") {
 			req.Date = strings.TrimSpace(*date)
@@ -1452,6 +1590,20 @@ func cmdTransactions(v *vault.Vault, bud *vault.Budget, args []string, stdin io.
 				return nil, err
 			}
 			req.Amount = amt
+		}
+		if flagProvided(fs, "qty") {
+			q, err := parseDecimalToMinor(*qtyStr, posPrec)
+			if err != nil {
+				return nil, err
+			}
+			req.QuantityScaled = &q
+		}
+		if flagProvided(fs, "unit-price") {
+			m, err := parseDecimalToMicros(*unitPriceStr)
+			if err != nil {
+				return nil, err
+			}
+			req.UnitPriceMicros = m
 		}
 		if flagProvided(fs, "payee") {
 			req.PayeeName = strings.TrimSpace(*payee)
@@ -1475,12 +1627,27 @@ func cmdTransactions(v *vault.Vault, bud *vault.Budget, args []string, stdin io.
 		if flagProvided(fs, "transfer-account") {
 			if strings.TrimSpace(*transferAccRef) == "" {
 				req.TransferAccountID = ""
+				req.TransferPositionID = ""
 			} else {
 				tAcc, err := resolveAccount(v, bud.ID, *transferAccRef)
 				if err != nil {
 					return nil, err
 				}
 				req.TransferAccountID = tAcc.ID
+				req.TransferPositionID = ""
+			}
+		}
+		if flagProvided(fs, "transfer-position") {
+			if strings.TrimSpace(*transferPosRef) == "" {
+				req.TransferPositionID = ""
+				req.TransferAccountID = ""
+			} else {
+				tPos, err := resolvePosition(v, bud.ID, *transferPosRef)
+				if err != nil {
+					return nil, err
+				}
+				req.TransferPositionID = tPos.ID
+				req.TransferAccountID = tPos.AccountID
 			}
 		}
 		if flagProvided(fs, "transfer-amount") {
@@ -1494,6 +1661,9 @@ func cmdTransactions(v *vault.Vault, bud *vault.Budget, args []string, stdin io.
 			req.ExchangeRate = *exRate
 		}
 		return v.SaveTransaction(req)
+
+	case "trade":
+		return cmdTxTrade(v, bud, subArgs)
 
 	case "delete":
 		fs := newFlagSet("transactions delete")
@@ -2098,6 +2268,9 @@ func cmdAllocation(v *vault.Vault, bud *vault.Budget, args []string) (any, error
 			return nil, err
 		}
 		return v.GetAssetAllocation(bud.ID, newCashMinor)
+
+	case "link-category":
+		return cmdAllocationLinkCategory(v, bud, subArgs)
 
 	case "set-holding":
 		fs := newFlagSet("allocation set-holding")

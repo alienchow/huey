@@ -71,17 +71,25 @@ func (v *Vault) ReconcileAccount(req ReconcileAccountRequest) (*ReconcileAccount
 	}
 	defer tx.Rollback()
 
-	var accName, accCur, baseCur string
-	var onBudgetInt int
-	if err := tx.QueryRow(`
-		SELECT name, currency_code, on_budget
-		FROM accounts
-		WHERE id = ? AND budget_id = ?
-	`, accountID, budgetID).Scan(&accName, &accCur, &onBudgetInt); err != nil {
+	var accName string
+	if err := tx.QueryRow(`SELECT name FROM accounts WHERE id = ? AND budget_id = ?`, accountID, budgetID).Scan(&accName); err != nil {
 		return nil, fmt.Errorf("account not found: %w", err)
 	}
-	onBudget := onBudgetInt != 0
-
+	var posCount int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM positions WHERE budget_id = ? AND account_id = ?`, budgetID, accountID).Scan(&posCount); err != nil {
+		return nil, err
+	}
+	if posCount > 1 {
+		return nil, fmt.Errorf("account %q holds %d positions; use ReconcilePosition with a specific positionId instead of ReconcileAccount", accName, posCount)
+	}
+	posID, _, _, assetKind, accCur, _, onBudget, err := resolveAccountPrimaryPositionTx(tx, budgetID, accountID)
+	if err != nil {
+		return nil, fmt.Errorf("position not found for account %q: %w", accName, err)
+	}
+	if assetKind != AssetKindCash {
+		return nil, fmt.Errorf("account %q holds a non-cash asset; use ReconcilePosition instead", accName)
+	}
+	var baseCur string
 	_ = tx.QueryRow(`SELECT currency_code FROM budgets WHERE id = ?`, budgetID).Scan(&baseCur)
 	if baseCur == "" {
 		baseCur = "USD"
@@ -98,12 +106,12 @@ func (v *Vault) ReconcileAccount(req ReconcileAccountRequest) (*ReconcileAccount
 
 	var currentClearedMinor int64
 	if err := tx.QueryRow(`
-		SELECT COALESCE(SUM(amount_minor), 0)
+		SELECT COALESCE(SUM(quantity_scaled), 0)
 		FROM transactions
-		WHERE budget_id = ? AND account_id = ?
+		WHERE budget_id = ? AND position_id = ?
 		  AND date <= ?
 		  AND lower(cleared) IN ('cleared', 'reconciled')
-	`, budgetID, accountID, stmtDate).Scan(&currentClearedMinor); err != nil {
+	`, budgetID, posID, stmtDate).Scan(&currentClearedMinor); err != nil {
 		return nil, err
 	}
 
@@ -154,10 +162,12 @@ func (v *Vault) ReconcileAccount(req ReconcileAccountRequest) (*ReconcileAccount
 		adjustmentTxID = uuid.NewString()
 		if _, err := tx.Exec(`
 			INSERT INTO transactions (
-				id, budget_id, account_id, date, amount, amount_minor, decimal_places, base_amount_minor, base_decimal_places,
-				payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_transaction_id, exchange_rate, fx_rate, external_id, matched_tx_id
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Reconciled', '', '', '', 1.0, ?, '', '')
-		`, adjustmentTxID, budgetID, accountID, stmtDate, amtMilli, diffMinor, accDP, baseMinor, baseDP, payeeID, catID, memo, fxToBase); err != nil {
+				id, budget_id, account_id, position_id, date, amount, amount_minor, decimal_places,
+				quantity_scaled, unit_price_micros, base_amount_minor, base_decimal_places,
+				payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_position_id, transfer_transaction_id,
+				exchange_rate, fx_rate, external_id, matched_tx_id
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1000000, ?, ?, ?, ?, ?, 'Reconciled', '', '', '', '', 1.0, ?, '', '')
+		`, adjustmentTxID, budgetID, accountID, posID, stmtDate, amtMilli, diffMinor, accDP, diffMinor, baseMinor, baseDP, payeeID, catID, memo, fxToBase); err != nil {
 			return nil, err
 		}
 	}
@@ -165,10 +175,10 @@ func (v *Vault) ReconcileAccount(req ReconcileAccountRequest) (*ReconcileAccount
 	updRes, err := tx.Exec(`
 		UPDATE transactions
 		SET cleared = 'Reconciled'
-		WHERE budget_id = ? AND account_id = ?
+		WHERE budget_id = ? AND position_id = ?
 		  AND date <= ?
 		  AND lower(cleared) = 'cleared'
-	`, budgetID, accountID, stmtDate)
+	`, budgetID, posID, stmtDate)
 	if err != nil {
 		return nil, err
 	}

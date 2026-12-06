@@ -14,8 +14,10 @@ const (
 )
 
 type fxTxAnchorEntry struct {
-	Base string  `json:"base"`
-	Rate float64 `json:"rate"`
+	Base      string  `json:"base"`
+	Rate      float64 `json:"rate"`
+	BaseMinor *int64  `json:"baseMinor,omitempty"`
+	BaseDP    int     `json:"baseDp,omitempty"`
 }
 
 type fxAnchorAmount struct {

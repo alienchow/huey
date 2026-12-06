@@ -181,19 +181,30 @@ func seedDefaultAssetClassesTx(tx *sql.Tx, budgetID string) error {
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM asset_classes WHERE budget_id = ?`, budgetID).Scan(&count); err != nil {
 		return err
 	}
-	if count > 0 {
-		return nil
+	var cashClassID string
+	if count == 0 {
+		stmt, err := tx.Prepare(`
+			INSERT INTO asset_classes (id, budget_id, name, color, asset_kind, target_pct_bps, sort_order)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+		`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for _, spec := range defaultAssetClasses {
+			cid := uuid.NewString()
+			if _, err := stmt.Exec(cid, budgetID, spec.name, spec.color, spec.assetKind, spec.targetPctBps, spec.sortOrder); err != nil {
+				return err
+			}
+			if cashClassID == "" && strings.Contains(strings.ToLower(spec.name), "cash") {
+				cashClassID = cid
+			}
+		}
+	} else {
+		cashClassID = findCashClassID(tx, budgetID)
 	}
-	stmt, err := tx.Prepare(`
-		INSERT INTO asset_classes (id, budget_id, name, color, asset_kind, target_pct_bps, sort_order)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-	`)
-	if err != nil {
-		return err
-	}
-	defer stmt.Close()
-	for _, spec := range defaultAssetClasses {
-		if _, err := stmt.Exec(uuid.NewString(), budgetID, spec.name, spec.color, spec.assetKind, spec.targetPctBps, spec.sortOrder); err != nil {
+	if cashClassID != "" {
+		if _, err := tx.Exec(`UPDATE assets SET asset_class_id = ? WHERE budget_id = ? AND kind = 'cash' AND asset_class_id = ''`, cashClassID, budgetID); err != nil {
 			return err
 		}
 	}
@@ -378,65 +389,81 @@ func (v *Vault) GetAssetAllocation(budgetID string, newCashMinor int64) (*AssetA
 		}
 	}
 
-	// Load accounts with native minor-unit balances
+	// Resolve the Cash asset class used as the fallback class for cash positions without an explicit class.
+	cashIdx := -1
+	if cid := findCashClassID(v.db, budgetID); cid != "" {
+		if idx, ok := classIdx[cid]; ok {
+			cashIdx = idx
+		}
+	}
+
+	// Single indexed pass: exact integer quantity_scaled + frozen book value per position.
+	type posAgg struct {
+		qty, book int64
+	}
+	aggByPos := make(map[string]posAgg)
+	qRows, err := v.db.Query(`
+		SELECT position_id, COALESCE(SUM(quantity_scaled), 0), COALESCE(SUM(base_amount_minor), 0)
+		FROM transactions
+		WHERE budget_id = ? AND position_id != ''
+		GROUP BY position_id
+	`, budgetID)
+	if err != nil {
+		return nil, err
+	}
+	for qRows.Next() {
+		var pid string
+		var a posAgg
+		if err := qRows.Scan(&pid, &a.qty, &a.book); err != nil {
+			qRows.Close()
+			return nil, err
+		}
+		aggByPos[pid] = a
+	}
+	if err := qRows.Err(); err != nil {
+		qRows.Close()
+		return nil, err
+	}
+	qRows.Close()
+
+	// Load positions (Positions ARE the holdings in Schema v18).
 	type accRec struct {
-		summary       AllocationAccountSummary
-		hidden        bool
-		sortableIndex int64
-		liveFX        float64
-		disqualifiedMV bool
+		summary           AllocationAccountSummary
+		hidden            bool
+		bookBase          int64
+		allocatedBookBase int64
+		marketBase        int64
+		hasSecurity       bool
+		primarySet        bool
+		primaryInAlloc    bool
+		hasPositions      bool
 	}
 	accMap := make(map[string]*accRec)
 	var accOrder []*accRec
 	aRows, err := v.db.Query(`
-		SELECT a.id, a.name, a.account_type, a.currency_code, a.on_budget, a.hidden, a.sortable_index, a.allocation_mode,
-		       COALESCE(SUM(t.amount_minor), 0)
-		FROM accounts a
-		LEFT JOIN transactions t ON t.account_id = a.id AND t.budget_id = a.budget_id
-		WHERE a.budget_id = ?
-		GROUP BY a.id
-		ORDER BY a.on_budget ASC,
-		         CASE WHEN a.account_type = 'InvestmentAccount' THEN 0 ELSE 1 END ASC,
-		         a.sortable_index ASC, a.name ASC
+		SELECT id, name, account_type, hidden, sortable_index
+		FROM accounts
+		WHERE budget_id = ?
+		ORDER BY sortable_index ASC, name ASC
 	`, budgetID)
 	if err != nil {
 		return nil, err
 	}
 	for aRows.Next() {
-		var rec accRec
-		var id, name, accType, accCur, allocMode string
-		var onBudget, hidden bool
-		var sortIdx, balMinor int64
-		if err := aRows.Scan(&id, &name, &accType, &accCur, &onBudget, &hidden, &sortIdx, &allocMode, &balMinor); err != nil {
+		rec := &accRec{}
+		var sortIdx int64
+		if err := aRows.Scan(&rec.summary.ID, &rec.summary.Name, &rec.summary.AccountType, &rec.hidden, &sortIdx); err != nil {
 			aRows.Close()
 			return nil, err
 		}
-		if accCur == "" {
-			accCur = baseCurrency
-		}
-		accDP := CurrencyDecimalPlaces(accCur)
-		accFX := liveRateForCurrency(rates, accCur, baseCurrency)
-		balBase := ConvertMinorWithRate(balMinor, accDP, accFX, baseDP)
-		rec = accRec{
-			summary: AllocationAccountSummary{
-				ID:               id,
-				AccountID:        id,
-				Name:             name,
-				AccountType:      accType,
-				CurrencyCode:     accCur,
-				DecimalPlaces:    accDP,
-				OnBudget:         onBudget,
-				AllocationMode:   normalizeAllocMode(allocMode),
-				BalanceMinor:     balMinor,
-				BalanceBaseMinor: balBase,
-				Holdings:         make([]InvestmentHolding, 0),
-			},
-			hidden:        hidden,
-			sortableIndex: sortIdx,
-			liveFX:        accFX,
-		}
-		accMap[id] = &rec
-		accOrder = append(accOrder, &rec)
+		rec.summary.AccountID = rec.summary.ID
+		rec.summary.CurrencyCode = baseCurrency
+		rec.summary.DecimalPlaces = baseDP
+		rec.summary.OnBudget = true
+		rec.summary.AllocationMode = AllocModeHoldingsValued
+		rec.summary.Holdings = make([]InvestmentHolding, 0)
+		accMap[rec.summary.ID] = rec
+		accOrder = append(accOrder, rec)
 	}
 	if err := aRows.Err(); err != nil {
 		aRows.Close()
@@ -444,15 +471,15 @@ func (v *Vault) GetAssetAllocation(budgetID string, newCashMinor int64) (*AssetA
 	}
 	aRows.Close()
 
-	// Load investment_holdings
-	hRows, err := v.db.Query(`
-		SELECT id, budget_id, account_id, name, ticker, asset_class_id, currency_code,
-		       value_minor, decimal_places, units, unit_price_minor, use_account_balance, notes,
-		       valuation_mode, unit_price_micros, price_plugin_id, price_params_json, category_id,
-		       price_updated_at, price_error
-		FROM investment_holdings
-		WHERE budget_id = ?
-		ORDER BY name ASC, id ASC
+	pRows, err := v.db.Query(`
+		SELECT p.id, p.account_id, p.on_budget, p.in_allocation, p.asset_class_override_id, p.hidden,
+		       ast.code, ast.name, ast.kind, ast.quote_currency, ast.precision, ast.asset_class_id, ast.ticker,
+		       ast.valuation_mode, ast.unit_price_micros, ast.price_plugin_id, ast.price_params_json,
+		       ast.price_updated_at, ast.price_error, p.note
+		FROM positions p
+		JOIN assets ast ON ast.id = p.asset_id
+		WHERE p.budget_id = ?
+		ORDER BY p.hidden ASC, CASE WHEN ast.kind = 'cash' THEN 0 ELSE 1 END ASC, p.sortable_index ASC, lower(ast.name) ASC, p.id ASC
 	`, budgetID)
 	if err != nil {
 		return nil, err
@@ -460,115 +487,85 @@ func (v *Vault) GetAssetAllocation(budgetID string, newCashMinor int64) (*AssetA
 	unlinkedHoldings := make([]InvestmentHolding, 0)
 	var totalBaseMinor int64
 	var warnings []string
-
-	var rawHoldings []InvestmentHolding
-	for hRows.Next() {
+	var inAllocOnBudgetCash []string
+	for pRows.Next() {
 		var h InvestmentHolding
-		var useAccBal int
-		if err := hRows.Scan(
-			&h.ID, &h.BudgetID, &h.AccountID, &h.Name, &h.Ticker, &h.AssetClassID,
-			&h.CurrencyCode, &h.ValueMinor, &h.DecimalPlaces, &h.Units, &h.UnitPriceMinor, &useAccBal, &h.Notes,
-			&h.ValuationMode, &h.UnitPriceMicros, &h.PricePluginID, &h.PriceParamsJSON, &h.CategoryID,
-			&h.PriceUpdatedAt, &h.PriceError,
-		); err != nil {
-			hRows.Close()
+		var onB, inA, hid, prec int
+		var override, code, kind, assetClass, valMode string
+		if err := pRows.Scan(&h.ID, &h.AccountID, &onB, &inA, &override, &hid,
+			&code, &h.Name, &kind, &h.CurrencyCode, &prec, &assetClass, &h.Ticker,
+			&valMode, &h.UnitPriceMicros, &h.PricePluginID, &h.PriceParamsJSON,
+			&h.PriceUpdatedAt, &h.PriceError, &h.Notes); err != nil {
+			pRows.Close()
 			return nil, err
 		}
-		h.UseAccountBalance = useAccBal != 0
-		if h.ValuationMode == "" {
-			if h.UseAccountBalance {
-				h.ValuationMode = ValuationAccountBalance
-			} else {
-				h.ValuationMode = ValuationManual
-			}
+		h.BudgetID = budgetID
+		if h.CurrencyCode == "" {
+			h.CurrencyCode = baseCurrency
 		}
-		rawHoldings = append(rawHoldings, h)
-	}
-	if err := hRows.Err(); err != nil {
-		hRows.Close()
-		return nil, err
-	}
-	hRows.Close()
+		h.DecimalPlaces = CurrencyDecimalPlaces(h.CurrencyCode)
+		agg := aggByPos[h.ID]
+		h.ValueMinor = positionMarketValueQuoteMinor(kind, agg.qty, prec, h.UnitPriceMicros, h.DecimalPlaces)
+		h.FXRate = liveRateForCurrency(rates, h.CurrencyCode, baseCurrency)
+		h.BaseDecimalPlaces = baseDP
+		h.BaseValueMinor = ConvertMinorWithRate(h.ValueMinor, h.DecimalPlaces, h.FXRate, baseDP)
 
-	// Budget Category -> Cash reserves: lazily compute Available only when such holdings exist
-	// (lock-free: we already hold v.mu.RLock, so we must NOT re-enter GetBudgetMonth).
-	catAvail := map[string]struct {
-		name  string
-		avail int64
-	}{}
-	hasCategoryHoldings := false
-	for i := range rawHoldings {
-		if rawHoldings[i].ValuationMode == ValuationCategoryAvailable {
-			hasCategoryHoldings = true
-			break
-		}
-	}
-	var onBudgetCashBase int64
-	if hasCategoryHoldings {
-		month := time.Now().Format("2006-01")
-		var latest string
-		_ = v.db.QueryRow(`SELECT COALESCE(MAX(substr(date, 1, 7)), '') FROM transactions WHERE budget_id = ? AND length(date) >= 7`, budgetID).Scan(&latest)
-		if latest > month {
-			month = latest
-		}
-		if mv, merr := v.getBudgetMonthLocked(budgetID, month); merr == nil {
-			onBudgetCashBase = MinorToMilliInverse(mv.OnBudgetCash, baseDP)
-			for _, g := range mv.Groups {
-				for _, c := range g.Categories {
-					catAvail[c.CategoryID] = struct {
-						name  string
-						avail int64
-					}{c.Name, MilliToMinor(c.Available, baseDP)}
-				}
-			}
-		}
-	}
-
-	var categoryReserveBase int64
-	for _, h := range rawHoldings {
 		acc := accMap[h.AccountID]
 		if acc != nil {
 			h.AccountName = acc.summary.Name
-		}
-		switch h.ValuationMode {
-		case ValuationAccountBalance:
-			if acc != nil {
-				h.CurrencyCode = acc.summary.CurrencyCode
-				h.DecimalPlaces = acc.summary.DecimalPlaces
-				h.ValueMinor = acc.summary.BalanceMinor
-			}
-			h.Units, h.UnitPriceMinor, h.UnitPriceMicros = 0, 0, 0
-		case ValuationCategoryAvailable:
-			h.CurrencyCode = baseCurrency
-			h.DecimalPlaces = baseDP
-			ca := catAvail[h.CategoryID]
-			h.CategoryName = ca.name
-			avail := ca.avail
-			if avail < 0 {
-				avail = 0 // overspent envelopes never create negative asset-class value
-			}
-			h.ValueMinor = avail
-			h.Units, h.UnitPriceMinor, h.UnitPriceMicros = 0, 0, 0
-		default:
-			if h.CurrencyCode == "" {
-				if acc != nil {
-					h.CurrencyCode = acc.summary.CurrencyCode
-				} else {
-					h.CurrencyCode = baseCurrency
+			acc.hasPositions = true
+			acc.bookBase += agg.book
+			acc.marketBase += h.BaseValueMinor
+			if !acc.primarySet {
+				// Primary position = first cash position (ORDER BY kind) else first security.
+				acc.primarySet = true
+				acc.primaryInAlloc = inA != 0
+				acc.summary.OnBudget = onB != 0
+				acc.summary.CurrencyCode = h.CurrencyCode
+				acc.summary.DecimalPlaces = h.DecimalPlaces
+				if kind == AssetKindCash {
+					acc.summary.BalanceMinor = agg.qty
 				}
 			}
-			h.DecimalPlaces = CurrencyDecimalPlaces(h.CurrencyCode)
-			h.ValueMinor = calcHoldingValueMinor(h.Units, h.UnitPriceMicros, h.DecimalPlaces, h.ValueMinor)
-			h.UnitPriceMinor = minorFromMicros(h.UnitPriceMicros, h.DecimalPlaces)
-		}
-		hFX := liveRateForCurrency(rates, h.CurrencyCode, baseCurrency)
-		h.FXRate = hFX
-		h.BaseDecimalPlaces = baseDP
-		h.BaseValueMinor = ConvertMinorWithRate(h.ValueMinor, h.DecimalPlaces, hFX, baseDP)
-		if h.ValuationMode == ValuationCategoryAvailable {
-			categoryReserveBase += h.BaseValueMinor
+			if kind == AssetKindSecurity {
+				acc.hasSecurity = true
+			}
 		}
 
+		if kind == AssetKindCash {
+			h.Units, h.UnitPriceMinor, h.UnitPriceMicros = 0, 0, 0
+			h.ValuationMode = ValuationAccountBalance
+			h.UseAccountBalance = true
+			if h.AccountName != "" {
+				h.Name = h.AccountName + " · " + code
+			}
+		} else {
+			h.Units = float64(agg.qty) / assetScaleFactor(prec)
+			h.UnitPriceMinor = minorFromMicros(h.UnitPriceMicros, h.DecimalPlaces)
+			h.ValuationMode = valMode
+			if h.ValuationMode == "" {
+				h.ValuationMode = ValuationManual
+			}
+		}
+
+		if inA == 0 || (hid != 0 && agg.qty == 0) {
+			continue
+		}
+		if (onB != 0 || (acc != nil && acc.summary.OnBudget)) && h.BaseValueMinor != 0 {
+			accLabel := h.Name
+			if acc != nil && acc.summary.Name != "" {
+				accLabel = acc.summary.Name
+			}
+			inAllocOnBudgetCash = append(inAllocOnBudgetCash, accLabel)
+		}
+
+		h.AssetClassID = override
+		if h.AssetClassID == "" {
+			h.AssetClassID = assetClass
+		}
+		if _, ok := classIdx[h.AssetClassID]; !ok && kind == AssetKindCash && cashIdx >= 0 {
+			h.AssetClassID = classes[cashIdx].ID
+		}
 		if idx, ok := classIdx[h.AssetClassID]; ok {
 			h.AssetClassName = classes[idx].Name
 			h.AssetClassColor = classes[idx].Color
@@ -576,109 +573,146 @@ func (v *Vault) GetAssetAllocation(budgetID string, newCashMinor int64) (*AssetA
 			classes[idx].CurrentBaseMinor += h.BaseValueMinor
 			classes[idx].Holdings = append(classes[idx].Holdings, h)
 			totalBaseMinor += h.BaseValueMinor
-		}
-
-		if acc != nil {
-			if h.ValuationMode == ValuationAccountBalance || h.ValuationMode == ValuationCategoryAvailable ||
-				((h.ValuationMode == ValuationLiveTicker || h.ValuationMode == ValuationPricePlugin) && h.UnitPriceMicros == 0 && h.ValueMinor == 0) {
-				acc.disqualifiedMV = true
-			}
-			acc.summary.Holdings = append(acc.summary.Holdings, h)
-			acc.summary.AssignedBaseMinor += h.BaseValueMinor
-			if strings.EqualFold(h.CurrencyCode, acc.summary.CurrencyCode) {
-				acc.summary.AssignedMinor += h.ValueMinor
-			} else if acc.liveFX > 0 {
-				crossRate := hFX / acc.liveFX
-				acc.summary.AssignedMinor += ConvertMinorWithRate(h.ValueMinor, h.DecimalPlaces, crossRate, acc.summary.DecimalPlaces)
+			if acc != nil {
+				acc.summary.Holdings = append(acc.summary.Holdings, h)
+				acc.summary.AssignedBaseMinor += h.BaseValueMinor
+				acc.allocatedBookBase += agg.book
 			}
 		} else {
 			unlinkedHoldings = append(unlinkedHoldings, h)
 		}
 	}
-
-	// Ledger carve-out: accounts in ledger_remainder mode contribute max(0, Ledger - Sum(Holdings)) as Cash
-	// (Allocation only — never touches Net Worth, which stays on the ledger for these accounts).
-	cashIdx := -1
-	for i := range classes {
-		if strings.EqualFold(strings.TrimSpace(classes[i].Name), "Cash & Equivalents") {
-			cashIdx = i
-			break
-		}
+	if err := pRows.Err(); err != nil {
+		pRows.Close()
+		return nil, err
 	}
-	if cashIdx < 0 {
-		for i := range classes {
-			if strings.Contains(strings.ToLower(classes[i].Name), "cash") {
-				cashIdx = i
-				break
+	pRows.Close()
+
+	// Budget Category -> Asset Class links (categories.allocation_asset_class_id): value = max(0, Available).
+	type catLink struct {
+		catID, classID, name string
+	}
+	var links []catLink
+	lRows, err := v.db.Query(`
+		SELECT id, allocation_asset_class_id, name
+		FROM categories
+		WHERE budget_id = ? AND allocation_asset_class_id != ''
+		ORDER BY sortable_index ASC, id ASC
+	`, budgetID)
+	if err != nil {
+		return nil, err
+	}
+	for lRows.Next() {
+		var l catLink
+		if err := lRows.Scan(&l.catID, &l.classID, &l.name); err != nil {
+			lRows.Close()
+			return nil, err
+		}
+		links = append(links, l)
+	}
+	if err := lRows.Err(); err != nil {
+		lRows.Close()
+		return nil, err
+	}
+	lRows.Close()
+
+	if len(links) > 0 {
+		month := time.Now().Format("2006-01")
+		var latest string
+		_ = v.db.QueryRow(`SELECT COALESCE(MAX(substr(date, 1, 7)), '') FROM transactions WHERE budget_id = ? AND length(date) >= 7`, budgetID).Scan(&latest)
+		if latest > month {
+			month = latest
+		}
+		catAvail := make(map[string]int64)
+		var onBudgetCashBase int64
+		// Lock-free: we already hold v.mu.RLock, so we must NOT re-enter GetBudgetMonth.
+		if mv, merr := v.getBudgetMonthLocked(budgetID, month); merr == nil {
+			onBudgetCashBase = MilliToMinor(mv.OnBudgetCash, baseDP)
+			for _, g := range mv.Groups {
+				for _, c := range g.Categories {
+					catAvail[c.CategoryID] = MilliToMinor(c.Available, baseDP)
+				}
 			}
 		}
-	}
-	for _, rec := range accOrder {
-		if rec.summary.AllocationMode != AllocModeLedgerRemainder || cashIdx < 0 {
-			continue
-		}
-		rem := rec.summary.BalanceMinor - rec.summary.AssignedMinor
-		if rem <= 0 {
-			continue
-		}
-		dp := rec.summary.DecimalPlaces
-		cur := rec.summary.CurrencyCode
-		fx := rec.liveFX
-		if fx <= 0 {
-			fx = liveRateForCurrency(rates, cur, baseCurrency)
-		}
-		vh := InvestmentHolding{
-			ID:                "remainder:" + rec.summary.ID,
-			BudgetID:          budgetID,
-			AccountID:         rec.summary.ID,
-			AccountName:       rec.summary.Name,
-			Name:              rec.summary.Name + " uninvested cash",
-			AssetClassID:      classes[cashIdx].ID,
-			AssetClassName:    classes[cashIdx].Name,
-			AssetClassColor:   classes[cashIdx].Color,
-			AssetClassKind:    classes[cashIdx].AssetKind,
-			CurrencyCode:      cur,
-			ValueMinor:        rem,
-			DecimalPlaces:     dp,
-			FXRate:            fx,
-			BaseDecimalPlaces: baseDP,
-			BaseValueMinor:    ConvertMinorWithRate(rem, dp, fx, baseDP),
-			ValuationMode:     ValuationLedgerRemainder,
-			Virtual:           true,
-		}
-		classes[cashIdx].CurrentBaseMinor += vh.BaseValueMinor
-		classes[cashIdx].Holdings = append(classes[cashIdx].Holdings, vh)
-		totalBaseMinor += vh.BaseValueMinor
-		rec.summary.Holdings = append(rec.summary.Holdings, vh)
-		rec.summary.AssignedBaseMinor += vh.BaseValueMinor
-		rec.summary.AssignedMinor += rem
-	}
-
-	// Double-counting guards: budget reserves already live inside on-budget accounts.
-	if hasCategoryHoldings {
-		for _, rec := range accOrder {
-			if rec.summary.OnBudget && len(rec.summary.Holdings) > 0 {
-				warnings = append(warnings, fmt.Sprintf("On-budget account %q is also included in the allocation; budget category reserves already live inside it, so its balance is counted twice.", rec.summary.Name))
+		var categoryReserveBase int64
+		for _, l := range links {
+			avail := catAvail[l.catID]
+			if avail < 0 {
+				avail = 0 // overspent envelopes never create negative asset-class value
 			}
+			h := InvestmentHolding{
+				ID:                "category:" + l.catID,
+				BudgetID:          budgetID,
+				Name:              l.name,
+				AssetClassID:      l.classID,
+				CurrencyCode:      baseCurrency,
+				DecimalPlaces:     baseDP,
+				ValueMinor:        avail,
+				BaseValueMinor:    avail,
+				BaseDecimalPlaces: baseDP,
+				FXRate:            1.0,
+				ValuationMode:     ValuationCategoryAvailable,
+				CategoryID:        l.catID,
+				CategoryName:      l.name,
+			}
+			categoryReserveBase += avail
+			if idx, ok := classIdx[l.classID]; ok {
+				h.AssetClassName = classes[idx].Name
+				h.AssetClassColor = classes[idx].Color
+				h.AssetClassKind = classes[idx].AssetKind
+				classes[idx].CurrentBaseMinor += avail
+				classes[idx].Holdings = append(classes[idx].Holdings, h)
+				totalBaseMinor += avail
+			} else {
+				unlinkedHoldings = append(unlinkedHoldings, h)
+			}
+		}
+		// Double-counting guards: budget reserves already live inside on-budget cash positions.
+		seenWarnAcc := make(map[string]bool)
+		for _, name := range inAllocOnBudgetCash {
+			if seenWarnAcc[name] {
+				continue
+			}
+			seenWarnAcc[name] = true
+			warnings = append(warnings, fmt.Sprintf("On-budget account %q is also included in the allocation; budget category reserves already live inside it, so its balance is counted twice.", name))
 		}
 		if onBudgetCashBase > 0 && categoryReserveBase > onBudgetCashBase {
 			warnings = append(warnings, "Budget category reserves exceed total on-budget cash.")
 		}
 	}
 
-	// Build final accounts list: all non-closed accounts (plus any hidden account that has existing holdings).
+	// Build final accounts list: visible accounts plus any hidden account still contributing to the allocation.
 	accounts := make([]AllocationAccountSummary, 0, len(accOrder))
 	for _, rec := range accOrder {
-		if rec.hidden && len(rec.summary.Holdings) == 0 {
+		if !rec.hasPositions || (rec.hidden && len(rec.summary.Holdings) == 0) {
 			continue
 		}
-		rec.summary.MarketValueBaseMinor = rec.summary.AssignedBaseMinor
-		rec.summary.MarketValueMinor = rec.summary.AssignedMinor
-		rec.summary.HasMarketValue = !rec.summary.OnBudget && !rec.hidden && !rec.disqualifiedMV && rec.summary.AllocationMode == AllocModeHoldingsValued && rec.summary.AssignedBaseMinor > 0
+		accFX := liveRateForCurrency(rates, rec.summary.CurrencyCode, baseCurrency)
+		rec.summary.BalanceBaseMinor = ConvertMinorWithRate(rec.summary.BalanceMinor, rec.summary.DecimalPlaces, accFX, baseDP)
+		mvBase := rec.summary.AssignedBaseMinor
+		if len(rec.summary.Holdings) == 0 {
+			mvBase = 0
+		}
+		rec.summary.MarketValueBaseMinor = mvBase
+		if accFX > 0 {
+			rec.summary.MarketValueMinor = ConvertMinorWithRate(mvBase, baseDP, 1.0/accFX, rec.summary.DecimalPlaces)
+			rec.summary.AssignedMinor = ConvertMinorWithRate(rec.summary.AssignedBaseMinor, baseDP, 1.0/accFX, rec.summary.DecimalPlaces)
+		}
+		rec.summary.HasMarketValue = rec.hasSecurity && !rec.summary.OnBudget && !rec.hidden && mvBase > 0
 		rec.summary.UnassignedBaseMinor = rec.summary.BalanceBaseMinor - rec.summary.AssignedBaseMinor
-		rec.summary.UnrealizedGainBaseMinor = rec.summary.MarketValueBaseMinor - rec.summary.BalanceBaseMinor
+		if rec.primaryInAlloc || rec.summary.BalanceBaseMinor == 0 {
+			rec.summary.UnrealizedGainBaseMinor = mvBase - rec.allocatedBookBase
+		} else {
+			rec.summary.UnrealizedGainBaseMinor = mvBase - rec.summary.BalanceBaseMinor
+		}
 		accounts = append(accounts, rec.summary)
 	}
+	sort.SliceStable(accounts, func(i, j int) bool {
+		if accounts[i].OnBudget != accounts[j].OnBudget {
+			return !accounts[i].OnBudget
+		}
+		return false
+	})
 
 	// Compute CurrentPctBps, DriftPctBps, exact integer TargetBaseMinor, DeltaBaseMinor, and greedy RebalanceActions.
 	projectedBaseMinor := totalBaseMinor + newCashMinor
@@ -1018,6 +1052,36 @@ func (v *Vault) SaveAssetClass(budgetID, id, name, color string, targetPctBps in
 	}, nil
 }
 
+// SetCategoryAllocationAssetClass links (or unlinks when assetClassID == "") an on-budget category
+// to an AssetClass so its Available balance feeds into Asset Allocation automatically.
+func (v *Vault) SetCategoryAllocationAssetClass(budgetID, categoryID, assetClassID string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.db == nil {
+		return ErrVaultLocked
+	}
+	budgetID = strings.TrimSpace(budgetID)
+	categoryID = strings.TrimSpace(categoryID)
+	assetClassID = strings.TrimSpace(assetClassID)
+	if budgetID == "" || categoryID == "" {
+		return fmt.Errorf("budgetId and categoryId are required")
+	}
+	if assetClassID != "" {
+		var exists int
+		if err := v.db.QueryRow(`SELECT 1 FROM asset_classes WHERE id = ? AND budget_id = ?`, assetClassID, budgetID).Scan(&exists); err != nil {
+			return fmt.Errorf("asset class %q not found in budget", assetClassID)
+		}
+	}
+	res, err := v.db.Exec(`UPDATE categories SET allocation_asset_class_id = ? WHERE id = ? AND budget_id = ?`, assetClassID, categoryID, budgetID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("category %q not found in budget", categoryID)
+	}
+	return nil
+}
+
 // DeleteAssetClass removes an AssetClass when it has no assigned holdings.
 func (v *Vault) DeleteAssetClass(budgetID, id string) error {
 	v.mu.Lock()
@@ -1038,11 +1102,15 @@ func (v *Vault) DeleteAssetClass(budgetID, id string) error {
 	defer tx.Rollback()
 
 	var holdingCount int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM investment_holdings WHERE budget_id = ? AND asset_class_id = ?`, budgetID, id).Scan(&holdingCount); err != nil {
+	if err := tx.QueryRow(`
+		SELECT (SELECT COUNT(*) FROM assets WHERE budget_id = ? AND asset_class_id = ?)
+		     + (SELECT COUNT(*) FROM positions WHERE budget_id = ? AND asset_class_override_id = ?)
+		     + (SELECT COUNT(*) FROM categories WHERE budget_id = ? AND allocation_asset_class_id = ?)
+	`, budgetID, id, budgetID, id, budgetID, id).Scan(&holdingCount); err != nil {
 		return err
 	}
 	if holdingCount > 0 {
-		return fmt.Errorf("cannot delete asset class while %d holding(s) are assigned to it; reassign or delete those holdings first", holdingCount)
+		return fmt.Errorf("cannot delete asset class while %d asset(s), position(s), or category link(s) are assigned to it; reassign them first", holdingCount)
 	}
 	res, err := tx.Exec(`DELETE FROM asset_classes WHERE id = ? AND budget_id = ?`, id, budgetID)
 	if err != nil {
@@ -1054,7 +1122,10 @@ func (v *Vault) DeleteAssetClass(budgetID, id string) error {
 	return tx.Commit()
 }
 
-// DeleteInvestmentHolding deletes a single investment holding by ID.
+// DeleteInvestmentHolding removes an allocation row (Schema v18 compatibility shim):
+//   - "category:<id>" clears that category's allocation_asset_class_id link;
+//   - a cash position ID excludes the position from the allocation (in_allocation = 0), keeping its ledger;
+//   - a security position ID deletes the position and its transactions (unlinking any paired legs).
 func (v *Vault) DeleteInvestmentHolding(budgetID, id string) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -1066,14 +1137,67 @@ func (v *Vault) DeleteInvestmentHolding(budgetID, id string) error {
 	if budgetID == "" || id == "" {
 		return fmt.Errorf("budgetId and id are required")
 	}
-	res, err := v.db.Exec(`DELETE FROM investment_holdings WHERE id = ? AND budget_id = ?`, id, budgetID)
+	if catID, ok := strings.CutPrefix(id, "category:"); ok {
+		res, err := v.db.Exec(`UPDATE categories SET allocation_asset_class_id = '' WHERE id = ? AND budget_id = ? AND allocation_asset_class_id != ''`, catID, budgetID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return fmt.Errorf("investment holding not found")
+		}
+		return nil
+	}
+	var kind, assetID string
+	if err := v.db.QueryRow(`
+		SELECT ast.kind, p.asset_id FROM positions p JOIN assets ast ON ast.id = p.asset_id
+		WHERE p.id = ? AND p.budget_id = ?
+	`, id, budgetID).Scan(&kind, &assetID); err != nil {
+		return fmt.Errorf("investment holding not found")
+	}
+	if kind == AssetKindCash {
+		_, err := v.db.Exec(`UPDATE positions SET in_allocation = 0, asset_class_override_id = '' WHERE id = ? AND budget_id = ?`, id, budgetID)
+		return err
+	}
+	tx, err := v.db.Begin()
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("investment holding not found")
+	defer tx.Rollback()
+	if err := deletePositionTx(tx, budgetID, id); err != nil {
+		return err
 	}
-	return nil
+	var remPos int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM positions WHERE budget_id = ? AND asset_id = ?`, budgetID, assetID).Scan(&remPos); err == nil && remPos == 0 {
+		_, _ = tx.Exec(`DELETE FROM assets WHERE id = ? AND budget_id = ? AND kind = 'security'`, assetID, budgetID)
+	}
+	return tx.Commit()
+}
+
+// findCashClassID returns the budget's Cash asset class ID ("Cash & Equivalents", "Cash", or the first class
+// whose name contains "cash"), or "" when none exists.
+func findCashClassID(q sqlQuerier, budgetID string) string {
+	var id string
+	_ = q.QueryRow(`
+		SELECT id FROM asset_classes
+		WHERE budget_id = ? AND lower(name) LIKE '%cash%'
+		ORDER BY CASE WHEN lower(trim(name)) = 'cash & equivalents' THEN 0
+		              WHEN lower(trim(name)) = 'cash' THEN 1 ELSE 2 END ASC,
+		         sort_order ASC, id ASC
+		LIMIT 1
+	`, budgetID).Scan(&id)
+	return id
+}
+
+// ensureCashAssetClassTx returns the budget's Cash asset class ID, seeding default asset classes first
+// if the budget has none yet so newly created cash currencies never land in Unclassified.
+func ensureCashAssetClassTx(tx *sql.Tx, budgetID string) (string, error) {
+	if id := findCashClassID(tx, budgetID); id != "" {
+		return id, nil
+	}
+	if err := seedDefaultAssetClassesTx(tx, budgetID); err != nil {
+		return "", err
+	}
+	return findCashClassID(tx, budgetID), nil
 }
 
 // SaveAllocationTargets atomically persists age/rule settings, target_pct_bps, and optional target_formula per asset class.
@@ -1175,3 +1299,6 @@ func normalizeAllocMode(m string) string {
 
 // MinorToMilliInverse converts wire milliunits back to exact minor units (alias of MilliToMinor for readability).
 func MinorToMilliInverse(milli int64, dp int) int64 { return MilliToMinor(milli, dp) }
+
+// FindCashClassID is the exported form of findCashClassID for importers.
+func FindCashClassID(q sqlQuerier, budgetID string) string { return findCashClassID(q, budgetID) }

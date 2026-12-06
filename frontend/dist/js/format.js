@@ -22,6 +22,19 @@ export function escapeAttr(value) {
   return escapeHtml(value);
 }
 
+const ZERO_DP_CURRENCIES = new Set(['JPY', 'KRW', 'VND', 'CLP', 'ISK', 'PYG', 'RWF', 'UGX', 'XAF', 'XOF', 'XPF']);
+const THREE_DP_CURRENCIES = new Set(['BHD', 'IQD', 'JOD', 'KWD', 'LYD', 'OMR', 'TND']);
+
+/**
+ * ISO 4217 minor-unit decimal places (1:1 parity with Go `vault.CurrencyDecimalPlaces`).
+ */
+export function currencyDecimalPlaces(code) {
+  const c = String(code || 'USD').trim().toUpperCase();
+  if (ZERO_DP_CURRENCIES.has(c)) return 0;
+  if (THREE_DP_CURRENCIES.has(c)) return 3;
+  return 2;
+}
+
 /**
  * Snap near-zero milliunit values (|milliunits| < 5, i.e. < $0.005) to exact 0
  * so we NEVER render "-0.00" or flag sub-cent floating/FX dust as overspent.
@@ -418,6 +431,7 @@ export function accountTypeLabel(type) {
     CreditCard: 'Credit Card',
     Cash: 'Cash',
     InvestmentAccount: 'Investment',
+    RealEstate: 'Real Estate',
     OtherAsset: 'Asset',
     OtherLiability: 'Liability',
     MerchantAccount: 'Merchant',

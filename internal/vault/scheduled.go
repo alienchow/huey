@@ -143,11 +143,14 @@ func (v *Vault) ListScheduledTransactions(budgetID, accountID string) ([]Schedul
 
 	query := `
 		SELECT
-			st.id, st.budget_id, st.account_id, COALESCE(a.name, ''), COALESCE(a.currency_code, ''),
+			st.id, st.budget_id, st.account_id, st.position_id, COALESCE(a.name, ''),
+			COALESCE(ast.quote_currency, ''),
 			st.date, st.frequency, st.amount, st.payee_id, COALESCE(p.name, ''),
 			st.category_id, COALESCE(c.name, ''), st.memo
 		FROM scheduled_transactions st
 		JOIN accounts a ON a.id = st.account_id
+		LEFT JOIN positions pos ON pos.id = st.position_id
+		LEFT JOIN assets ast ON ast.id = pos.asset_id
 		LEFT JOIN payees p ON p.id = st.payee_id
 		LEFT JOIN categories c ON c.id = st.category_id
 		WHERE st.budget_id = ?
@@ -169,7 +172,7 @@ func (v *Vault) ListScheduledTransactions(budgetID, accountID string) ([]Schedul
 	for rows.Next() {
 		var st ScheduledTransaction
 		if err := rows.Scan(
-			&st.ID, &st.BudgetID, &st.AccountID, &st.AccountName, &st.AccountCurrency,
+			&st.ID, &st.BudgetID, &st.AccountID, &st.PositionID, &st.AccountName, &st.AccountCurrency,
 			&st.Date, &st.Frequency, &st.Amount, &st.PayeeID, &st.PayeeName,
 			&st.CategoryID, &st.CategoryName, &st.Memo,
 		); err != nil {
@@ -197,6 +200,9 @@ func (v *Vault) SaveScheduledTransaction(req SaveScheduledTransactionRequest) (*
 	if req.BudgetID == "" || req.AccountID == "" {
 		return nil, fmt.Errorf("budgetId and accountId are required")
 	}
+	if req.Amount > MaxMonetaryMilliunits || req.Amount < -MaxMonetaryMilliunits {
+		return nil, fmt.Errorf("amount out of supported range")
+	}
 	if req.Date == "" {
 		req.Date = time.Now().Format("2006-01-02")
 	} else if len(req.Date) != 10 {
@@ -216,14 +222,45 @@ func (v *Vault) SaveScheduledTransaction(req SaveScheduledTransactionRequest) (*
 	defer tx.Rollback()
 
 	var accName, accCur string
-	if err := tx.QueryRow(`SELECT name, currency_code FROM accounts WHERE id = ? AND budget_id = ?`, req.AccountID, req.BudgetID).Scan(&accName, &accCur); err != nil {
+	if err := tx.QueryRow(`SELECT name FROM accounts WHERE id = ? AND budget_id = ?`, req.AccountID, req.BudgetID).Scan(&accName); err != nil {
 		return nil, fmt.Errorf("account not found in budget: %w", err)
+	}
+	posID := strings.TrimSpace(req.PositionID)
+	if posID != "" {
+		var posAccID string
+		if err := tx.QueryRow(`
+			SELECT p.account_id, COALESCE(ast.quote_currency, '')
+			FROM positions p JOIN assets ast ON ast.id = p.asset_id
+			WHERE p.id = ? AND p.budget_id = ?
+		`, posID, req.BudgetID).Scan(&posAccID, &accCur); err != nil {
+			return nil, fmt.Errorf("position %q not found in budget", posID)
+		}
+		if posAccID != req.AccountID {
+			return nil, fmt.Errorf("position %q does not belong to account %q", posID, req.AccountID)
+		}
+	} else {
+		pID, _, _, _, qCur, _, _, perr := resolveAccountPrimaryPositionTx(tx, req.BudgetID, req.AccountID)
+		if perr == nil {
+			posID = pID
+			accCur = qCur
+		}
 	}
 
 	payeeName := strings.TrimSpace(req.PayeeName)
-	payeeID, err := ensurePayeeTx(tx, req.BudgetID, payeeName)
-	if err != nil {
-		return nil, err
+	var payeeID string
+	if isReservedTransferPayeeName(payeeName) {
+		if qerr := tx.QueryRow(`
+			SELECT id FROM payees
+			WHERE budget_id = ? AND target_account_id != '' AND lower(name) = lower(?)
+			LIMIT 1
+		`, req.BudgetID, payeeName).Scan(&payeeID); qerr != nil || payeeID == "" {
+			return nil, fmt.Errorf("payee name %q uses reserved 'Transfer :' prefix", payeeName)
+		}
+	} else {
+		payeeID, err = ensurePayeeTx(tx, req.BudgetID, payeeName)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	var catName string
@@ -236,17 +273,17 @@ func (v *Vault) SaveScheduledTransaction(req SaveScheduledTransactionRequest) (*
 	if stID == "" {
 		stID = uuid.NewString()
 		if _, err := tx.Exec(`
-			INSERT INTO scheduled_transactions (id, budget_id, account_id, date, frequency, amount, payee_id, category_id, memo)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, stID, req.BudgetID, req.AccountID, req.Date, freq, req.Amount, payeeID, req.CategoryID, req.Memo); err != nil {
+			INSERT INTO scheduled_transactions (id, budget_id, account_id, position_id, date, frequency, amount, payee_id, category_id, memo)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, stID, req.BudgetID, req.AccountID, posID, req.Date, freq, req.Amount, payeeID, req.CategoryID, req.Memo); err != nil {
 			return nil, err
 		}
 	} else {
 		res, err := tx.Exec(`
 			UPDATE scheduled_transactions
-			SET account_id = ?, date = ?, frequency = ?, amount = ?, payee_id = ?, category_id = ?, memo = ?
+			SET account_id = ?, position_id = ?, date = ?, frequency = ?, amount = ?, payee_id = ?, category_id = ?, memo = ?
 			WHERE id = ? AND budget_id = ?
-		`, req.AccountID, req.Date, freq, req.Amount, payeeID, req.CategoryID, req.Memo, stID, req.BudgetID)
+		`, req.AccountID, posID, req.Date, freq, req.Amount, payeeID, req.CategoryID, req.Memo, stID, req.BudgetID)
 		if err != nil {
 			return nil, err
 		}
@@ -263,6 +300,7 @@ func (v *Vault) SaveScheduledTransaction(req SaveScheduledTransactionRequest) (*
 		ID:              stID,
 		BudgetID:        req.BudgetID,
 		AccountID:       req.AccountID,
+		PositionID:      posID,
 		AccountName:     accName,
 		AccountCurrency: accCur,
 		Date:            req.Date,
@@ -293,31 +331,43 @@ const maxScheduledCatchupIterations = 60
 // and advances its date (or deletes it when frequency == "Once").
 func enterScheduledTxOnceTx(tx *sql.Tx, budgetID, id string) (*Transaction, string, bool, error) {
 	var (
-		accountID, accName, accCur string
-		srcOnBudget                bool
-		date, freq, payeeID        string
-		payeeName, targetAccID     string
-		catID, catName, memo       string
-		amount                     int64
+		accountID, posID, accName, accCur string
+		srcOnBudgetInt                    int
+		date, freq, payeeID               string
+		payeeName, targetAccID, tgtPosID  string
+		catID, catName, memo              string
+		amount                            int64
 	)
 	if err := tx.QueryRow(`
 		SELECT
-			st.account_id, a.name, a.currency_code, a.on_budget,
+			st.account_id, st.position_id, a.name, COALESCE(ast.quote_currency, ''), COALESCE(pos.on_budget, 1),
 			st.date, st.frequency, st.amount, st.payee_id,
-			COALESCE(p.name, ''), COALESCE(p.target_account_id, ''),
+			COALESCE(p.name, ''), COALESCE(p.target_account_id, ''), COALESCE(p.target_position_id, ''),
 			st.category_id, COALESCE(c.name, ''), st.memo
 		FROM scheduled_transactions st
 		JOIN accounts a ON a.id = st.account_id
+		LEFT JOIN positions pos ON pos.id = st.position_id
+		LEFT JOIN assets ast ON ast.id = pos.asset_id
 		LEFT JOIN payees p ON p.id = st.payee_id
 		LEFT JOIN categories c ON c.id = st.category_id
 		WHERE st.id = ? AND st.budget_id = ?
 	`, id, budgetID).Scan(
-		&accountID, &accName, &accCur, &srcOnBudget,
+		&accountID, &posID, &accName, &accCur, &srcOnBudgetInt,
 		&date, &freq, &amount, &payeeID,
-		&payeeName, &targetAccID,
+		&payeeName, &targetAccID, &tgtPosID,
 		&catID, &catName, &memo,
 	); err != nil {
 		return nil, "", false, fmt.Errorf("scheduled transaction not found: %w", err)
+	}
+	srcOnBudget := srcOnBudgetInt != 0
+	if posID == "" {
+		if pID, _, _, _, qCur, _, ob, perr := resolveAccountPrimaryPositionTx(tx, budgetID, accountID); perr == nil {
+			posID = pID
+			if accCur == "" {
+				accCur = qCur
+			}
+			srcOnBudget = ob
+		}
 	}
 
 	nextDate, deleteAfter, err := AdvanceScheduledDate(date, freq)
@@ -333,7 +383,7 @@ func enterScheduledTxOnceTx(tx *sql.Tx, budgetID, id string) (*Transaction, stri
 
 	txID := uuid.NewString()
 	srcCatID := catID
-	var transferAccID, transferTxID, targetCurrency string
+	var transferAccID, transferPosID, transferTxID, targetCurrency string
 	var transferAmount int64
 	exchangeRate := 1.0
 	srcFXToBase := LookupRateToBaseTx(tx, accCur, baseCurrency)
@@ -344,11 +394,26 @@ func enterScheduledTxOnceTx(tx *sql.Tx, budgetID, id string) (*Transaction, stri
 	srcAmtMilli := MinorToMilli(srcAmtMinor, srcDP)
 	srcBaseMinor := ConvertMinorWithRate(srcAmtMinor, srcDP, srcFXToBase, baseDP)
 
-	// If the scheduled payee is a transfer payee referencing another account in this budget, create the paired leg cleanly.
+	// If the scheduled payee is a transfer payee referencing another account/position in this budget, create the paired leg cleanly.
 	if targetAccID != "" && targetAccID != accountID {
 		var tAccName, tCur string
 		var tOnBudget bool
-		if err := tx.QueryRow(`SELECT name, on_budget, currency_code FROM accounts WHERE id = ? AND budget_id = ?`, targetAccID, budgetID).Scan(&tAccName, &tOnBudget, &tCur); err == nil {
+		if err := tx.QueryRow(`SELECT name FROM accounts WHERE id = ? AND budget_id = ?`, targetAccID, budgetID).Scan(&tAccName); err == nil {
+			if tgtPosID == "" {
+				if tpID, _, _, _, qCur, _, ob, perr := resolveAccountPrimaryPositionTx(tx, budgetID, targetAccID); perr == nil {
+					tgtPosID = tpID
+					tCur = qCur
+					tOnBudget = ob
+				}
+			} else {
+				var tOnB int
+				_ = tx.QueryRow(`
+					SELECT COALESCE(ast.quote_currency, ''), pos.on_budget
+					FROM positions pos JOIN assets ast ON ast.id = pos.asset_id
+					WHERE pos.id = ? AND pos.budget_id = ?
+				`, tgtPosID, budgetID).Scan(&tCur, &tOnB)
+				tOnBudget = tOnB != 0
+			}
 			if tCur == "" {
 				tCur = baseCurrency
 			}
@@ -368,11 +433,13 @@ func enterScheduledTxOnceTx(tx *sql.Tx, budgetID, id string) (*Transaction, stri
 			if fxErr != nil {
 				return nil, "", false, fxErr
 			}
-			counterPayeeID, err := ensurePayeeTx(tx, budgetID, "Transfer : "+accName)
+			counterPayeeName := smartTransferPayeeNameTx(tx, budgetID, accountID, accName, accCur)
+			counterPayeeID, err := ensurePositionTransferPayeeTx(tx, budgetID, accountID, posID, counterPayeeName)
 			if err != nil {
 				return nil, "", false, err
 			}
 			transferAccID = targetAccID
+			transferPosID = tgtPosID
 			transferTxID = uuid.NewString()
 			targetCurrency = tCur
 			exchangeRate = sRate
@@ -385,10 +452,12 @@ func enterScheduledTxOnceTx(tx *sql.Tx, budgetID, id string) (*Transaction, stri
 
 			if _, err := tx.Exec(`
 				INSERT INTO transactions (
-					id, budget_id, account_id, date, amount, amount_minor, decimal_places, base_amount_minor, base_decimal_places,
-					payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_transaction_id, exchange_rate, fx_rate
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Uncleared', '', ?, ?, ?, ?)
-			`, transferTxID, budgetID, targetAccID, date, cAmtMilli, cAmtMinor, targetDP, cBaseMinor, baseDP, counterPayeeID, counterCatID, memo, accountID, txID, cRate, counterFXToBase); err != nil {
+					id, budget_id, account_id, position_id, date, amount, amount_minor, decimal_places,
+					quantity_scaled, unit_price_micros, base_amount_minor, base_decimal_places,
+					payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_position_id, transfer_transaction_id,
+					exchange_rate, fx_rate
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1000000, ?, ?, ?, ?, ?, 'Uncleared', '', ?, ?, ?, ?, ?)
+			`, transferTxID, budgetID, targetAccID, tgtPosID, date, cAmtMilli, cAmtMinor, targetDP, cAmtMinor, cBaseMinor, baseDP, counterPayeeID, counterCatID, memo, accountID, posID, txID, cRate, counterFXToBase); err != nil {
 				return nil, "", false, err
 			}
 		}
@@ -396,10 +465,12 @@ func enterScheduledTxOnceTx(tx *sql.Tx, budgetID, id string) (*Transaction, stri
 
 	if _, err := tx.Exec(`
 		INSERT INTO transactions (
-			id, budget_id, account_id, date, amount, amount_minor, decimal_places, base_amount_minor, base_decimal_places,
-			payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_transaction_id, exchange_rate, fx_rate
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Uncleared', '', ?, ?, ?, ?)
-	`, txID, budgetID, accountID, date, srcAmtMilli, srcAmtMinor, srcDP, srcBaseMinor, baseDP, payeeID, srcCatID, memo, transferAccID, transferTxID, exchangeRate, srcFXToBase); err != nil {
+			id, budget_id, account_id, position_id, date, amount, amount_minor, decimal_places,
+			quantity_scaled, unit_price_micros, base_amount_minor, base_decimal_places,
+			payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_position_id, transfer_transaction_id,
+			exchange_rate, fx_rate
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1000000, ?, ?, ?, ?, ?, 'Uncleared', '', ?, ?, ?, ?, ?)
+	`, txID, budgetID, accountID, posID, date, srcAmtMilli, srcAmtMinor, srcDP, srcAmtMinor, srcBaseMinor, baseDP, payeeID, srcCatID, memo, transferAccID, transferPosID, transferTxID, exchangeRate, srcFXToBase); err != nil {
 		return nil, "", false, err
 	}
 
@@ -414,29 +485,31 @@ func enterScheduledTxOnceTx(tx *sql.Tx, budgetID, id string) (*Transaction, stri
 	}
 
 	return &Transaction{
-		ID:                txID,
-		BudgetID:          budgetID,
-		AccountID:         accountID,
-		AccountName:       accName,
-		AccountCurrency:   accCur,
-		Date:              date,
-		Amount:            srcAmtMilli,
-		AmountMinor:       srcAmtMinor,
-		DecimalPlaces:     srcDP,
-		BaseAmountMinor:   srcBaseMinor,
-		BaseDecimalPlaces: baseDP,
-		PayeeID:           payeeID,
-		PayeeName:         payeeName,
-		CategoryID:        srcCatID,
-		CategoryName:      resolveSpecialCategoryName(srcCatID, catName),
-		Memo:              memo,
-		Cleared:           "Uncleared",
-		TransferAccountID: transferAccID,
-		TransferTxID:      transferTxID,
-		TransferCurrency:  targetCurrency,
-		ExchangeRate:      exchangeRate,
-		FXRate:            srcFXToBase,
-		TransferAmount:    transferAmount,
+		ID:                 txID,
+		BudgetID:           budgetID,
+		AccountID:          accountID,
+		PositionID:         posID,
+		AccountName:        accName,
+		AccountCurrency:    accCur,
+		Date:               date,
+		Amount:             srcAmtMilli,
+		AmountMinor:        srcAmtMinor,
+		DecimalPlaces:      srcDP,
+		BaseAmountMinor:    srcBaseMinor,
+		BaseDecimalPlaces:  baseDP,
+		PayeeID:            payeeID,
+		PayeeName:          payeeName,
+		CategoryID:         srcCatID,
+		CategoryName:       resolveSpecialCategoryName(srcCatID, catName),
+		Memo:               memo,
+		Cleared:            "Uncleared",
+		TransferAccountID:  transferAccID,
+		TransferPositionID: transferPosID,
+		TransferTxID:       transferTxID,
+		TransferCurrency:   targetCurrency,
+		ExchangeRate:       exchangeRate,
+		FXRate:             srcFXToBase,
+		TransferAmount:     transferAmount,
 	}, nextDate, deleteAfter, nil
 }
 

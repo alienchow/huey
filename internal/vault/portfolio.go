@@ -129,7 +129,12 @@ func (v *Vault) SaveInvestmentHolding(
 	})
 }
 
-// SaveInvestmentHoldingReq creates or updates an investment holding with a mutually exclusive valuation mode.
+// SaveInvestmentHoldingReq is the Schema v18 compatibility shim for the legacy holdings editor. Positions ARE the
+// holdings, so it maps each legacy valuation mode onto the unified ledger:
+//   - category_available: links the category to the asset class (categories.allocation_asset_class_id);
+//   - account_balance: includes the account's primary cash position in the allocation (with class override);
+//   - manual / live_ticker / price_plugin: upserts a shared security Asset and its (account, asset) Position,
+//     posting a single 1-leg units adjustment so the position holds exactly req.Units.
 func (v *Vault) SaveInvestmentHoldingReq(req SaveInvestmentHoldingRequest) (*InvestmentHolding, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -171,8 +176,17 @@ func (v *Vault) SaveInvestmentHoldingReq(req SaveInvestmentHoldingRequest) (*Inv
 	if req.ValueMinor < 0 && mode != ValuationManual {
 		return nil, fmt.Errorf("valueMinor must be >= 0")
 	}
-	if req.ValueMinor > MaxMonetaryMilliunits {
+	if req.ValueMinor > MaxMonetaryMilliunits || req.ValueMinor < -MaxMonetaryMilliunits {
 		return nil, fmt.Errorf("valueMinor exceeds maximum allowed range")
+	}
+	if paramsJSON != "" {
+		if len(paramsJSON) > 4096 {
+			return nil, fmt.Errorf("priceParamsJson exceeds 4096 bytes")
+		}
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(paramsJSON), &obj); err != nil {
+			return nil, fmt.Errorf("priceParamsJson must be a JSON object: %w", err)
+		}
 	}
 
 	tx, err := v.db.Begin()
@@ -189,23 +203,87 @@ func (v *Vault) SaveInvestmentHoldingReq(req SaveInvestmentHoldingRequest) (*Inv
 		baseCurrency = "USD"
 	}
 	baseDP := CurrencyDecimalPlaces(baseCurrency)
-
 	var clsName, clsColor, clsKind string
 	if err := tx.QueryRow(`SELECT name, color, asset_kind FROM asset_classes WHERE id = ? AND budget_id = ?`, assetClassID, budgetID).Scan(&clsName, &clsColor, &clsKind); err != nil {
 		return nil, fmt.Errorf("asset class not found: %w", err)
 	}
+	out := &InvestmentHolding{
+		BudgetID: budgetID, AssetClassID: assetClassID, AssetClassName: clsName, AssetClassColor: clsColor,
+		AssetClassKind: clsKind, Notes: notes, ValuationMode: mode, BaseDecimalPlaces: baseDP,
+	}
 
-	// Mode-specific validation & normalization.
 	switch mode {
-	case ValuationAccountBalance:
-		if accountID == "" {
-			return nil, fmt.Errorf("accountId is required for account_balance valuation")
-		}
 	case ValuationCategoryAvailable:
 		if categoryID == "" {
 			return nil, fmt.Errorf("categoryId is required for category_available valuation")
 		}
-		accountID = "" // a budget reserve is not tied to an account
+		var catName, existingClassID string
+		if err := tx.QueryRow(`SELECT name, allocation_asset_class_id FROM categories WHERE id = ? AND budget_id = ?`, categoryID, budgetID).Scan(&catName, &existingClassID); err != nil {
+			return nil, fmt.Errorf("category not found in budget")
+		}
+		if id == "" && existingClassID != "" {
+			return nil, fmt.Errorf("category %q is already mapped to an asset class", catName)
+		}
+		if oldCat, ok := strings.CutPrefix(id, "category:"); ok && oldCat != categoryID {
+			if _, err := tx.Exec(`UPDATE categories SET allocation_asset_class_id = '' WHERE id = ? AND budget_id = ?`, oldCat, budgetID); err != nil {
+				return nil, err
+			}
+		}
+		if _, err := tx.Exec(`UPDATE categories SET allocation_asset_class_id = ? WHERE id = ? AND budget_id = ?`, assetClassID, categoryID, budgetID); err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		out.ID = "category:" + categoryID
+		out.Name, out.CategoryID, out.CategoryName = catName, categoryID, catName
+		out.CurrencyCode, out.DecimalPlaces, out.FXRate = baseCurrency, baseDP, 1.0
+		return out, nil
+
+	case ValuationAccountBalance:
+		if accountID == "" {
+			return nil, fmt.Errorf("accountId is required for account_balance valuation")
+		}
+		var accName string
+		if err := tx.QueryRow(`SELECT name FROM accounts WHERE id = ? AND budget_id = ?`, accountID, budgetID).Scan(&accName); err != nil {
+			return nil, fmt.Errorf("account not found: %w", err)
+		}
+		posID, _, code, kind, quoteCur, prec, _, perr := resolveAccountPrimaryPositionTx(tx, budgetID, accountID)
+		if perr != nil || kind != AssetKindCash {
+			return nil, fmt.Errorf("account %q has no cash position", accName)
+		}
+		var defClass string
+		_ = tx.QueryRow(`SELECT ast.asset_class_id FROM positions p JOIN assets ast ON ast.id = p.asset_id WHERE p.id = ?`, posID).Scan(&defClass)
+		override := assetClassID
+		if override == defClass {
+			override = ""
+		}
+		if _, err := tx.Exec(`UPDATE positions SET in_allocation = 1, asset_class_override_id = ? WHERE id = ?`, override, posID); err != nil {
+			return nil, err
+		}
+		var qty int64
+		_ = tx.QueryRow(`SELECT COALESCE(SUM(quantity_scaled), 0) FROM transactions WHERE budget_id = ? AND position_id = ?`, budgetID, posID).Scan(&qty)
+		rates, err := LoadFXRatesMap(tx, baseCurrency)
+		if err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		if quoteCur == "" {
+			quoteCur = baseCurrency
+		}
+		qDP := CurrencyDecimalPlaces(quoteCur)
+		out.ID, out.AccountID, out.AccountName, out.Name = posID, accountID, accName, accName+" · "+code
+		out.CurrencyCode, out.DecimalPlaces, out.UseAccountBalance = quoteCur, qDP, true
+		out.ValueMinor = positionMarketValueQuoteMinor(AssetKindCash, qty, prec, 1_000_000, qDP)
+		out.FXRate = liveRateForCurrency(rates, quoteCur, baseCurrency)
+		out.BaseValueMinor = ConvertMinorWithRate(out.ValueMinor, qDP, out.FXRate, baseDP)
+		return out, nil
+	}
+
+	// manual | live_ticker | price_plugin -> security Asset + Position.
+	switch mode {
 	case ValuationLiveTicker:
 		if ticker == "" {
 			return nil, fmt.Errorf("ticker is required for live_ticker valuation")
@@ -220,174 +298,241 @@ func (v *Vault) SaveInvestmentHoldingReq(req SaveInvestmentHoldingRequest) (*Inv
 		}
 	}
 	if mode != ValuationPricePlugin {
-		pluginID = ""
-		if mode != ValuationPricePlugin {
-			paramsJSON = ""
-		}
-	}
-	if mode != ValuationCategoryAvailable {
-		categoryID = ""
-	}
-	if paramsJSON != "" {
-		if len(paramsJSON) > 4096 {
-			return nil, fmt.Errorf("priceParamsJson exceeds 4096 bytes")
-		}
-		var obj map[string]any
-		if err := json.Unmarshal([]byte(paramsJSON), &obj); err != nil {
-			return nil, fmt.Errorf("priceParamsJson must be a JSON object: %w", err)
-		}
+		pluginID, paramsJSON = "", ""
 	}
 
-	var accName, accCur string
+	// Editing an existing holding: resolve its position and keep it on the same account.
+	existingAssetID := ""
+	if id != "" {
+		var posAccID, posKind string
+		if err := tx.QueryRow(`
+			SELECT p.account_id, p.asset_id, ast.kind FROM positions p JOIN assets ast ON ast.id = p.asset_id
+			WHERE p.id = ? AND p.budget_id = ?
+		`, id, budgetID).Scan(&posAccID, &existingAssetID, &posKind); err != nil || posKind != AssetKindSecurity {
+			return nil, fmt.Errorf("investment holding not found")
+		}
+		accountID = posAccID
+	}
+
+	var accName string
 	if accountID != "" {
-		if err := tx.QueryRow(`SELECT name, currency_code FROM accounts WHERE id = ? AND budget_id = ?`, accountID, budgetID).Scan(&accName, &accCur); err != nil {
+		if err := tx.QueryRow(`SELECT name FROM accounts WHERE id = ? AND budget_id = ?`, accountID, budgetID).Scan(&accName); err != nil {
 			return nil, fmt.Errorf("account not found: %w", err)
 		}
-		if accCur == "" {
-			accCur = baseCurrency
-		}
-		// account_balance is mutually exclusive with every other holding on the same account.
-		rows, err := tx.Query(`SELECT valuation_mode FROM investment_holdings WHERE budget_id = ? AND account_id = ? AND id != ?`, budgetID, accountID, id)
-		if err != nil {
-			return nil, err
-		}
-		others := 0
-		othersHaveBalance := false
-		for rows.Next() {
-			var m string
-			if err := rows.Scan(&m); err != nil {
-				rows.Close()
+	} else {
+		accName = "Unassigned Holdings"
+		if err := tx.QueryRow(`SELECT id FROM accounts WHERE budget_id = ? AND name = ? ORDER BY sortable_index ASC LIMIT 1`, budgetID, accName).Scan(&accountID); err != nil {
+			accountID = uuid.NewString()
+			var maxSort int64
+			_ = tx.QueryRow(`SELECT COALESCE(MAX(sortable_index), 0) FROM accounts WHERE budget_id = ?`, budgetID).Scan(&maxSort)
+			if _, err := tx.Exec(`
+				INSERT INTO accounts (id, budget_id, name, account_type, hidden, sortable_index, note)
+				VALUES (?, ?, ?, 'InvestmentAccount', 0, ?, '')
+			`, accountID, budgetID, accName, maxSort+1000); err != nil {
 				return nil, err
 			}
-			others++
-			if m == ValuationAccountBalance {
-				othersHaveBalance = true
-			}
-		}
-		rows.Close()
-		if mode == ValuationAccountBalance && others > 0 {
-			return nil, fmt.Errorf("account %q already has other holdings; an Account Balance holding must be the only holding on its account", accName)
-		}
-		if mode != ValuationAccountBalance && othersHaveBalance {
-			return nil, fmt.Errorf("account %q is valued by an Account Balance holding; remove it before adding other holdings", accName)
 		}
 	}
 
-	var catName string
-	if mode == ValuationCategoryAvailable {
-		if err := tx.QueryRow(`SELECT name FROM categories WHERE id = ? AND budget_id = ?`, categoryID, budgetID).Scan(&catName); err != nil {
-			return nil, fmt.Errorf("category not found in budget")
-		}
-		var dup string
-		if err := tx.QueryRow(`SELECT id FROM investment_holdings WHERE budget_id = ? AND category_id = ? AND id != ?`, budgetID, categoryID, id).Scan(&dup); err == nil {
-			return nil, fmt.Errorf("category %q is already mapped to another holding", catName)
+	if currencyCode == "" {
+		if _, _, _, _, accCur, _, _, perr := resolveAccountPrimaryPositionTx(tx, budgetID, accountID); perr == nil && accCur != "" {
+			currencyCode = accCur
+		} else {
+			currencyCode = baseCurrency
 		}
 	}
-
-	// Currency resolution.
-	switch mode {
-	case ValuationAccountBalance:
-		currencyCode = accCur
-	case ValuationCategoryAvailable:
-		currencyCode = baseCurrency
-	default:
-		if currencyCode == "" {
-			if accCur != "" {
-				currencyCode = accCur
-			} else {
-				currencyCode = baseCurrency
-			}
-		}
-		currencyCode, err = NormalizeCurrencyCode(currencyCode)
-		if err != nil {
-			return nil, err
-		}
-	}
-	dp := CurrencyDecimalPlaces(currencyCode)
-
-	// Price & value normalization.
-	micros := req.UnitPriceMicros
-	if micros == 0 && req.UnitPriceMinor > 0 {
-		micros = microsFromMinor(req.UnitPriceMinor, dp)
-	}
-	storedVal := req.ValueMinor
-	storedUnits := units
-	switch mode {
-	case ValuationAccountBalance, ValuationCategoryAvailable:
-		storedVal, storedUnits, micros = 0, 0, 0
-	default:
-		storedVal = calcHoldingValueMinor(storedUnits, micros, dp, storedVal)
-		if storedVal < 0 {
-			storedVal = 0
-		}
+	currencyCode, err = NormalizeCurrencyCode(currencyCode)
+	if err != nil {
+		return nil, err
 	}
 	if err := EnsureFXRateTx(tx, currencyCode, baseCurrency); err != nil {
 		return nil, err
 	}
-	useAccInt := 0
-	if mode == ValuationAccountBalance {
-		useAccInt = 1
-	}
-	storedUnitPriceMinor := minorFromMicros(micros, dp)
+	dp := CurrencyDecimalPlaces(currencyCode)
 
-	var priceUpdatedAt, priceError string
-	if id == "" {
-		id = uuid.NewString()
+	micros := req.UnitPriceMicros
+	if micros == 0 && req.UnitPriceMinor > 0 {
+		micros = microsFromMinor(req.UnitPriceMinor, dp)
+	}
+	const secPrec = 6
+	targetUnits := units
+	if targetUnits == 0 && req.ValueMinor != 0 {
+		// Value-only manual holding: 1.000000 unit priced at valueMinor so units x price == valueMinor exactly.
+		targetUnits = 1
+		micros = microsFromMinor(req.ValueMinor, dp)
+	}
+
+	// Resolve or create the shared security Asset (reusing an existing asset only if accountID does not already hold it).
+	assetID := existingAssetID
+	if assetID == "" {
+		var found string
+		if ticker != "" {
+			_ = tx.QueryRow(`
+				SELECT a.id FROM assets a
+				WHERE a.budget_id = ? AND a.kind = 'security' AND upper(a.ticker) = upper(?) AND upper(a.quote_currency) = ?
+				  AND NOT EXISTS (SELECT 1 FROM positions p WHERE p.account_id = ? AND p.asset_id = a.id)
+				ORDER BY a.id LIMIT 1
+			`, budgetID, ticker, currencyCode, accountID).Scan(&found)
+		}
+		if found == "" {
+			_ = tx.QueryRow(`
+				SELECT a.id FROM assets a
+				WHERE a.budget_id = ? AND a.kind = 'security' AND lower(a.name) = lower(?) AND upper(a.quote_currency) = ?
+				  AND NOT EXISTS (SELECT 1 FROM positions p WHERE p.account_id = ? AND p.asset_id = a.id)
+				ORDER BY a.id LIMIT 1
+			`, budgetID, name, currencyCode, accountID).Scan(&found)
+		}
+		assetID = found
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	if assetID == "" {
+		baseCode := sanitizeAssetCode(ticker)
+		if ticker == "" {
+			baseCode = sanitizeAssetCode(name)
+		}
+		code := baseCode
+		for suffix := 2; ; suffix++ {
+			var cnt int
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM assets WHERE budget_id = ? AND upper(code) = ?`, budgetID, strings.ToUpper(code)).Scan(&cnt)
+			if cnt == 0 {
+				break
+			}
+			code = fmt.Sprintf("%s-%d", baseCode, suffix)
+		}
+		assetID = uuid.NewString()
 		if _, err := tx.Exec(`
-			INSERT INTO investment_holdings (
-				id, budget_id, account_id, name, ticker, asset_class_id, currency_code,
-				value_minor, decimal_places, units, unit_price_minor, use_account_balance, notes,
-				valuation_mode, unit_price_micros, price_plugin_id, price_params_json, category_id
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, id, budgetID, accountID, name, ticker, assetClassID, currencyCode, storedVal, dp, storedUnits, storedUnitPriceMinor, useAccInt, notes,
-			mode, micros, pluginID, paramsJSON, categoryID); err != nil {
+			INSERT INTO assets (
+				id, budget_id, code, name, kind, quote_currency, precision, asset_class_id,
+				ticker, valuation_mode, unit_price_micros, price_plugin_id, price_params_json,
+				price_updated_at, price_error, notes
+			) VALUES (?, ?, ?, ?, 'security', ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?)
+		`, assetID, budgetID, code, name, currencyCode, secPrec, assetClassID, ticker, mode, micros, pluginID, paramsJSON, notes); err != nil {
 			return nil, err
 		}
 	} else {
 		var prevMode, prevTicker, prevPlugin, prevParams string
-		if err := tx.QueryRow(`SELECT valuation_mode, ticker, price_plugin_id, price_params_json, price_updated_at, price_error FROM investment_holdings WHERE id = ? AND budget_id = ?`, id, budgetID).
-			Scan(&prevMode, &prevTicker, &prevPlugin, &prevParams, &priceUpdatedAt, &priceError); err != nil {
-			return nil, fmt.Errorf("investment holding not found")
+		var prevMicros int64
+		if err := tx.QueryRow(`SELECT valuation_mode, ticker, price_plugin_id, price_params_json, unit_price_micros FROM assets WHERE id = ?`, assetID).
+			Scan(&prevMode, &prevTicker, &prevPlugin, &prevParams, &prevMicros); err != nil {
+			return nil, err
 		}
-		if prevMode != mode || prevTicker != ticker || prevPlugin != pluginID || prevParams != paramsJSON {
-			priceUpdatedAt, priceError = "", ""
+		if micros == 0 {
+			micros = prevMicros
 		}
+		resetPrice := prevMode != mode || prevTicker != ticker || prevPlugin != pluginID || prevParams != paramsJSON
+		q := `UPDATE assets SET name = ?, ticker = ?, asset_class_id = ?, quote_currency = ?, valuation_mode = ?,
+		             unit_price_micros = ?, price_plugin_id = ?, price_params_json = ?, notes = ?`
+		if resetPrice {
+			q += `, price_updated_at = '', price_error = ''`
+		}
+		if _, err := tx.Exec(q+` WHERE id = ?`, name, ticker, assetClassID, currencyCode, mode, micros, pluginID, paramsJSON, notes, assetID); err != nil {
+			return nil, err
+		}
+	}
+	var prec int
+	var priceUpdatedAt, priceError string
+	if err := tx.QueryRow(`SELECT precision, price_updated_at, price_error FROM assets WHERE id = ?`, assetID).Scan(&prec, &priceUpdatedAt, &priceError); err != nil {
+		return nil, err
+	}
+	if micros > 0 {
 		if _, err := tx.Exec(`
-			UPDATE investment_holdings
-			SET account_id = ?, name = ?, ticker = ?, asset_class_id = ?, currency_code = ?,
-			    value_minor = ?, decimal_places = ?, units = ?, unit_price_minor = ?, use_account_balance = ?, notes = ?,
-			    valuation_mode = ?, unit_price_micros = ?, price_plugin_id = ?, price_params_json = ?, category_id = ?,
-			    price_updated_at = ?, price_error = ?
-			WHERE id = ? AND budget_id = ?
-		`, accountID, name, ticker, assetClassID, currencyCode, storedVal, dp, storedUnits, storedUnitPriceMinor, useAccInt, notes,
-			mode, micros, pluginID, paramsJSON, categoryID, priceUpdatedAt, priceError, id, budgetID); err != nil {
+			INSERT OR REPLACE INTO asset_prices (asset_id, date, price_micros, rate, quote_currency, source, updated_at)
+			VALUES (?, ?, ?, 0, ?, 'manual', ?)
+		`, assetID, time.Now().Format("2006-01-02"), micros, currencyCode, now); err != nil {
 			return nil, err
 		}
 	}
 
+	// Resolve or create the (account, asset) Position.
+	posID := id
+	if posID == "" {
+		if err := tx.QueryRow(`SELECT id FROM positions WHERE account_id = ? AND asset_id = ?`, accountID, assetID).Scan(&posID); err != nil {
+			posID = uuid.NewString()
+			var sortIdx int64
+			_ = tx.QueryRow(`SELECT COALESCE(MAX(sortable_index), -1) + 1 FROM positions WHERE account_id = ?`, accountID).Scan(&sortIdx)
+			if _, err := tx.Exec(`
+				INSERT INTO positions (id, budget_id, account_id, asset_id, on_budget, in_allocation, asset_class_override_id, hidden, sortable_index, note)
+				VALUES (?, ?, ?, ?, 0, 1, '', 0, ?, ?)
+			`, posID, budgetID, accountID, assetID, sortIdx, notes); err != nil {
+				return nil, err
+			}
+			if err := syncAccountTransferPayeeNamesTx(tx, budgetID, accountID, accName); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if _, err := tx.Exec(`UPDATE positions SET in_allocation = 1, asset_class_override_id = '' WHERE id = ?`, posID); err != nil {
+		return nil, err
+	}
+	// Legacy "holdings_valued" default: once an account carries holdings, its cash is excluded from the allocation
+	// unless the account opted into "ledger_remainder" via SetAccountAllocationMode afterwards.
+	if id == "" {
+		if _, err := tx.Exec(`
+			UPDATE positions SET in_allocation = 0
+			WHERE budget_id = ? AND account_id = ? AND on_budget = 0
+			  AND asset_id IN (SELECT id FROM assets WHERE budget_id = ? AND kind = 'cash')
+			  AND NOT EXISTS (SELECT 1 FROM positions p2 JOIN assets a2 ON a2.id = p2.asset_id
+			                  WHERE p2.account_id = positions.account_id AND a2.kind = 'security' AND p2.id != ?)
+		`, budgetID, accountID, budgetID, posID); err != nil {
+			return nil, err
+		}
+	}
+
+	// Post one 1-leg units adjustment so the position holds exactly targetUnits.
 	rates, err := LoadFXRatesMap(tx, baseCurrency)
 	if err != nil {
 		return nil, err
+	}
+	fx := liveRateForCurrency(rates, currencyCode, baseCurrency)
+	targetQty := int64(math.RoundToEven(targetUnits * assetScaleFactor(prec)))
+	var curQty int64
+	var onBInt int
+	_ = tx.QueryRow(`SELECT COALESCE(SUM(quantity_scaled), 0) FROM transactions WHERE budget_id = ? AND position_id = ?`, budgetID, posID).Scan(&curQty)
+	_ = tx.QueryRow(`SELECT on_budget FROM positions WHERE id = ?`, posID).Scan(&onBInt)
+	if delta := targetQty - curQty; delta != 0 {
+		quoteMinor := positionMarketValueQuoteMinor(AssetKindSecurity, delta, prec, micros, dp)
+		baseMinor := ConvertMinorWithRate(quoteMinor, dp, fx, baseDP)
+		catID := ""
+		if onBInt != 0 {
+			catID = CatImmediateIncome
+		}
+		payeeID, err := ensurePayeeTx(tx, budgetID, "Reconciliation Balance Adjustment")
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(`
+			INSERT INTO transactions (
+				id, budget_id, account_id, position_id, date,
+				amount, amount_minor, decimal_places, quantity_scaled, unit_price_micros,
+				base_amount_minor, base_decimal_places, payee_id, category_id, memo,
+				cleared, flag, transfer_account_id, transfer_position_id, transfer_transaction_id,
+				exchange_rate, fx_rate, external_id, matched_tx_id
+			) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, 'Holding units adjustment', 'Cleared', '', '', '', '', 1.0, ?, '', '')
+		`, uuid.NewString(), budgetID, accountID, posID, time.Now().Format("2006-01-02"),
+			prec, delta, micros, baseMinor, baseDP, payeeID, catID, fx); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 
-	effectiveVal := storedVal
-	fxRate := liveRateForCurrency(rates, currencyCode, baseCurrency)
-	baseVal := ConvertMinorWithRate(effectiveVal, dp, fxRate, baseDP)
-	return &InvestmentHolding{
-		ID: id, BudgetID: budgetID, AccountID: accountID, AccountName: accName, Name: name, Ticker: ticker,
-		AssetClassID: assetClassID, AssetClassName: clsName, AssetClassColor: clsColor, AssetClassKind: clsKind,
-		CurrencyCode: currencyCode, ValueMinor: effectiveVal, DecimalPlaces: dp, Units: storedUnits,
-		UnitPriceMinor: storedUnitPriceMinor, BaseValueMinor: baseVal, BaseDecimalPlaces: baseDP, FXRate: fxRate,
-		UseAccountBalance: mode == ValuationAccountBalance, Notes: notes,
-		ValuationMode: mode, UnitPriceMicros: micros, PricePluginID: pluginID, PriceParamsJSON: paramsJSON,
-		CategoryID: categoryID, CategoryName: catName, PriceUpdatedAt: priceUpdatedAt, PriceError: priceError,
-	}, nil
+	out.ID, out.AccountID, out.AccountName, out.Name, out.Ticker = posID, accountID, accName, name, ticker
+	out.CurrencyCode, out.DecimalPlaces = currencyCode, dp
+	out.Units = float64(targetQty) / assetScaleFactor(prec)
+	out.UnitPriceMicros = micros
+	out.UnitPriceMinor = minorFromMicros(micros, dp)
+	out.ValueMinor = positionMarketValueQuoteMinor(AssetKindSecurity, targetQty, prec, micros, dp)
+	out.FXRate = fx
+	out.BaseValueMinor = ConvertMinorWithRate(out.ValueMinor, dp, fx, baseDP)
+	out.PricePluginID, out.PriceParamsJSON = pluginID, paramsJSON
+	out.PriceUpdatedAt, out.PriceError = priceUpdatedAt, priceError
+	return out, nil
 }
 
-// SetAccountAllocationMode sets an account's allocation mode (holdings_valued | ledger_remainder).
+// SetAccountAllocationMode is the Schema v18 compatibility shim for the retired per-account allocation mode:
+// "ledger_remainder" includes the account's cash positions (uninvested cash) in the allocation, while
+// "holdings_valued" excludes them so only the account's security positions count.
 func (v *Vault) SetAccountAllocationMode(budgetID, accountID, mode string) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -398,14 +543,21 @@ func (v *Vault) SetAccountAllocationMode(budgetID, accountID, mode string) error
 	if m != AllocModeHoldingsValued && m != AllocModeLedgerRemainder {
 		return fmt.Errorf("invalid allocation mode %q (expected holdings_valued or ledger_remainder)", mode)
 	}
-	res, err := v.db.Exec(`UPDATE accounts SET allocation_mode = ? WHERE id = ? AND budget_id = ?`, m, strings.TrimSpace(accountID), strings.TrimSpace(budgetID))
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	budgetID, accountID = strings.TrimSpace(budgetID), strings.TrimSpace(accountID)
+	var one int
+	if err := v.db.QueryRow(`SELECT 1 FROM accounts WHERE id = ? AND budget_id = ?`, accountID, budgetID).Scan(&one); err != nil {
 		return fmt.Errorf("account not found")
 	}
-	return nil
+	inAlloc := 0
+	if m == AllocModeLedgerRemainder {
+		inAlloc = 1
+	}
+	_, err := v.db.Exec(`
+		UPDATE positions SET in_allocation = ?
+		WHERE budget_id = ? AND account_id = ?
+		  AND asset_id IN (SELECT id FROM assets WHERE budget_id = ? AND kind = 'cash')
+	`, inAlloc, budgetID, accountID, budgetID)
+	return err
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -498,11 +650,11 @@ func (v *Vault) DeletePriceFetcher(budgetID, id string) error {
 		return fmt.Errorf("budgetId and id are required")
 	}
 	var n int
-	if err := v.db.QueryRow(`SELECT COUNT(*) FROM investment_holdings WHERE budget_id = ? AND price_plugin_id = ?`, budgetID, id).Scan(&n); err != nil {
+	if err := v.db.QueryRow(`SELECT COUNT(*) FROM assets WHERE budget_id = ? AND price_plugin_id = ?`, budgetID, id).Scan(&n); err != nil {
 		return err
 	}
 	if n > 0 {
-		return fmt.Errorf("cannot delete price fetcher: %d holding(s) still use it", n)
+		return fmt.Errorf("cannot delete price fetcher: %d asset(s) still use it", n)
 	}
 	res, err := v.db.Exec(`DELETE FROM price_fetchers WHERE id = ? AND budget_id = ?`, id, budgetID)
 	if err != nil {
@@ -550,122 +702,16 @@ func parsePriceParams(paramsJSON string) (map[string]any, error) {
 	return obj, nil
 }
 
-// ---------------------------------------------------------------------------------------------
-// Real-time account market value (Net Worth)
-// ---------------------------------------------------------------------------------------------
-
-type accountMV struct {
-	nativeMinor int64
-	baseMinor   int64
-}
-
-// loadAccountMarketValues computes market value for open, off-budget, Holdings-Valued accounts whose holdings
-// are priced (manual / live_ticker / price_plugin). On-budget accounts and accounts valued by an Account
-// Balance or Budget Category holding are never overridden. Lock-free: callers supply a querier.
-func loadAccountMarketValues(q sqlQuerier, budgetID, baseCurrency string, baseDP int, rates map[string]float64) (map[string]accountMV, error) {
-	rows, err := q.Query(`
-		SELECT h.account_id, h.currency_code, h.value_minor, h.units, h.unit_price_micros, h.valuation_mode,
-		       a.currency_code
-		FROM investment_holdings h
-		JOIN accounts a ON a.id = h.account_id AND a.budget_id = h.budget_id
-		WHERE h.budget_id = ? AND h.account_id != '' AND a.on_budget = 0 AND a.hidden = 0
-		  AND a.allocation_mode = 'holdings_valued'
-	`, budgetID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	type agg struct {
-		native, base int64
-		priced       int
-		disqualified bool
-	}
-	accs := make(map[string]*agg)
-	for rows.Next() {
-		var accID, hCur, mode, accCur string
-		var valMinor, micros int64
-		var units float64
-		if err := rows.Scan(&accID, &hCur, &valMinor, &units, &micros, &mode, &accCur); err != nil {
-			return nil, err
-		}
-		a := accs[accID]
-		if a == nil {
-			a = &agg{}
-			accs[accID] = a
-		}
-		if mode == ValuationAccountBalance || mode == ValuationCategoryAvailable {
-			a.disqualified = true
-			continue
-		}
-		if (mode == ValuationLiveTicker || mode == ValuationPricePlugin) && micros == 0 && valMinor == 0 {
-			// Unpriced live/plugin holding on this account: fall back to ledger balance until all
-			// live/plugin holdings have an initial price so Net Worth never drops prematurely.
-			a.disqualified = true
-			continue
-		}
-		if hCur == "" {
-			hCur = accCur
-		}
-		if accCur == "" {
-			accCur = baseCurrency
-		}
-		hdp := CurrencyDecimalPlaces(hCur)
-		hv := calcHoldingValueMinor(units, micros, hdp, valMinor)
-		hFX := liveRateForCurrency(rates, hCur, baseCurrency)
-		a.base += ConvertMinorWithRate(hv, hdp, hFX, baseDP)
-		if strings.EqualFold(hCur, accCur) {
-			a.native += hv
-		} else {
-			accFX := liveRateForCurrency(rates, accCur, baseCurrency)
-			if accFX > 0 {
-				a.native += ConvertMinorWithRate(hv, hdp, hFX/accFX, CurrencyDecimalPlaces(accCur))
-			}
-		}
-		a.priced++
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	out := make(map[string]accountMV, len(accs))
-	for id, a := range accs {
-		if a.disqualified || a.priced == 0 || a.base <= 0 {
-			continue
-		}
-		out[id] = accountMV{nativeMinor: a.native, baseMinor: a.base}
-	}
-	return out, nil
-}
-
-// applyMarketValueAdjustment returns the net-worth delta (market value base − live ledger base) across qualifying accounts.
-func applyMarketValueAdjustment(mv map[string]accountMV, ledgerLiveBase map[string]int64) int64 {
-	var adj int64
-	for id, m := range mv {
-		adj += m.baseMinor - ledgerLiveBase[id]
-	}
-	return adj
-}
-
-// reconcileCategoryHoldingsTx keeps Budget Category -> Cash holdings consistent when a category is deleted
-// (target == "": holding is removed) or merged (re-pointed to target, or dropped when target already has one).
+// reconcileCategoryHoldingsTx keeps Budget Category -> Asset Class links consistent when a category is deleted
+// (target == "": the link disappears with the category) or merged (the link moves to target unless target has one).
 func reconcileCategoryHoldingsTx(tx *sql.Tx, budgetID, source, target string) error {
-	var srcID string
-	err := tx.QueryRow(`SELECT id FROM investment_holdings WHERE budget_id = ? AND category_id = ?`, budgetID, source).Scan(&srcID)
-	if err == sql.ErrNoRows {
+	if target == "" {
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	if target != "" {
-		var tgtID string
-		if e := tx.QueryRow(`SELECT id FROM investment_holdings WHERE budget_id = ? AND category_id = ?`, budgetID, target).Scan(&tgtID); e == sql.ErrNoRows {
-			_, err = tx.Exec(`UPDATE investment_holdings SET category_id = ? WHERE id = ?`, target, srcID)
-			return err
-		} else if e != nil {
-			return e
-		}
-	}
-	_, err = tx.Exec(`DELETE FROM investment_holdings WHERE id = ?`, srcID)
+	_, err := tx.Exec(`
+		UPDATE categories
+		SET allocation_asset_class_id = (SELECT c2.allocation_asset_class_id FROM categories c2 WHERE c2.id = ? AND c2.budget_id = ?)
+		WHERE id = ? AND budget_id = ? AND allocation_asset_class_id = ''
+	`, source, budgetID, target, budgetID)
 	return err
 }

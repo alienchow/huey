@@ -117,6 +117,11 @@ tasks:
     cmds:
       - wails generate module
 
+  sqlc:gen:
+    desc: Regenerate type-safe sqlc Go queries into internal/vault/sqlcdb/
+    cmds:
+      - sqlc generate
+
   test:
     desc: Run all Go unit and CLI tests with race detector
     cmds:

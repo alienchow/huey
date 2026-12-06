@@ -273,15 +273,20 @@ func (v *Vault) TestAutomationHook(budgetID, script string, sampleTx AutomationT
 	}
 
 	patch, err := parser.RunAutomationHook(script, parser.AutomationTxInput{
-		ID:         sampleTx.ID,
-		Date:       sampleTx.Date,
-		Payee:      sampleTx.Payee,
-		Account:    sampleTx.Account,
-		Category:   sampleTx.Category,
-		Memo:       sampleTx.Memo,
-		Amount:     sampleTx.Amount,
-		Cleared:    sampleTx.Cleared,
-		IsTransfer: sampleTx.IsTransfer,
+		ID:              sampleTx.ID,
+		Date:            sampleTx.Date,
+		Payee:           sampleTx.Payee,
+		Account:         sampleTx.Account,
+		Category:        sampleTx.Category,
+		Memo:            sampleTx.Memo,
+		Amount:          sampleTx.Amount,
+		Cleared:         sampleTx.Cleared,
+		IsTransfer:      sampleTx.IsTransfer,
+		PositionID:      sampleTx.PositionID,
+		AssetCode:       sampleTx.AssetCode,
+		AssetKind:       sampleTx.AssetKind,
+		QuantityScaled:  sampleTx.QuantityScaled,
+		UnitPriceMicros: sampleTx.UnitPriceMicros,
 	}, parser.RunOptions{})
 	if err != nil {
 		res.Error = err.Error()
@@ -401,17 +406,22 @@ func (v *Vault) runAutomationHooksForTx(eventType string, saved *Transaction, hc
 		}
 	}
 
-	isTransfer := saved.TransferAccountID != ""
+	isTransfer := saved.TransferAccountID != "" || saved.TransferPositionID != ""
 	current := parser.AutomationTxInput{
-		ID:         saved.ID,
-		Date:       saved.Date,
-		Payee:      saved.PayeeName,
-		Account:    saved.AccountName,
-		Category:   catName,
-		Memo:       saved.Memo,
-		Amount:     float64(saved.Amount) / 1000.0,
-		Cleared:    saved.Cleared,
-		IsTransfer: isTransfer,
+		ID:              saved.ID,
+		Date:            saved.Date,
+		Payee:           saved.PayeeName,
+		Account:         saved.AccountName,
+		Category:        catName,
+		Memo:            saved.Memo,
+		Amount:          float64(saved.Amount) / 1000.0,
+		Cleared:         saved.Cleared,
+		IsTransfer:      isTransfer,
+		PositionID:      saved.PositionID,
+		AssetCode:       saved.AssetCode,
+		AssetKind:       saved.AssetKind,
+		QuantityScaled:  saved.QuantityScaled,
+		UnitPriceMicros: saved.UnitPriceMicros,
 	}
 
 	var combined parser.AutomationPatch
@@ -476,7 +486,7 @@ func (v *Vault) applyAutomationPatchDirect(saved *Transaction, patch *parser.Aut
 
 	newPayeeID := saved.PayeeID
 	newPayeeName := saved.PayeeName
-	if patch.Payee != nil && saved.TransferAccountID == "" && !isReservedTransferPayeeName(*patch.Payee) {
+	if patch.Payee != nil && saved.TransferAccountID == "" && saved.TransferPositionID == "" && !isReservedTransferPayeeName(*patch.Payee) {
 		trimmed := strings.TrimSpace(*patch.Payee)
 		if trimmed == "" {
 			newPayeeID = ""
@@ -494,13 +504,26 @@ func (v *Vault) applyAutomationPatchDirect(saved *Transaction, patch *parser.Aut
 
 	newCatID := saved.CategoryID
 	newCatName := saved.CategoryName
-	if patch.Category != nil && saved.TransferAccountID == "" && saved.CategoryID != CatSplit {
+	if patch.Category != nil && saved.TransferAccountID == "" && saved.TransferPositionID == "" && saved.CategoryID != CatSplit {
+		posOnBudget := false
+		if saved.PositionID != "" {
+			var ob int
+			if tx.QueryRow(`SELECT on_budget FROM positions WHERE id = ? AND budget_id = ?`, saved.PositionID, saved.BudgetID).Scan(&ob) == nil {
+				posOnBudget = ob != 0
+			}
+		} else if saved.AccountID != "" {
+			if _, _, _, _, _, _, ob, perr := resolveAccountPrimaryPositionTx(tx, saved.BudgetID, saved.AccountID); perr == nil {
+				posOnBudget = ob
+			}
+		}
 		catRef := strings.TrimSpace(*patch.Category)
-		if catRef == "" {
-			newCatID = ""
-			newCatName = ""
-			setCols = append(setCols, "category_id = ?")
-			args = append(args, "")
+		if catRef == "" || !posOnBudget {
+			if saved.CategoryID != "" || catRef == "" {
+				newCatID = ""
+				newCatName = ""
+				setCols = append(setCols, "category_id = ?")
+				args = append(args, "")
+			}
 		} else if cid, cname := v.resolveCategoryByNameOrIDTx(tx, saved.BudgetID, catRef); cid != "" {
 			newCatID = cid
 			newCatName = cname
@@ -656,17 +679,22 @@ func (v *Vault) runAutomationHooksForBatch(eventType string, txs []Transaction, 
 				catName = catNames[saved.CategoryID]
 			}
 		}
-		isTransfer := saved.TransferAccountID != ""
+		isTransfer := saved.TransferAccountID != "" || saved.TransferPositionID != ""
 		current := parser.AutomationTxInput{
-			ID:         saved.ID,
-			Date:       saved.Date,
-			Payee:      saved.PayeeName,
-			Account:    saved.AccountName,
-			Category:   catName,
-			Memo:       saved.Memo,
-			Amount:     float64(saved.Amount) / 1000.0,
-			Cleared:    saved.Cleared,
-			IsTransfer: isTransfer,
+			ID:              saved.ID,
+			Date:            saved.Date,
+			Payee:           saved.PayeeName,
+			Account:         saved.AccountName,
+			Category:        catName,
+			Memo:            saved.Memo,
+			Amount:          float64(saved.Amount) / 1000.0,
+			Cleared:         saved.Cleared,
+			IsTransfer:      isTransfer,
+			PositionID:      saved.PositionID,
+			AssetCode:       saved.AssetCode,
+			AssetKind:       saved.AssetKind,
+			QuantityScaled:  saved.QuantityScaled,
+			UnitPriceMicros: saved.UnitPriceMicros,
 		}
 		visited := make(map[string]bool, len(hooks))
 		var combined parser.AutomationPatch
@@ -792,7 +820,7 @@ func (v *Vault) applyAutomationPatchesBatch(budgetID string, txs []Transaction, 
 
 		newPayeeID := saved.PayeeID
 		newPayeeName := saved.PayeeName
-		if patch.Payee != nil && saved.TransferAccountID == "" && !isReservedTransferPayeeName(*patch.Payee) {
+		if patch.Payee != nil && saved.TransferAccountID == "" && saved.TransferPositionID == "" && !isReservedTransferPayeeName(*patch.Payee) {
 			trimmed := strings.TrimSpace(*patch.Payee)
 			if trimmed == "" {
 				newPayeeID = ""
@@ -814,13 +842,26 @@ func (v *Vault) applyAutomationPatchesBatch(budgetID string, txs []Transaction, 
 
 		newCatID := saved.CategoryID
 		newCatName := saved.CategoryName
-		if patch.Category != nil && saved.TransferAccountID == "" && saved.CategoryID != CatSplit {
+		if patch.Category != nil && saved.TransferAccountID == "" && saved.TransferPositionID == "" && saved.CategoryID != CatSplit {
+			posOnBudget := false
+			if saved.PositionID != "" {
+				var ob int
+				if tx.QueryRow(`SELECT on_budget FROM positions WHERE id = ? AND budget_id = ?`, saved.PositionID, budgetID).Scan(&ob) == nil {
+					posOnBudget = ob != 0
+				}
+			} else if saved.AccountID != "" {
+				if _, _, _, _, _, _, ob, perr := resolveAccountPrimaryPositionTx(tx, budgetID, saved.AccountID); perr == nil {
+					posOnBudget = ob
+				}
+			}
 			catRef := strings.TrimSpace(*patch.Category)
-			if catRef == "" {
-				newCatID = ""
-				newCatName = ""
-				setCols = append(setCols, "category_id = ?")
-				args = append(args, "")
+			if catRef == "" || !posOnBudget {
+				if saved.CategoryID != "" || catRef == "" {
+					newCatID = ""
+					newCatName = ""
+					setCols = append(setCols, "category_id = ?")
+					args = append(args, "")
+				}
 			} else {
 				ckey := strings.ToLower(catRef)
 				cr, ok := catCache[ckey]

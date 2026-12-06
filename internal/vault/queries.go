@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"huey/internal/vault/sqlcdb"
 )
 
 // ListBudgets returns all budgets inside the encrypted vault.
@@ -133,10 +135,29 @@ func (v *Vault) CreateBudget(name, currencyCode string, withDefaults bool) (*Bud
 			}
 		}
 
+		// Seed base cash asset for the new budget.
+		cashAssetID, err := ensureCashAssetTx(tx, id, currencyCode, "")
+		if err != nil {
+			return nil, err
+		}
+
+		accID := uuid.NewString()
 		if _, err := tx.Exec(`
-			INSERT INTO accounts (id, budget_id, name, account_type, currency_code, on_budget, hidden, sortable_index, note)
-			VALUES (?, ?, 'Main Checking', 'Checking', ?, 1, 0, 1000, '')
-		`, uuid.NewString(), id, currencyCode); err != nil {
+			INSERT INTO accounts (id, budget_id, name, account_type, hidden, sortable_index, note)
+			VALUES (?, ?, 'Main Checking', 'Checking', 0, 1000, '')
+		`, accID, id); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(`
+			INSERT INTO positions (
+				id, budget_id, account_id, asset_id, on_budget, in_allocation,
+				asset_class_override_id, hidden, sortable_index, note
+			) VALUES (?, ?, ?, ?, 1, 0, '', 0, 1000, '')
+		`, uuid.NewString(), id, accID, cashAssetID); err != nil {
+			return nil, err
+		}
+	} else {
+		if _, err := ensureCashAssetTx(tx, id, currencyCode, ""); err != nil {
 			return nil, err
 		}
 	}
@@ -188,69 +209,149 @@ func (v *Vault) ListAccounts(budgetID string) ([]Account, error) {
 		return nil, err
 	}
 
-	mvMap, err := loadAccountMarketValues(v.db, budgetID, baseCurrency, baseDP, rates)
-	if err != nil {
-		return nil, err
+	// Pre-aggregate transaction sums by position_id.
+	type posAgg struct {
+		qty       int64
+		cleared   int64
+		uncleared int64
 	}
-	allocModes := map[string]string{}
-	if amRows, amErr := v.db.Query(`SELECT id, allocation_mode FROM accounts WHERE budget_id = ?`, budgetID); amErr == nil {
-		for amRows.Next() {
-			var id, m string
-			if amRows.Scan(&id, &m) == nil {
-				allocModes[id] = m
-			}
-		}
-		amRows.Close()
-	}
-
-	rows, err := v.db.Query(`
-		SELECT
-			a.id, a.budget_id, a.name, a.account_type, a.currency_code, a.on_budget, a.hidden, a.sortable_index, a.note,
-			COALESCE(SUM(t.amount), 0) AS total_bal,
-			COALESCE(SUM(t.amount_minor), 0) AS total_bal_minor,
-			COALESCE(SUM(CASE WHEN t.cleared IN ('Cleared', 'Reconciled') THEN t.amount ELSE 0 END), 0) AS cleared_bal,
-			COALESCE(SUM(CASE WHEN t.cleared NOT IN ('Cleared', 'Reconciled') THEN t.amount ELSE 0 END), 0) AS uncleared_bal
-		FROM accounts a
-		LEFT JOIN transactions t ON t.account_id = a.id
-		WHERE a.budget_id = ?
-		GROUP BY a.id
-		ORDER BY a.hidden ASC, a.on_budget DESC, a.sortable_index ASC, a.name ASC
+	aggByPos := make(map[string]posAgg)
+	tRows, err := v.db.Query(`
+		SELECT position_id,
+		       COALESCE(SUM(quantity_scaled), 0),
+		       COALESCE(SUM(CASE WHEN cleared IN ('Cleared', 'Reconciled') THEN quantity_scaled ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN cleared NOT IN ('Cleared', 'Reconciled') THEN quantity_scaled ELSE 0 END), 0)
+		FROM transactions
+		WHERE budget_id = ? AND position_id != ''
+		GROUP BY position_id
 	`, budgetID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	var list []Account
-	for rows.Next() {
-		var a Account
-		var balMinor int64
-		if err := rows.Scan(
-			&a.ID, &a.BudgetID, &a.Name, &a.AccountType, &a.CurrencyCode, &a.OnBudget, &a.Hidden, &a.SortableIndex, &a.Note,
-			&a.Balance, &balMinor, &a.ClearedBalance, &a.UnclearedBalance,
-		); err != nil {
+	for tRows.Next() {
+		var pid string
+		var pa posAgg
+		if err := tRows.Scan(&pid, &pa.qty, &pa.cleared, &pa.uncleared); err != nil {
+			tRows.Close()
 			return nil, err
 		}
-		if a.CurrencyCode == "" {
-			a.CurrencyCode = baseCurrency
+		aggByPos[pid] = pa
+	}
+	if err := tRows.Err(); err != nil {
+		tRows.Close()
+		return nil, err
+	}
+	tRows.Close()
+
+	// Load positions per account.
+	type posSummary struct {
+		id, accID, kind, quoteCur string
+		prec                      int
+		priceMicros               int64
+		onBudget, hidden          bool
+	}
+	posByAcc := make(map[string][]posSummary)
+	pRows, err := v.db.Query(`
+		SELECT p.id, p.account_id, ast.kind, ast.quote_currency, ast.precision, ast.unit_price_micros, p.on_budget, p.hidden
+		FROM positions p
+		JOIN assets ast ON ast.id = p.asset_id
+		WHERE p.budget_id = ?
+		ORDER BY p.hidden ASC, CASE WHEN ast.kind = 'cash' THEN 0 ELSE 1 END ASC, p.sortable_index ASC, p.id ASC
+	`, budgetID)
+	if err != nil {
+		return nil, err
+	}
+	for pRows.Next() {
+		var ps posSummary
+		var onB, hid int
+		if err := pRows.Scan(&ps.id, &ps.accID, &ps.kind, &ps.quoteCur, &ps.prec, &ps.priceMicros, &onB, &hid); err != nil {
+			pRows.Close()
+			return nil, err
 		}
+		ps.onBudget = onB != 0
+		ps.hidden = hid != 0
+		posByAcc[ps.accID] = append(posByAcc[ps.accID], ps)
+	}
+	if err := pRows.Err(); err != nil {
+		pRows.Close()
+		return nil, err
+	}
+	pRows.Close()
+
+	accRows, err := sqlcdb.New(v.db).ListAccountsByBudget(context.Background(), budgetID)
+	if err != nil {
+		return nil, err
+	}
+
+	var list []Account
+	for _, r := range accRows {
+		a := Account{
+			ID:            r.ID,
+			BudgetID:      r.BudgetID,
+			Name:          r.Name,
+			AccountType:   r.AccountType,
+			Hidden:        r.Hidden,
+			SortableIndex: r.SortableIndex,
+			Note:          r.Note,
+		}
+		positions := posByAcc[a.ID]
+		a.CurrencyCode = baseCurrency
+		a.OnBudget = true
+		var balMinor, clearedMinor, unclearedMinor int64
+		var totalMVBaseMinor int64
+		hasSecurity := false
+		openPosCount := 0
+		if len(positions) > 0 {
+			primary := positions[0]
+			a.OnBudget = primary.onBudget
+			if primary.quoteCur != "" {
+				a.CurrencyCode = primary.quoteCur
+			}
+			if primary.kind == AssetKindCash {
+				agg := aggByPos[primary.id]
+				balMinor = agg.qty
+				clearedMinor = agg.cleared
+				unclearedMinor = agg.uncleared
+			}
+			for _, ps := range positions {
+				if ps.hidden {
+					continue
+				}
+				openPosCount++
+				if ps.kind == AssetKindSecurity {
+					hasSecurity = true
+				}
+				agg := aggByPos[ps.id]
+				qCur := ps.quoteCur
+				if qCur == "" {
+					qCur = baseCurrency
+				}
+				qDP := CurrencyDecimalPlaces(qCur)
+				qMinor := positionMarketValueQuoteMinor(ps.kind, agg.qty, ps.prec, ps.priceMicros, qDP)
+				fx := liveRateForCurrency(rates, qCur, baseCurrency)
+				totalMVBaseMinor += ConvertMinorWithRate(qMinor, qDP, fx, baseDP)
+			}
+		}
+
 		accDP := CurrencyDecimalPlaces(a.CurrencyCode)
 		a.DecimalPlaces = accDP
-		liveRate := rates[strings.ToUpper(a.CurrencyCode)]
-		if ValidateFXRate(liveRate) != nil {
-			liveRate = DefaultRateToBase(a.CurrencyCode, baseCurrency)
-		}
-		if strings.EqualFold(a.CurrencyCode, baseCurrency) {
-			liveRate = 1.0
-		}
+		a.Balance = MinorToMilli(balMinor, accDP)
+		a.ClearedBalance = MinorToMilli(clearedMinor, accDP)
+		a.UnclearedBalance = MinorToMilli(unclearedMinor, accDP)
+
+		liveRate := liveRateForCurrency(rates, a.CurrencyCode, baseCurrency)
 		a.BalanceInBase = MinorToMilli(ConvertMinorWithRate(balMinor, accDP, liveRate, baseDP), baseDP)
-		a.AllocationMode = normalizeAllocMode(allocModes[a.ID])
+		a.AllocationMode = AllocModeHoldingsValued
 		a.EffectiveBalance = a.Balance
 		a.EffectiveBalanceInBase = a.BalanceInBase
-		if mv, ok := mvMap[a.ID]; ok {
+		if (hasSecurity || openPosCount > 1) && !a.Hidden {
 			a.HasMarketValue = true
-			a.MarketValue = MinorToMilli(mv.nativeMinor, accDP)
-			a.MarketValueInBase = MinorToMilli(mv.baseMinor, baseDP)
+			a.MarketValueInBase = MinorToMilli(totalMVBaseMinor, baseDP)
+			var mvNativeMinor int64
+			if liveRate > 0 {
+				mvNativeMinor = ConvertMinorWithRate(totalMVBaseMinor, baseDP, 1.0/liveRate, accDP)
+			}
+			a.MarketValue = MinorToMilli(mvNativeMinor, accDP)
 			a.EffectiveBalance = a.MarketValue
 			a.EffectiveBalanceInBase = a.MarketValueInBase
 		}
@@ -259,10 +360,23 @@ func (v *Vault) ListAccounts(budgetID string) ([]Account, error) {
 	if list == nil {
 		list = []Account{}
 	}
-	return list, rows.Err()
+	// Preserve legacy sort order: hidden ASC, on_budget DESC, sortable_index ASC, name ASC.
+	sort.SliceStable(list, func(i, j int) bool {
+		if list[i].Hidden != list[j].Hidden {
+			return !list[i].Hidden
+		}
+		if list[i].OnBudget != list[j].OnBudget {
+			return list[i].OnBudget
+		}
+		if list[i].SortableIndex != list[j].SortableIndex {
+			return list[i].SortableIndex < list[j].SortableIndex
+		}
+		return list[i].Name < list[j].Name
+	})
+	return list, nil
 }
 
-// CreateAccount adds a new account (in currencyCode, defaulting to budget Base Currency) and an optional starting balance transaction.
+// CreateAccount adds a new account + its primary Cash Position (in currencyCode, defaulting to budget Base Currency) and an optional starting balance transaction.
 func (v *Vault) CreateAccount(budgetID, name, accountType, currencyCode string, onBudget bool, startingBalance int64) (*Account, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -302,14 +416,34 @@ func (v *Vault) CreateAccount(budgetID, name, accountType, currencyCode string, 
 		return nil, err
 	}
 
+	var cashClassID string
+	cashClassID = findCashClassID(tx, budgetID)
+	cashAssetID, err := ensureCashAssetTx(tx, budgetID, currencyCode, cashClassID)
+	if err != nil {
+		return nil, err
+	}
+
 	var maxSort int64
 	_ = tx.QueryRow(`SELECT COALESCE(MAX(sortable_index), 0) FROM accounts WHERE budget_id = ?`, budgetID).Scan(&maxSort)
 
 	accID := uuid.NewString()
 	if _, err := tx.Exec(`
-		INSERT INTO accounts (id, budget_id, name, account_type, currency_code, on_budget, hidden, sortable_index, note)
-		VALUES (?, ?, ?, ?, ?, ?, 0, ?, '')
-	`, accID, budgetID, name, accountType, currencyCode, onBudget, maxSort+1000); err != nil {
+		INSERT INTO accounts (id, budget_id, name, account_type, hidden, sortable_index, note)
+		VALUES (?, ?, ?, ?, 0, ?, '')
+	`, accID, budgetID, name, accountType, maxSort+1000); err != nil {
+		return nil, err
+	}
+
+	onBInt, inAInt := 0, 1
+	if onBudget {
+		onBInt = 1
+		inAInt = 0
+	}
+	posID := uuid.NewString()
+	if _, err := tx.Exec(`
+		INSERT INTO positions (id, budget_id, account_id, asset_id, on_budget, in_allocation, asset_class_override_id, hidden, sortable_index, note)
+		VALUES (?, ?, ?, ?, ?, ?, '', 0, 0, '')
+	`, posID, budgetID, accID, cashAssetID, onBInt, inAInt); err != nil {
 		return nil, err
 	}
 
@@ -331,10 +465,12 @@ func (v *Vault) CreateAccount(budgetID, name, accountType, currencyCode string, 
 		baseMinor := ConvertMinorWithRate(startAmtMinor, accDP, fxToBase, baseDP)
 		if _, err := tx.Exec(`
 			INSERT INTO transactions (
-				id, budget_id, account_id, date, amount, amount_minor, decimal_places, base_amount_minor, base_decimal_places,
-				payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_transaction_id, exchange_rate, fx_rate
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Opening balance', 'Cleared', '', '', '', 1.0, ?)
-		`, uuid.NewString(), budgetID, accID, time.Now().Format("2006-01-02"), startAmtMilli, startAmtMinor, accDP, baseMinor, baseDP, payeeID, catID, fxToBase); err != nil {
+				id, budget_id, account_id, position_id, date, amount, amount_minor, decimal_places,
+				quantity_scaled, unit_price_micros, base_amount_minor, base_decimal_places,
+				payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_position_id, transfer_transaction_id,
+				exchange_rate, fx_rate
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1000000, ?, ?, ?, ?, 'Opening balance', 'Cleared', '', '', '', '', 1.0, ?)
+		`, uuid.NewString(), budgetID, accID, posID, time.Now().Format("2006-01-02"), startAmtMilli, startAmtMinor, accDP, startAmtMinor, baseMinor, baseDP, payeeID, catID, fxToBase); err != nil {
 			return nil, err
 		}
 	}
@@ -343,13 +479,7 @@ func (v *Vault) CreateAccount(budgetID, name, accountType, currencyCode string, 
 		return nil, err
 	}
 
-	liveRate := rates[strings.ToUpper(currencyCode)]
-	if ValidateFXRate(liveRate) != nil {
-		liveRate = DefaultRateToBase(currencyCode, baseCurrency)
-	}
-	if strings.EqualFold(currencyCode, baseCurrency) {
-		liveRate = 1.0
-	}
+	liveRate := liveRateForCurrency(rates, currencyCode, baseCurrency)
 	return &Account{
 		ID:             accID,
 		BudgetID:       budgetID,
@@ -365,7 +495,7 @@ func (v *Vault) CreateAccount(budgetID, name, accountType, currencyCode string, 
 	}, nil
 }
 
-// UpdateAccount updates account properties including native currencyCode.
+// UpdateAccount updates account properties and syncs its primary cash position's currency/onBudget/hidden state.
 func (v *Vault) UpdateAccount(budgetID, accountID, name, accountType, currencyCode string, onBudget, hidden bool) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -390,10 +520,12 @@ func (v *Vault) UpdateAccount(budgetID, accountID, name, accountType, currencyCo
 	if err := tx.QueryRow(`SELECT currency_code FROM budgets WHERE id = ?`, budgetID).Scan(&baseCurrency); err != nil {
 		return fmt.Errorf("budget not found: %w", err)
 	}
-	var oldCurrency string
-	if err := tx.QueryRow(`SELECT currency_code FROM accounts WHERE id = ? AND budget_id = ?`, accountID, budgetID).Scan(&oldCurrency); err != nil {
+	var exists int
+	if err := tx.QueryRow(`SELECT 1 FROM accounts WHERE id = ? AND budget_id = ?`, accountID, budgetID).Scan(&exists); err != nil {
 		return fmt.Errorf("account not found: %w", err)
 	}
+
+	primaryPosID, _, _, primaryKind, oldCurrency, _, _, perr := resolveAccountPrimaryPositionTx(tx, budgetID, accountID)
 	if oldCurrency == "" {
 		oldCurrency = baseCurrency
 	}
@@ -408,25 +540,59 @@ func (v *Vault) UpdateAccount(budgetID, accountID, name, accountType, currencyCo
 		return err
 	}
 
-	if _, err := tx.Exec(`
-		UPDATE accounts SET name = ?, account_type = ?, currency_code = ?, on_budget = ?, hidden = ?
-		WHERE id = ? AND budget_id = ?
-	`, name, accountType, currencyCode, onBudget, hidden, accountID, budgetID); err != nil {
+	if err := sqlcdb.New(tx).UpdateAccountMetadata(context.Background(), sqlcdb.UpdateAccountMetadataParams{
+		Name:        name,
+		AccountType: accountType,
+		Hidden:      hidden,
+		ID:          accountID,
+		BudgetID:    budgetID,
+	}); err != nil {
 		return err
 	}
 
-	// When an account's currency changes (e.g. USD -> SGD or USD dp=2 -> JPY dp=0),
-	// recompute exact integer minor units, decimal_places, fx_rate, and frozen base_amount_minor
-	// on all transactions and split sub_transactions for this account atomically so balances
-	// and budget accounting identities remain 100% consistent.
-	if !strings.EqualFold(oldCurrency, currencyCode) {
+	onBInt, hidInt := 0, 0
+	if onBudget {
+		onBInt = 1
+	}
+	if hidden {
+		hidInt = 1
+	}
+	if perr == nil && primaryPosID != "" {
+		var oldOnBInt int
+		_ = tx.QueryRow(`SELECT on_budget FROM positions WHERE id = ?`, primaryPosID).Scan(&oldOnBInt)
+		if _, err := tx.Exec(`UPDATE positions SET on_budget = ?, hidden = ? WHERE id = ?`, onBInt, hidInt, primaryPosID); err != nil {
+			return err
+		}
+		if (oldOnBInt != 0) != onBudget {
+			if err := syncPositionOnBudgetCategoriesTx(tx, budgetID, primaryPosID, onBudget); err != nil {
+				return err
+			}
+		}
+	}
+	if err := syncAccountTransferPayeeNamesTx(tx, budgetID, accountID, name); err != nil {
+		return err
+	}
+
+	// When an account's primary cash position currency changes (e.g. USD -> SGD or USD dp=2 -> JPY dp=0),
+	// switch its asset_id to the new cash asset and recompute exact integer minor units / quantity_scaled / fx_rate / base_amount_minor.
+	if perr == nil && primaryPosID != "" && primaryKind == AssetKindCash && !strings.EqualFold(oldCurrency, currencyCode) {
+		var cashClassID string
+		cashClassID = findCashClassID(tx, budgetID)
+		newCashAssetID, err := ensureCashAssetTx(tx, budgetID, currencyCode, cashClassID)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE positions SET asset_id = ? WHERE id = ?`, newCashAssetID, primaryPosID); err != nil {
+			return err
+		}
+
 		newDP := CurrencyDecimalPlaces(currencyCode)
 		baseDP := CurrencyDecimalPlaces(baseCurrency)
 		newFX := LookupRateToBaseTx(tx, currencyCode, baseCurrency)
 
 		tRows, err := tx.Query(`
-			SELECT id, amount FROM transactions WHERE budget_id = ? AND account_id = ?
-		`, budgetID, accountID)
+			SELECT id, amount FROM transactions WHERE budget_id = ? AND position_id = ?
+		`, budgetID, primaryPosID)
 		if err != nil {
 			return err
 		}
@@ -464,14 +630,14 @@ func (v *Vault) UpdateAccount(budgetID, accountID, name, accountType, currencyCo
 		if len(txList) > 0 {
 			txUpd, err := tx.Prepare(`
 				UPDATE transactions
-				SET amount = ?, amount_minor = ?, decimal_places = ?, base_amount_minor = ?, base_decimal_places = ?, fx_rate = ?
+				SET amount = ?, amount_minor = ?, decimal_places = ?, quantity_scaled = ?, base_amount_minor = ?, base_decimal_places = ?, fx_rate = ?
 				WHERE id = ? AND budget_id = ?
 			`)
 			if err != nil {
 				return err
 			}
 			for _, r := range txList {
-				if _, err := txUpd.Exec(r.amtMilli, r.amtMinor, newDP, r.baseMinor, baseDP, newFX, r.id, budgetID); err != nil {
+				if _, err := txUpd.Exec(r.amtMilli, r.amtMinor, newDP, r.amtMinor, r.baseMinor, baseDP, newFX, r.id, budgetID); err != nil {
 					txUpd.Close()
 					return err
 				}
@@ -483,7 +649,7 @@ func (v *Vault) UpdateAccount(budgetID, accountID, name, accountType, currencyCo
 			}
 			clearTxFXAnchorIDs(tx, tx, changedIDs)
 
-			// Recompute split sub_transactions for this account preserving parent native & base sums identically.
+			// Recompute split sub_transactions for this position preserving parent native & base sums identically.
 			type subRaw struct {
 				id       string
 				amtMilli int64
@@ -493,9 +659,9 @@ func (v *Vault) UpdateAccount(budgetID, accountID, name, accountType, currencyCo
 				SELECT st.id, st.transaction_id, st.amount
 				FROM sub_transactions st
 				JOIN transactions t ON t.id = st.transaction_id
-				WHERE t.budget_id = ? AND t.account_id = ?
+				WHERE t.budget_id = ? AND t.position_id = ?
 				ORDER BY st.rowid ASC
-			`, budgetID, accountID)
+			`, budgetID, primaryPosID)
 			if err != nil {
 				return err
 			}
@@ -548,7 +714,7 @@ func (v *Vault) UpdateAccount(budgetID, accountID, name, accountType, currencyCo
 	return tx.Commit()
 }
 
-// DeleteAccount removes an account and its transactions, unlinking any paired transfer rows on other accounts.
+// DeleteAccount removes an account, its positions, and its transactions, unlinking any paired transfer rows on other accounts.
 func (v *Vault) DeleteAccount(budgetID, accountID string) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -563,14 +729,14 @@ func (v *Vault) DeleteAccount(budgetID, accountID string) error {
 
 	if _, err := tx.Exec(`
 		UPDATE transactions
-		SET transfer_account_id = '', transfer_transaction_id = ''
+		SET transfer_account_id = '', transfer_position_id = '', transfer_transaction_id = ''
 		WHERE budget_id = ? AND transfer_account_id = ?
 	`, budgetID, accountID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`
 		UPDATE sub_transactions
-		SET transfer_account_id = '', transfer_transaction_id = ''
+		SET transfer_account_id = '', transfer_position_id = '', transfer_transaction_id = ''
 		WHERE transfer_account_id = ?
 		  AND transaction_id IN (SELECT id FROM transactions WHERE budget_id = ?)
 	`, accountID, budgetID); err != nil {
@@ -578,7 +744,7 @@ func (v *Vault) DeleteAccount(budgetID, accountID string) error {
 	}
 	if _, err := tx.Exec(`
 		UPDATE payees
-		SET target_account_id = ''
+		SET target_account_id = '', target_position_id = ''
 		WHERE budget_id = ? AND target_account_id = ?
 	`, budgetID, accountID); err != nil {
 		return err
@@ -586,10 +752,7 @@ func (v *Vault) DeleteAccount(budgetID, accountID string) error {
 	if _, err := tx.Exec(`DELETE FROM scheduled_transactions WHERE budget_id = ? AND account_id = ?`, budgetID, accountID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM investment_holdings WHERE budget_id = ? AND account_id = ?`, budgetID, accountID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`UPDATE import_parsers SET account_id = '' WHERE budget_id = ? AND account_id = ?`, budgetID, accountID); err != nil {
+	if _, err := tx.Exec(`UPDATE import_parsers SET account_id = '', position_id = '' WHERE budget_id = ? AND account_id = ?`, budgetID, accountID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM accounts WHERE id = ? AND budget_id = ?`, accountID, budgetID); err != nil {
@@ -1032,8 +1195,8 @@ func MergeCategoriesTx(tx *sql.Tx, budgetID, sourceCategoryID, targetCategoryID 
 		rows, err := tx.Query(`
 			SELECT substr(t.date, 1, 7), t.base_amount_minor
 			FROM transactions t
-			JOIN accounts a ON a.id = t.account_id
-			WHERE t.budget_id = ? AND a.on_budget = 1 AND t.category_id = ?
+			JOIN positions pos ON pos.id = t.position_id
+			WHERE t.budget_id = ? AND pos.on_budget = 1 AND t.category_id = ?
 			  AND NOT EXISTS (SELECT 1 FROM sub_transactions st WHERE st.transaction_id = t.id)
 		`, budgetID, catID)
 		if err != nil {
@@ -1062,8 +1225,8 @@ func MergeCategoriesTx(tx *sql.Tx, budgetID, sourceCategoryID, targetCategoryID 
 			SELECT substr(t.date, 1, 7), st.base_amount_minor
 			FROM sub_transactions st
 			JOIN transactions t ON t.id = st.transaction_id
-			JOIN accounts a ON a.id = t.account_id
-			WHERE t.budget_id = ? AND a.on_budget = 1 AND st.category_id = ?
+			JOIN positions pos ON pos.id = t.position_id
+			WHERE t.budget_id = ? AND pos.on_budget = 1 AND st.category_id = ?
 		`, budgetID, catID)
 		if err != nil {
 			return err
@@ -1732,8 +1895,8 @@ func (v *Vault) AutoBudgetMonth(budgetID, targetMonth string) (*AutoBudgetResult
 		SELECT st.transaction_id, st.category_id, st.base_amount_minor
 		FROM sub_transactions st
 		JOIN transactions t ON t.id = st.transaction_id
-		JOIN accounts a ON a.id = t.account_id
-		WHERE t.budget_id = ? AND a.on_budget = 1
+		JOIN positions pos ON pos.id = t.position_id
+		WHERE t.budget_id = ? AND pos.on_budget = 1
 		ORDER BY st.rowid ASC
 	`, budgetID)
 	if err != nil {
@@ -1777,8 +1940,8 @@ func (v *Vault) AutoBudgetMonth(budgetID, targetMonth string) (*AutoBudgetResult
 	txRows, err := tx.Query(`
 		SELECT t.id, substr(t.date, 1, 7), t.category_id, t.base_amount_minor
 		FROM transactions t
-		JOIN accounts a ON a.id = t.account_id
-		WHERE t.budget_id = ? AND a.on_budget = 1
+		JOIN positions pos ON pos.id = t.position_id
+		WHERE t.budget_id = ? AND pos.on_budget = 1
 	`, budgetID)
 	if err != nil {
 		return nil, err
@@ -1974,8 +2137,8 @@ func (v *Vault) getBudgetMonthLocked(budgetID, targetMonth string) (*BudgetMonth
 		SELECT st.transaction_id, st.category_id, st.base_amount_minor
 		FROM sub_transactions st
 		JOIN transactions t ON t.id = st.transaction_id
-		JOIN accounts a ON a.id = t.account_id
-		WHERE t.budget_id = ? AND a.on_budget = 1
+		JOIN positions pos ON pos.id = t.position_id
+		WHERE t.budget_id = ? AND pos.on_budget = 1
 		ORDER BY st.rowid ASC
 	`, budgetID)
 	if err != nil {
@@ -2001,8 +2164,7 @@ func (v *Vault) getBudgetMonthLocked(budgetID, targetMonth string) (*BudgetMonth
 	//   base_amount_minor (zero floating-point math, zero sub-cent residues, zero live FX drift).
 	// - Current Net Worth valuation (OnBudgetCash, TrackingBalance, NetWorth) converts each transaction's
 	//   native amount_minor using live fx_rates into base minor units.
-	var onBudgetCashMinor, trackingBalanceMinor int64
-	trackingLedgerByAcc := make(map[string]int64)
+	var onBudgetCashMinor, onBudgetMarketMinor, trackingBalanceMinor int64
 	activity := make(map[string]map[string]int64)
 	uncatCash := make(map[string]int64)
 	monthSet := make(map[string]struct{})
@@ -2023,42 +2185,72 @@ func (v *Vault) getBudgetMonthLocked(budgetID, targetMonth string) (*BudgetMonth
 		}
 	}
 
+	type posNetWorth struct {
+		accID        string
+		onBudget     bool
+		kind         string
+		quoteCur     string
+		prec         int
+		priceMicros  int64
+		qtyScaled    int64
+		liveCashBase int64
+	}
+	posNW := make(map[string]*posNetWorth)
+	accHasSec := make(map[string]bool)
+
 	txRows, err := v.db.Query(`
-		SELECT t.id, substr(t.date, 1, 7), t.category_id, t.amount_minor, t.decimal_places, t.base_amount_minor, a.on_budget, a.currency_code, t.account_id
+		SELECT t.id, substr(t.date, 1, 7), t.category_id, t.amount_minor, t.decimal_places, t.quantity_scaled, t.base_amount_minor,
+		       pos.id, pos.account_id, pos.on_budget, ast.kind, ast.quote_currency, ast.precision, ast.unit_price_micros
 		FROM transactions t
-		JOIN accounts a ON a.id = t.account_id
+		JOIN positions pos ON pos.id = t.position_id
+		JOIN assets ast ON ast.id = pos.asset_id
 		WHERE t.budget_id = ?
 	`, budgetID)
 	if err != nil {
 		return nil, err
 	}
 	for txRows.Next() {
-		var txID, m, cid, accCur, txAccID string
-		var amtMinor, baseMinor int64
-		var dp int
-		var onBudget bool
-		if err := txRows.Scan(&txID, &m, &cid, &amtMinor, &dp, &baseMinor, &onBudget, &accCur, &txAccID); err != nil {
+		var txID, m, cid, posID, accID, kind, quoteCur string
+		var amtMinor, qtyScaled, baseMinor, priceMicros int64
+		var dp, onBInt, prec int
+		if err := txRows.Scan(&txID, &m, &cid, &amtMinor, &dp, &qtyScaled, &baseMinor, &posID, &accID, &onBInt, &kind, &quoteCur, &prec, &priceMicros); err != nil {
 			txRows.Close()
 			return nil, err
 		}
-		if accCur == "" {
-			accCur = currencyCode
+		onBudget := onBInt != 0
+		if quoteCur == "" {
+			quoteCur = currencyCode
 		}
-		// Live FX valuation for Net Worth / account cash readout.
-		liveRate := 1.0
-		if !strings.EqualFold(accCur, currencyCode) {
-			liveRate = rates[strings.ToUpper(accCur)]
-			if ValidateFXRate(liveRate) != nil {
-				liveRate = DefaultRateToBase(accCur, currencyCode)
-			}
+		if kind == AssetKindSecurity {
+			accHasSec[accID] = true
 		}
-		liveBaseMinor := ConvertMinorWithRate(amtMinor, dp, liveRate, baseDP)
+		entry := posNW[posID]
+		if entry == nil {
+			entry = &posNetWorth{accID: accID, onBudget: onBudget, kind: kind, quoteCur: quoteCur, prec: prec, priceMicros: priceMicros}
+			posNW[posID] = entry
+		}
+		entry.qtyScaled += qtyScaled
+
+		var liveBase int64
+		if kind == AssetKindCash {
+			liveRate := liveRateForCurrency(rates, quoteCur, currencyCode)
+			liveBase = ConvertMinorWithRate(amtMinor, dp, liveRate, baseDP)
+			entry.liveCashBase += liveBase
+		}
+
 		if !onBudget {
-			trackingBalanceMinor += liveBaseMinor
-			trackingLedgerByAcc[txAccID] += liveBaseMinor
 			continue
 		}
-		onBudgetCashMinor += liveBaseMinor
+		if kind == AssetKindCash {
+			// Per-transaction live FX valuation for on-budget cash matches SetBaseCurrency per-tx rescaling
+			// identically to the cent and reflects live FX changes on foreign on-budget cash.
+			onBudgetCashMinor += liveBase
+			onBudgetMarketMinor += liveBase
+		} else {
+			// On-budget security positions stay on frozen book value for OnBudgetCash / Budget math
+			// (TBB + TotalAvailable == OnBudgetCash invariant), while NetWorth uses live market value.
+			onBudgetCashMinor += baseMinor
+		}
 
 		// Pure integer frozen base minor units for zero-based budget math.
 		if subs := subsByTx[txID]; len(subs) > 0 {
@@ -2083,10 +2275,29 @@ func (v *Vault) getBudgetMonthLocked(budgetID, targetMonth string) (*BudgetMonth
 	}
 	txRows.Close()
 
-	// Real-time Net Worth: open off-budget Holdings-Valued accounts use Sum(Holdings Market Value)
-	// instead of their ledger (never touches on-budget cash, so the budget identity is unaffected).
-	if mvMap, mvErr := loadAccountMarketValues(v.db, budgetID, currencyCode, baseDP, rates); mvErr == nil && len(mvMap) > 0 {
-		trackingBalanceMinor += applyMarketValueAdjustment(mvMap, trackingLedgerByAcc)
+	// Compute live Net Worth readout for off-budget positions and on-budget security positions.
+	for _, entry := range posNW {
+		if entry.onBudget && entry.kind == AssetKindCash {
+			continue
+		}
+		var liveBaseMinor int64
+		if entry.kind == AssetKindCash {
+			if entry.qtyScaled == 0 && accHasSec[entry.accID] {
+				liveBaseMinor = 0
+			} else {
+				liveBaseMinor = entry.liveCashBase
+			}
+		} else if entry.qtyScaled != 0 {
+			qDP := CurrencyDecimalPlaces(entry.quoteCur)
+			qMinor := positionMarketValueQuoteMinor(entry.kind, entry.qtyScaled, entry.prec, entry.priceMicros, qDP)
+			fx := liveRateForCurrency(rates, entry.quoteCur, currencyCode)
+			liveBaseMinor = ConvertMinorWithRate(qMinor, qDP, fx, baseDP)
+		}
+		if entry.onBudget {
+			onBudgetMarketMinor += liveBaseMinor
+		} else {
+			trackingBalanceMinor += liveBaseMinor
+		}
 	}
 
 	// Load all monthly_budgets entries as exact integer minor units.
@@ -2220,7 +2431,7 @@ func (v *Vault) getBudgetMonthLocked(budgetID, targetMonth string) (*BudgetMonth
 		OverspentLastMon: MinorToMilli(overspentLastMon, baseDP),
 		OnBudgetCash:     MinorToMilli(onBudgetCashMinor, baseDP),
 		TrackingBalance:  MinorToMilli(trackingBalanceMinor, baseDP),
-		NetWorth:         MinorToMilli(onBudgetCashMinor+trackingBalanceMinor, baseDP),
+		NetWorth:         MinorToMilli(onBudgetMarketMinor+trackingBalanceMinor, baseDP),
 		AvailableMonths:  availableMonths,
 		Groups:           resGroups,
 	}, nil
@@ -2252,11 +2463,32 @@ func escapeLikePattern(s string) string {
 // (timeframe tokens, column filters with negation & blank matching, amount ranges, and fuzzy free-text),
 // and category filters.
 func (v *Vault) ListTransactions(budgetID, accountID, search, categoryID string, limit, offset int) (*TransactionListResult, error) {
+	return v.ListTransactionsFiltered(TransactionFilterRequest{
+		BudgetID:   budgetID,
+		AccountID:  accountID,
+		Search:     search,
+		CategoryID: categoryID,
+		Limit:      limit,
+		Offset:     offset,
+	})
+}
+
+// ListTransactionsFiltered queries transactions with optional positionId, accountId, assetId,
+// supercharged search, and category filters.
+func (v *Vault) ListTransactionsFiltered(req TransactionFilterRequest) (*TransactionListResult, error) {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
 	if v.db == nil {
 		return nil, ErrVaultLocked
 	}
+	budgetID := strings.TrimSpace(req.BudgetID)
+	accountID := strings.TrimSpace(req.AccountID)
+	positionID := strings.TrimSpace(req.PositionID)
+	assetID := strings.TrimSpace(req.AssetID)
+	search := req.Search
+	categoryID := strings.TrimSpace(req.CategoryID)
+	limit := req.Limit
+	offset := req.Offset
 	if limit <= 0 || limit > 500 {
 		limit = 200
 	}
@@ -2267,15 +2499,23 @@ func (v *Vault) ListTransactions(budgetID, accountID, search, categoryID string,
 	baseWhere := []string{"t.budget_id = ?"}
 	baseArgs := []any{budgetID}
 
+	if positionID != "" {
+		baseWhere = append(baseWhere, "t.position_id = ?")
+		baseArgs = append(baseArgs, positionID)
+	}
 	if accountID != "" {
 		baseWhere = append(baseWhere, "t.account_id = ?")
 		baseArgs = append(baseArgs, accountID)
 	}
+	if assetID != "" {
+		baseWhere = append(baseWhere, "pos.asset_id = ?")
+		baseArgs = append(baseArgs, assetID)
+	}
 	if categoryID != "" {
 		baseWhere = append(baseWhere, "(t.category_id = ? OR EXISTS (SELECT 1 FROM sub_transactions st WHERE st.transaction_id = t.id AND st.category_id = ?))")
 		baseArgs = append(baseArgs, categoryID, categoryID)
-		if accountID == "" {
-			baseWhere = append(baseWhere, "a.on_budget = 1")
+		if accountID == "" && positionID == "" && assetID == "" {
+			baseWhere = append(baseWhere, "COALESCE(pos.on_budget, 0) = 1")
 		}
 	}
 
@@ -2299,16 +2539,39 @@ func (v *Vault) ListTransactions(budgetID, accountID, search, categoryID string,
 	_ = v.db.QueryRow(`SELECT currency_code FROM budgets WHERE id = ?`, budgetID).Scan(&baseCurrency)
 	baseDP := CurrencyDecimalPlaces(baseCurrency)
 	summaryCurrency := baseCurrency
-	if accountID != "" {
-		_ = v.db.QueryRow(`SELECT currency_code FROM accounts WHERE id = ? AND budget_id = ?`, accountID, budgetID).Scan(&summaryCurrency)
-		if summaryCurrency == "" {
-			summaryCurrency = baseCurrency
+	useNativeAmount := false
+	if positionID != "" {
+		var pKind, pCode, pQuote string
+		if perr := v.db.QueryRow(`
+			SELECT ast.kind, ast.code, ast.quote_currency
+			FROM positions p JOIN assets ast ON ast.id = p.asset_id
+			WHERE p.id = ? AND p.budget_id = ?
+		`, positionID, budgetID).Scan(&pKind, &pCode, &pQuote); perr == nil && pKind == AssetKindCash {
+			if pCode != "" {
+				summaryCurrency = pCode
+			} else if pQuote != "" {
+				summaryCurrency = pQuote
+			}
+			useNativeAmount = true
+		}
+	} else if accountID != "" && assetID == "" {
+		var posCount int
+		_ = v.db.QueryRow(`SELECT COUNT(*) FROM positions WHERE budget_id = ? AND account_id = ?`, budgetID, accountID).Scan(&posCount)
+		if posCount <= 1 {
+			if _, _, aCode, aKind, qCur, _, _, perr := resolveAccountPrimaryPositionTx(v.db, budgetID, accountID); perr == nil && aKind == AssetKindCash {
+				if qCur != "" {
+					summaryCurrency = qCur
+				} else if aCode != "" {
+					summaryCurrency = aCode
+				}
+				useNativeAmount = true
+			}
 		}
 	}
 
 	var totalCount int
 	var totalInflow, totalOutflow int64
-	if accountID != "" {
+	if useNativeAmount {
 		countSQL := fmt.Sprintf(`
 			SELECT
 				COUNT(*),
@@ -2316,6 +2579,7 @@ func (v *Vault) ListTransactions(budgetID, accountID, search, categoryID string,
 				COALESCE(SUM(CASE WHEN t.amount < 0 THEN t.amount ELSE 0 END), 0)
 			FROM transactions t
 			JOIN accounts a ON a.id = t.account_id
+			LEFT JOIN positions pos ON pos.id = t.position_id
 			LEFT JOIN payees p ON p.id = t.payee_id
 			LEFT JOIN categories c ON c.id = t.category_id
 			LEFT JOIN master_categories mc ON mc.id = c.master_category_id
@@ -2325,7 +2589,7 @@ func (v *Vault) ListTransactions(budgetID, accountID, search, categoryID string,
 			return nil, err
 		}
 	} else {
-		// All Accounts: sum exact frozen integer base_amount_minor in Base Currency.
+		// All Accounts / Multi-Position / Security / Asset Group: sum exact frozen integer base_amount_minor in Base Currency.
 		countSQL := fmt.Sprintf(`
 			SELECT
 				COUNT(*),
@@ -2333,6 +2597,7 @@ func (v *Vault) ListTransactions(budgetID, accountID, search, categoryID string,
 				COALESCE(SUM(CASE WHEN t.base_amount_minor < 0 THEN t.base_amount_minor ELSE 0 END), 0)
 			FROM transactions t
 			JOIN accounts a ON a.id = t.account_id
+			LEFT JOIN positions pos ON pos.id = t.position_id
 			LEFT JOIN payees p ON p.id = t.payee_id
 			LEFT JOIN categories c ON c.id = t.category_id
 			LEFT JOIN master_categories mc ON mc.id = c.master_category_id
@@ -2391,18 +2656,23 @@ func (v *Vault) ListTransactions(budgetID, accountID, search, categoryID string,
 
 	querySQL := fmt.Sprintf(`
 		SELECT
-			t.id, t.budget_id, t.account_id, a.name, a.currency_code,
-			t.date, t.amount, t.amount_minor, t.decimal_places, t.base_amount_minor, t.base_decimal_places,
+			t.id, t.budget_id, t.account_id, a.name, COALESCE(ast.quote_currency, ''),
+			t.position_id, COALESCE(ast.id, ''), COALESCE(ast.code, ''), COALESCE(ast.kind, 'cash'), COALESCE(ast.precision, 2),
+			t.date, t.amount, t.amount_minor, t.decimal_places, t.quantity_scaled, t.unit_price_micros,
+			t.base_amount_minor, t.base_decimal_places,
 			t.payee_id, COALESCE(p.name, ''),
 			t.category_id, COALESCE(c.name, ''), COALESCE(mc.name, ''),
-			t.memo, t.cleared, t.flag, t.transfer_account_id, t.transfer_transaction_id,
-			COALESCE(ta.currency_code, ''), t.exchange_rate, t.fx_rate, COALESCE(tt.amount, st_link.amount, 0), t.matched_tx_id
+			t.memo, t.cleared, t.flag, t.transfer_account_id, t.transfer_position_id, t.transfer_transaction_id,
+			COALESCE(tast.quote_currency, ''), t.exchange_rate, t.fx_rate, COALESCE(tt.amount, st_link.amount, 0), t.matched_tx_id
 		FROM transactions t
 		JOIN accounts a ON a.id = t.account_id
+		LEFT JOIN positions pos ON pos.id = t.position_id
+		LEFT JOIN assets ast ON ast.id = pos.asset_id
 		LEFT JOIN payees p ON p.id = t.payee_id
 		LEFT JOIN categories c ON c.id = t.category_id
 		LEFT JOIN master_categories mc ON mc.id = c.master_category_id
-		LEFT JOIN accounts ta ON ta.id = t.transfer_account_id
+		LEFT JOIN positions tpos ON tpos.id = t.transfer_position_id
+		LEFT JOIN assets tast ON tast.id = tpos.asset_id
 		LEFT JOIN transactions tt ON tt.id = t.transfer_transaction_id
 		LEFT JOIN sub_transactions st_link ON st_link.id = t.transfer_transaction_id
 		WHERE %s
@@ -2425,10 +2695,12 @@ func (v *Vault) ListTransactions(budgetID, accountID, search, categoryID string,
 		var t Transaction
 		if err := rows.Scan(
 			&t.ID, &t.BudgetID, &t.AccountID, &t.AccountName, &t.AccountCurrency,
-			&t.Date, &t.Amount, &t.AmountMinor, &t.DecimalPlaces, &t.BaseAmountMinor, &t.BaseDecimalPlaces,
+			&t.PositionID, &t.AssetID, &t.AssetCode, &t.AssetKind, &t.AssetPrecision,
+			&t.Date, &t.Amount, &t.AmountMinor, &t.DecimalPlaces, &t.QuantityScaled, &t.UnitPriceMicros,
+			&t.BaseAmountMinor, &t.BaseDecimalPlaces,
 			&t.PayeeID, &t.PayeeName,
 			&t.CategoryID, &t.CategoryName, &t.MasterCatName,
-			&t.Memo, &t.Cleared, &t.Flag, &t.TransferAccountID, &t.TransferTxID,
+			&t.Memo, &t.Cleared, &t.Flag, &t.TransferAccountID, &t.TransferPositionID, &t.TransferTxID,
 			&t.TransferCurrency, &t.ExchangeRate, &t.FXRate, &t.TransferAmount, &t.MatchedTxID,
 		); err != nil {
 			return nil, err
@@ -2476,12 +2748,13 @@ func (v *Vault) ListTransactions(budgetID, accountID, search, categoryID string,
 			SELECT
 				st.id, st.transaction_id, st.category_id, COALESCE(c.name, ''),
 				st.amount, st.amount_minor, st.decimal_places, st.base_amount_minor, st.base_decimal_places,
-				st.memo, st.flag, st.payee_id, COALESCE(sp.name, ''), st.transfer_account_id, st.transfer_transaction_id,
-				COALESCE(sta.currency_code, ''), st.exchange_rate, st.transfer_amount
+				st.memo, st.flag, st.payee_id, COALESCE(sp.name, ''), st.transfer_account_id, st.transfer_position_id, st.transfer_transaction_id,
+				COALESCE(stast.quote_currency, ''), st.exchange_rate, st.transfer_amount
 			FROM sub_transactions st
 			LEFT JOIN categories c ON c.id = st.category_id
 			LEFT JOIN payees sp ON sp.id = st.payee_id
-			LEFT JOIN accounts sta ON sta.id = st.transfer_account_id
+			LEFT JOIN positions stpos ON stpos.id = st.transfer_position_id
+			LEFT JOIN assets stast ON stast.id = stpos.asset_id
 			WHERE st.transaction_id IN (%s)
 			ORDER BY st.rowid ASC
 		`, strings.Join(placeholders, ",")), sArgs...)
@@ -2494,7 +2767,7 @@ func (v *Vault) ListTransactions(budgetID, accountID, search, categoryID string,
 			if err := sRows.Scan(
 				&st.ID, &st.TransactionID, &st.CategoryID, &st.CategoryName,
 				&st.Amount, &st.AmountMinor, &st.DecimalPlaces, &st.BaseAmountMinor, &st.BaseDecimalPlaces,
-				&st.Memo, &st.Flag, &st.PayeeID, &st.PayeeName, &st.TransferAccountID, &st.TransferTxID,
+				&st.Memo, &st.Flag, &st.PayeeID, &st.PayeeName, &st.TransferAccountID, &st.TransferPositionID, &st.TransferTxID,
 				&st.TransferCurrency, &st.ExchangeRate, &st.TransferAmount,
 			); err != nil {
 				return nil, err
@@ -2538,18 +2811,23 @@ func (v *Vault) listTransactionsFuzzyFallback(
 ) ([]Transaction, int, int64, int64, error) {
 	querySQL := fmt.Sprintf(`
 		SELECT
-			t.id, t.budget_id, t.account_id, a.name, a.currency_code,
-			t.date, t.amount, t.amount_minor, t.decimal_places, t.base_amount_minor, t.base_decimal_places,
+			t.id, t.budget_id, t.account_id, a.name, COALESCE(ast.quote_currency, ''),
+			t.position_id, COALESCE(ast.id, ''), COALESCE(ast.code, ''), COALESCE(ast.kind, 'cash'), COALESCE(ast.precision, 2),
+			t.date, t.amount, t.amount_minor, t.decimal_places, t.quantity_scaled, t.unit_price_micros,
+			t.base_amount_minor, t.base_decimal_places,
 			t.payee_id, COALESCE(p.name, ''),
 			t.category_id, COALESCE(c.name, ''), COALESCE(mc.name, ''),
-			t.memo, t.cleared, t.flag, t.transfer_account_id, t.transfer_transaction_id,
-			COALESCE(ta.currency_code, ''), t.exchange_rate, t.fx_rate, COALESCE(tt.amount, st_link.amount, 0), t.matched_tx_id
+			t.memo, t.cleared, t.flag, t.transfer_account_id, t.transfer_position_id, t.transfer_transaction_id,
+			COALESCE(tast.quote_currency, ''), t.exchange_rate, t.fx_rate, COALESCE(tt.amount, st_link.amount, 0), t.matched_tx_id
 		FROM transactions t
 		JOIN accounts a ON a.id = t.account_id
+		LEFT JOIN positions pos ON pos.id = t.position_id
+		LEFT JOIN assets ast ON ast.id = pos.asset_id
 		LEFT JOIN payees p ON p.id = t.payee_id
 		LEFT JOIN categories c ON c.id = t.category_id
 		LEFT JOIN master_categories mc ON mc.id = c.master_category_id
-		LEFT JOIN accounts ta ON ta.id = t.transfer_account_id
+		LEFT JOIN positions tpos ON tpos.id = t.transfer_position_id
+		LEFT JOIN assets tast ON tast.id = tpos.asset_id
 		LEFT JOIN transactions tt ON tt.id = t.transfer_transaction_id
 		LEFT JOIN sub_transactions st_link ON st_link.id = t.transfer_transaction_id
 		WHERE %s
@@ -2569,10 +2847,12 @@ func (v *Vault) listTransactionsFuzzyFallback(
 		var t Transaction
 		if err := rows.Scan(
 			&t.ID, &t.BudgetID, &t.AccountID, &t.AccountName, &t.AccountCurrency,
-			&t.Date, &t.Amount, &t.AmountMinor, &t.DecimalPlaces, &t.BaseAmountMinor, &t.BaseDecimalPlaces,
+			&t.PositionID, &t.AssetID, &t.AssetCode, &t.AssetKind, &t.AssetPrecision,
+			&t.Date, &t.Amount, &t.AmountMinor, &t.DecimalPlaces, &t.QuantityScaled, &t.UnitPriceMicros,
+			&t.BaseAmountMinor, &t.BaseDecimalPlaces,
 			&t.PayeeID, &t.PayeeName,
 			&t.CategoryID, &t.CategoryName, &t.MasterCatName,
-			&t.Memo, &t.Cleared, &t.Flag, &t.TransferAccountID, &t.TransferTxID,
+			&t.Memo, &t.Cleared, &t.Flag, &t.TransferAccountID, &t.TransferPositionID, &t.TransferTxID,
 			&t.TransferCurrency, &t.ExchangeRate, &t.FXRate, &t.TransferAmount, &t.MatchedTxID,
 		); err != nil {
 			return nil, 0, 0, 0, err
@@ -2625,12 +2905,13 @@ func (v *Vault) listTransactionsFuzzyFallback(
 			SELECT
 				st.id, st.transaction_id, st.category_id, COALESCE(c.name, ''),
 				st.amount, st.amount_minor, st.decimal_places, st.base_amount_minor, st.base_decimal_places,
-				st.memo, st.flag, st.payee_id, COALESCE(sp.name, ''), st.transfer_account_id, st.transfer_transaction_id,
-				COALESCE(sta.currency_code, ''), st.exchange_rate, st.transfer_amount
+				st.memo, st.flag, st.payee_id, COALESCE(sp.name, ''), st.transfer_account_id, st.transfer_position_id, st.transfer_transaction_id,
+				COALESCE(stast.quote_currency, ''), st.exchange_rate, st.transfer_amount
 			FROM sub_transactions st
 			LEFT JOIN categories c ON c.id = st.category_id
 			LEFT JOIN payees sp ON sp.id = st.payee_id
-			LEFT JOIN accounts sta ON sta.id = st.transfer_account_id
+			LEFT JOIN positions stpos ON stpos.id = st.transfer_position_id
+			LEFT JOIN assets stast ON stast.id = stpos.asset_id
 			WHERE st.transaction_id IN (%s)
 			ORDER BY st.rowid ASC
 		`, strings.Join(placeholders, ",")), sArgs...)
@@ -2642,7 +2923,7 @@ func (v *Vault) listTransactionsFuzzyFallback(
 			if err := sRows.Scan(
 				&st.ID, &st.TransactionID, &st.CategoryID, &st.CategoryName,
 				&st.Amount, &st.AmountMinor, &st.DecimalPlaces, &st.BaseAmountMinor, &st.BaseDecimalPlaces,
-				&st.Memo, &st.Flag, &st.PayeeID, &st.PayeeName, &st.TransferAccountID, &st.TransferTxID,
+				&st.Memo, &st.Flag, &st.PayeeID, &st.PayeeName, &st.TransferAccountID, &st.TransferPositionID, &st.TransferTxID,
 				&st.TransferCurrency, &st.ExchangeRate, &st.TransferAmount,
 			); err != nil {
 				sRows.Close()
@@ -2740,27 +3021,34 @@ func (v *Vault) GetTransaction(budgetID, txID string) (*Transaction, error) {
 	var t Transaction
 	err := v.db.QueryRow(`
 		SELECT
-			t.id, t.budget_id, t.account_id, a.name, a.currency_code,
-			t.date, t.amount, t.amount_minor, t.decimal_places, t.base_amount_minor, t.base_decimal_places,
+			t.id, t.budget_id, t.account_id, a.name, COALESCE(ast.quote_currency, ''),
+			t.position_id, COALESCE(ast.id, ''), COALESCE(ast.code, ''), COALESCE(ast.kind, 'cash'), COALESCE(ast.precision, 2),
+			t.date, t.amount, t.amount_minor, t.decimal_places, t.quantity_scaled, t.unit_price_micros,
+			t.base_amount_minor, t.base_decimal_places,
 			t.payee_id, COALESCE(p.name, ''),
 			t.category_id, COALESCE(c.name, ''), COALESCE(mc.name, ''),
-			t.memo, t.cleared, t.flag, t.transfer_account_id, t.transfer_transaction_id,
-			COALESCE(ta.currency_code, ''), t.exchange_rate, t.fx_rate, COALESCE(tt.amount, st_link.amount, 0), t.matched_tx_id
+			t.memo, t.cleared, t.flag, t.transfer_account_id, t.transfer_position_id, t.transfer_transaction_id,
+			COALESCE(tast.quote_currency, ''), t.exchange_rate, t.fx_rate, COALESCE(tt.amount, st_link.amount, 0), t.matched_tx_id
 		FROM transactions t
 		JOIN accounts a ON a.id = t.account_id
+		LEFT JOIN positions pos ON pos.id = t.position_id
+		LEFT JOIN assets ast ON ast.id = pos.asset_id
 		LEFT JOIN payees p ON p.id = t.payee_id
 		LEFT JOIN categories c ON c.id = t.category_id
 		LEFT JOIN master_categories mc ON mc.id = c.master_category_id
-		LEFT JOIN accounts ta ON ta.id = t.transfer_account_id
+		LEFT JOIN positions tpos ON tpos.id = t.transfer_position_id
+		LEFT JOIN assets tast ON tast.id = tpos.asset_id
 		LEFT JOIN transactions tt ON tt.id = t.transfer_transaction_id
 		LEFT JOIN sub_transactions st_link ON st_link.id = t.transfer_transaction_id
 		WHERE t.budget_id = ? AND t.id = ?
 	`, budgetID, txID).Scan(
 		&t.ID, &t.BudgetID, &t.AccountID, &t.AccountName, &t.AccountCurrency,
-		&t.Date, &t.Amount, &t.AmountMinor, &t.DecimalPlaces, &t.BaseAmountMinor, &t.BaseDecimalPlaces,
+		&t.PositionID, &t.AssetID, &t.AssetCode, &t.AssetKind, &t.AssetPrecision,
+		&t.Date, &t.Amount, &t.AmountMinor, &t.DecimalPlaces, &t.QuantityScaled, &t.UnitPriceMicros,
+		&t.BaseAmountMinor, &t.BaseDecimalPlaces,
 		&t.PayeeID, &t.PayeeName,
 		&t.CategoryID, &t.CategoryName, &t.MasterCatName,
-		&t.Memo, &t.Cleared, &t.Flag, &t.TransferAccountID, &t.TransferTxID,
+		&t.Memo, &t.Cleared, &t.Flag, &t.TransferAccountID, &t.TransferPositionID, &t.TransferTxID,
 		&t.TransferCurrency, &t.ExchangeRate, &t.FXRate, &t.TransferAmount, &t.MatchedTxID,
 	)
 	if err != nil {
@@ -2798,12 +3086,13 @@ func (v *Vault) GetTransaction(budgetID, txID string) (*Transaction, error) {
 			SELECT
 				st.id, st.transaction_id, st.category_id, COALESCE(c.name, ''),
 				st.amount, st.amount_minor, st.decimal_places, st.base_amount_minor, st.base_decimal_places,
-				st.memo, st.flag, st.payee_id, COALESCE(sp.name, ''), st.transfer_account_id, st.transfer_transaction_id,
-				COALESCE(sta.currency_code, ''), st.exchange_rate, st.transfer_amount
+				st.memo, st.flag, st.payee_id, COALESCE(sp.name, ''), st.transfer_account_id, st.transfer_position_id, st.transfer_transaction_id,
+				COALESCE(stast.quote_currency, ''), st.exchange_rate, st.transfer_amount
 			FROM sub_transactions st
 			LEFT JOIN categories c ON c.id = st.category_id
 			LEFT JOIN payees sp ON sp.id = st.payee_id
-			LEFT JOIN accounts sta ON sta.id = st.transfer_account_id
+			LEFT JOIN positions stpos ON stpos.id = st.transfer_position_id
+			LEFT JOIN assets stast ON stast.id = stpos.asset_id
 			WHERE st.transaction_id = ?
 			ORDER BY st.rowid ASC
 		`, t.ID)
@@ -2816,7 +3105,7 @@ func (v *Vault) GetTransaction(budgetID, txID string) (*Transaction, error) {
 			if err := sRows.Scan(
 				&st.ID, &st.TransactionID, &st.CategoryID, &st.CategoryName,
 				&st.Amount, &st.AmountMinor, &st.DecimalPlaces, &st.BaseAmountMinor, &st.BaseDecimalPlaces,
-				&st.Memo, &st.Flag, &st.PayeeID, &st.PayeeName, &st.TransferAccountID, &st.TransferTxID,
+				&st.Memo, &st.Flag, &st.PayeeID, &st.PayeeName, &st.TransferAccountID, &st.TransferPositionID, &st.TransferTxID,
 				&st.TransferCurrency, &st.ExchangeRate, &st.TransferAmount,
 			); err != nil {
 				return nil, err
@@ -2918,8 +3207,13 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 	if v.db == nil {
 		return nil, ErrVaultLocked
 	}
-	if req.BudgetID == "" || req.AccountID == "" {
-		return nil, fmt.Errorf("budgetId and accountId are required")
+	req.BudgetID = strings.TrimSpace(req.BudgetID)
+	req.AccountID = strings.TrimSpace(req.AccountID)
+	req.PositionID = strings.TrimSpace(req.PositionID)
+	req.TransferAccountID = strings.TrimSpace(req.TransferAccountID)
+	req.TransferPositionID = strings.TrimSpace(req.TransferPositionID)
+	if req.BudgetID == "" || (req.AccountID == "" && req.PositionID == "") {
+		return nil, fmt.Errorf("budgetId and accountId (or positionId) are required")
 	}
 	if req.Date == "" {
 		req.Date = time.Now().Format("2006-01-02")
@@ -2938,11 +3232,20 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 		return nil, flagErr
 	}
 	req.Flag = normFlag
-	if req.TransferAccountID != "" && req.TransferAccountID == req.AccountID {
+	if req.QuantityScaled != nil && (*req.QuantityScaled > MaxMonetaryMilliunits || *req.QuantityScaled < -MaxMonetaryMilliunits) {
+		return nil, fmt.Errorf("quantityScaled out of supported range")
+	}
+	if req.UnitPriceMicros < 0 || req.UnitPriceMicros > MaxMonetaryMilliunits {
+		return nil, fmt.Errorf("unitPriceMicros out of supported range")
+	}
+	if req.TransferPositionID != "" && req.PositionID != "" && req.TransferPositionID == req.PositionID {
+		return nil, fmt.Errorf("cannot transfer to the same position")
+	}
+	if req.TransferPositionID == "" && req.TransferAccountID != "" && req.AccountID != "" && req.TransferAccountID == req.AccountID {
 		return nil, fmt.Errorf("cannot transfer to the same account")
 	}
 	if len(req.SubTransactions) > 0 {
-		if req.TransferAccountID != "" {
+		if req.TransferAccountID != "" || req.TransferPositionID != "" {
 			return nil, fmt.Errorf("split transaction cannot also be a top-level transfer")
 		}
 		var subSum int64
@@ -2966,10 +3269,36 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 	}
 	defer tx.Rollback()
 
-	var srcAccName, srcCurrency string
+	var srcAccName, srcCurrency, srcPosID, srcAssetID, srcAssetCode, srcAssetKind string
+	var srcAssetPrec int
 	var srcOnBudget bool
-	if err := tx.QueryRow(`SELECT name, on_budget, currency_code FROM accounts WHERE id = ? AND budget_id = ?`, req.AccountID, req.BudgetID).Scan(&srcAccName, &srcOnBudget, &srcCurrency); err != nil {
-		return nil, fmt.Errorf("account not found in budget: %w", err)
+	if req.PositionID != "" {
+		srcPosID = req.PositionID
+		var posAccID string
+		var onBInt int
+		if err := tx.QueryRow(`
+			SELECT p.account_id, acc.name, p.asset_id, ast.code, ast.kind, ast.quote_currency, ast.precision, p.on_budget
+			FROM positions p
+			JOIN accounts acc ON acc.id = p.account_id
+			JOIN assets ast ON ast.id = p.asset_id
+			WHERE p.id = ? AND p.budget_id = ?
+		`, srcPosID, req.BudgetID).Scan(&posAccID, &srcAccName, &srcAssetID, &srcAssetCode, &srcAssetKind, &srcCurrency, &srcAssetPrec, &onBInt); err != nil {
+			return nil, fmt.Errorf("position %q not found in budget: %w", srcPosID, err)
+		}
+		if req.AccountID != "" && req.AccountID != posAccID {
+			return nil, fmt.Errorf("position %q does not belong to account %q", srcPosID, req.AccountID)
+		}
+		req.AccountID = posAccID
+		srcOnBudget = onBInt != 0
+	} else {
+		if err := tx.QueryRow(`SELECT name FROM accounts WHERE id = ? AND budget_id = ?`, req.AccountID, req.BudgetID).Scan(&srcAccName); err != nil {
+			return nil, fmt.Errorf("account not found in budget: %w", err)
+		}
+		pID, aID, aCode, aKind, qCur, aPrec, ob, perr := resolveAccountPrimaryPositionTx(tx, req.BudgetID, req.AccountID)
+		if perr != nil {
+			return nil, fmt.Errorf("position not found for account: %w", perr)
+		}
+		srcPosID, srcAssetID, srcAssetCode, srcAssetKind, srcCurrency, srcAssetPrec, srcOnBudget = pID, aID, aCode, aKind, qCur, aPrec, ob
 	}
 	var baseCurrency string
 	_ = tx.QueryRow(`SELECT currency_code FROM budgets WHERE id = ?`, req.BudgetID).Scan(&baseCurrency)
@@ -2978,9 +3307,9 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 	}
 
 	payeeName := strings.TrimSpace(req.PayeeName)
-	var targetAccName, targetCurrency string
+	var targetAccName, targetCurrency, targetPosID, targetAssetCode string
 	var targetOnBudget bool
-	isTransfer := req.TransferAccountID != ""
+	isTransfer := req.TransferAccountID != "" || strings.TrimSpace(req.TransferPositionID) != ""
 	srcCatID := req.CategoryID
 	counterCatID := ""
 	exchangeRate := 1.0
@@ -2988,13 +3317,36 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 	counterAmount := -req.Amount
 
 	if isTransfer {
-		if err := tx.QueryRow(`SELECT name, on_budget, currency_code FROM accounts WHERE id = ? AND budget_id = ?`, req.TransferAccountID, req.BudgetID).Scan(&targetAccName, &targetOnBudget, &targetCurrency); err != nil {
-			return nil, fmt.Errorf("transfer account not found: %w", err)
+		if strings.TrimSpace(req.TransferPositionID) != "" {
+			targetPosID = strings.TrimSpace(req.TransferPositionID)
+			var onBInt int
+			if err := tx.QueryRow(`
+				SELECT p.account_id, acc.name, ast.code, ast.quote_currency, p.on_budget
+				FROM positions p
+				JOIN accounts acc ON acc.id = p.account_id
+				JOIN assets ast ON ast.id = p.asset_id
+				WHERE p.id = ? AND p.budget_id = ?
+			`, targetPosID, req.BudgetID).Scan(&req.TransferAccountID, &targetAccName, &targetAssetCode, &targetCurrency, &onBInt); err != nil {
+				return nil, fmt.Errorf("transfer position not found: %w", err)
+			}
+			targetOnBudget = onBInt != 0
+		} else {
+			if err := tx.QueryRow(`SELECT name FROM accounts WHERE id = ? AND budget_id = ?`, req.TransferAccountID, req.BudgetID).Scan(&targetAccName); err != nil {
+				return nil, fmt.Errorf("transfer account not found: %w", err)
+			}
+			tpID, _, tCode, _, tCur, _, tOB, tperr := resolveAccountPrimaryPositionTx(tx, req.BudgetID, req.TransferAccountID)
+			if tperr != nil {
+				return nil, fmt.Errorf("transfer position not found: %w", tperr)
+			}
+			targetPosID, targetAssetCode, targetCurrency, targetOnBudget = tpID, tCode, tCur, tOB
 		}
 		if targetCurrency == "" {
 			targetCurrency = baseCurrency
 		}
-		payeeName = "Transfer : " + targetAccName
+		if targetPosID == srcPosID {
+			return nil, fmt.Errorf("cannot transfer to the same position")
+		}
+		payeeName = smartTransferPayeeNameTx(tx, req.BudgetID, req.TransferAccountID, targetAccName, targetAssetCode)
 		switch {
 		case srcOnBudget && targetOnBudget:
 			// On-budget to on-budget transfers do not change envelope balances.
@@ -3025,7 +3377,52 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 		}
 	}
 
-	payeeID, err := ensurePayeeTx(tx, req.BudgetID, payeeName)
+	var payeeID string
+	if isTransfer {
+		payeeID, err = ensurePositionTransferPayeeTx(tx, req.BudgetID, req.TransferAccountID, targetPosID, payeeName)
+	} else {
+		var splitTransferAccID, splitTransferPosID string
+		if req.CategoryID == CatSplit {
+			for _, st := range req.SubTransactions {
+				if strings.TrimSpace(st.TransferAccountID) != "" || strings.TrimSpace(st.TransferPositionID) != "" {
+					splitTransferAccID = strings.TrimSpace(st.TransferAccountID)
+					splitTransferPosID = strings.TrimSpace(st.TransferPositionID)
+					break
+				}
+			}
+		}
+		if isReservedTransferPayeeName(payeeName) {
+			if splitTransferAccID == "" && splitTransferPosID == "" {
+				return nil, fmt.Errorf("payee name %q uses reserved 'Transfer :' prefix; select a transfer account instead", payeeName)
+			}
+			var tAccID, tPosID, tAccName, tAssetCode string
+			if splitTransferPosID != "" {
+				if err := tx.QueryRow(`
+					SELECT p.account_id, acc.name, ast.code
+					FROM positions p
+					JOIN accounts acc ON acc.id = p.account_id
+					JOIN assets ast ON ast.id = p.asset_id
+					WHERE p.id = ? AND p.budget_id = ?
+				`, splitTransferPosID, req.BudgetID).Scan(&tAccID, &tAccName, &tAssetCode); err != nil {
+					return nil, fmt.Errorf("split transfer target position not found: %w", err)
+				}
+				tPosID = splitTransferPosID
+			} else {
+				if err := tx.QueryRow(`SELECT name FROM accounts WHERE id = ? AND budget_id = ?`, splitTransferAccID, req.BudgetID).Scan(&tAccName); err != nil {
+					return nil, fmt.Errorf("split transfer target account not found: %w", err)
+				}
+				tpID, _, tCode, _, _, _, _, tperr := resolveAccountPrimaryPositionTx(tx, req.BudgetID, splitTransferAccID)
+				if tperr != nil {
+					return nil, fmt.Errorf("split transfer target position not found: %w", tperr)
+				}
+				tAccID, tPosID, tAssetCode = splitTransferAccID, tpID, tCode
+			}
+			canonical := smartTransferPayeeNameTx(tx, req.BudgetID, tAccID, tAccName, tAssetCode)
+			payeeID, err = ensurePositionTransferPayeeTx(tx, req.BudgetID, tAccID, tPosID, canonical)
+		} else {
+			payeeID, err = ensurePayeeTx(tx, req.BudgetID, payeeName)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -3034,7 +3431,10 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 	txID := req.ID
 	var existingTransferTxID string
 	var isSplitCounterLeg bool
-	var linkedSubAmt int64
+	var isSecurityTradePair bool
+	var linkedSubAmt, linkedSubAmtMinor int64
+	var linkedSubDP int
+	var existingQtyScaled, existingUnitPrice, existingBaseMinor int64
 	srcFXToBase := LookupRateToBaseTx(tx, srcCurrency, baseCurrency)
 	counterFXToBase := 1.0
 	if isTransfer {
@@ -3043,42 +3443,107 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 	if isNew {
 		txID = uuid.NewString()
 	} else {
-		var existingAccID, existingTransferAccID, existingCatID string
+		var existingAccID, existingPosID, existingTransferAccID, existingTransferPosID, existingCatID string
 		var existingAmt int64
 		var existingFX, existingFXToBase float64
 		if err := tx.QueryRow(`
-			SELECT account_id, amount, category_id, transfer_account_id, transfer_transaction_id, exchange_rate, fx_rate
+			SELECT account_id, position_id, amount, quantity_scaled, unit_price_micros, base_amount_minor,
+			       category_id, transfer_account_id, transfer_position_id, transfer_transaction_id, exchange_rate, fx_rate
 			FROM transactions WHERE id = ? AND budget_id = ?
-		`, txID, req.BudgetID).Scan(&existingAccID, &existingAmt, &existingCatID, &existingTransferAccID, &existingTransferTxID, &existingFX, &existingFXToBase); err != nil {
+		`, txID, req.BudgetID).Scan(&existingAccID, &existingPosID, &existingAmt, &existingQtyScaled, &existingUnitPrice, &existingBaseMinor, &existingCatID, &existingTransferAccID, &existingTransferPosID, &existingTransferTxID, &existingFX, &existingFXToBase); err != nil {
 			return nil, fmt.Errorf("transaction not found: %w", err)
 		}
 		if req.AccountID != existingAccID {
 			_, _ = tx.Exec(`UPDATE transactions SET matched_tx_id = '' WHERE budget_id = ? AND (id = ? OR matched_tx_id = ?)`, req.BudgetID, txID, txID)
 		}
-		// Preserve historical frozen fx_rate when editing within the same account currency.
+		// Preserve historical frozen fx_rate when editing within the same account/position currency.
 		var existingAccCur string
-		_ = tx.QueryRow(`SELECT currency_code FROM accounts WHERE id = ?`, existingAccID).Scan(&existingAccCur)
+		if existingPosID != "" {
+			_ = tx.QueryRow(`SELECT ast.quote_currency FROM positions p JOIN assets ast ON ast.id = p.asset_id WHERE p.id = ?`, existingPosID).Scan(&existingAccCur)
+		}
 		if strings.EqualFold(existingAccCur, srcCurrency) && ValidateFXRate(existingFXToBase) == nil {
 			srcFXToBase = existingFXToBase
 		} else if !strings.EqualFold(existingAccCur, srcCurrency) {
 			clearTxFXAnchor(tx, tx, txID)
 		}
 		if existingTransferTxID != "" {
-			if err := tx.QueryRow(`SELECT amount FROM sub_transactions WHERE id = ?`, existingTransferTxID).Scan(&linkedSubAmt); err == nil {
+			if err := tx.QueryRow(`SELECT amount, amount_minor, decimal_places FROM sub_transactions WHERE id = ?`, existingTransferTxID).Scan(&linkedSubAmt, &linkedSubAmtMinor, &linkedSubDP); err == nil {
 				isSplitCounterLeg = true
-				// Counter-leg spawned by a split transfer in another account: allow harmless metadata edits
-				// (date, memo, cleared, flag), but reject structural/amount/FX edits so balances never diverge.
-				if req.AccountID != existingAccID ||
-					req.Amount != existingAmt ||
-					req.TransferAccountID != existingTransferAccID ||
-					len(req.SubTransactions) > 0 ||
-					(req.TransferAmount != 0 && req.TransferAmount != linkedSubAmt) ||
-					(req.ExchangeRate > 0 && math.Abs(req.ExchangeRate-existingFX) > 1e-4) {
+				// Counter-leg spawned by a split transfer (or fee-split trade): allow metadata edits
+				// (date, memo, cleared, flag), and for security counter-legs also allow updating QuantityScaled
+				// (recomputing implied unit_price_micros so the parent cash split stays balanced).
+				structuralChange := req.AccountID != existingAccID ||
+					srcPosID != existingPosID ||
+					(req.TransferAccountID != "" && req.TransferAccountID != existingTransferAccID) ||
+					(req.TransferPositionID != "" && req.TransferPositionID != existingTransferPosID) ||
+					len(req.SubTransactions) > 0
+				if srcAssetKind != AssetKindSecurity {
+					if req.Amount != existingAmt ||
+						(req.TransferAmount != 0 && req.TransferAmount != linkedSubAmt) ||
+						(req.ExchangeRate > 0 && math.Abs(req.ExchangeRate-existingFX) > 1e-4) {
+						structuralChange = true
+					}
+				}
+				if structuralChange {
 					return nil, fmt.Errorf("this transfer is linked to a split transaction in another account; edit the parent split transaction to change amount, accounts, or FX rate")
 				}
+				req.TransferAccountID = existingTransferAccID
+				targetPosID = existingTransferPosID
 				srcCatID = existingCatID
 				exchangeRate = existingFX
 				counterAmount = linkedSubAmt
+			} else {
+				// Check if this existing 2-leg transfer pair involves a security on either leg (no-fee trade pair).
+				var counterAssetKind string
+				var counterOnBInt int
+				_ = tx.QueryRow(`
+					SELECT COALESCE(ast.kind, 'cash'), COALESCE(p.on_budget, 0)
+					FROM transactions ct
+					LEFT JOIN positions p ON p.id = ct.position_id
+					LEFT JOIN assets ast ON ast.id = p.asset_id
+					WHERE ct.id = ? AND ct.budget_id = ?
+				`, existingTransferTxID, req.BudgetID).Scan(&counterAssetKind, &counterOnBInt)
+				if srcAssetKind == AssetKindSecurity || counterAssetKind == AssetKindSecurity {
+					isSecurityTradePair = true
+					structuralChange := req.AccountID != existingAccID ||
+						srcPosID != existingPosID ||
+						(req.TransferAccountID != "" && req.TransferAccountID != existingTransferAccID) ||
+						(req.TransferPositionID != "" && req.TransferPositionID != existingTransferPosID) ||
+						len(req.SubTransactions) > 0
+					if srcAssetKind != AssetKindSecurity {
+						if req.Amount != existingAmt {
+							structuralChange = true
+						}
+					}
+					if structuralChange {
+						return nil, fmt.Errorf("cannot change amount, quantity, or positions on an existing trade pair; delete and re-create the trade instead")
+					}
+					req.TransferAccountID = existingTransferAccID
+					targetPosID = existingTransferPosID
+					exchangeRate = existingFX
+					if srcAssetKind == AssetKindCash && srcOnBudget && counterOnBInt == 0 {
+						// Cross-scope on-budget cash leg: allow updating category_id.
+						srcCatID = req.CategoryID
+					} else {
+						srcCatID = existingCatID
+					}
+					req.CategoryID = srcCatID
+				} else if isTransfer && req.TransferAmount == 0 && req.ExchangeRate == 0 &&
+					req.Amount == existingAmt && targetPosID == existingTransferPosID && existingFX > 0 {
+					// Metadata-only edit on an existing cross-currency cash-to-cash transfer/FX conversion:
+					// preserve the counter-leg's exact agreed amount & frozen exchange_rate instead of overwriting with live FX.
+					var existingCounterAmt int64
+					var existingCounterFX float64
+					if cerr := tx.QueryRow(`SELECT amount, exchange_rate FROM transactions WHERE id = ? AND budget_id = ?`, existingTransferTxID, req.BudgetID).Scan(&existingCounterAmt, &existingCounterFX); cerr == nil && existingCounterAmt != 0 {
+						counterAmount = existingCounterAmt
+						exchangeRate = existingFX
+						if existingCounterFX > 0 {
+							counterExchangeRate = existingCounterFX
+						} else {
+							counterExchangeRate = 1.0 / existingFX
+						}
+					}
+				}
 			}
 		}
 	}
@@ -3091,7 +3556,41 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 	}
 	srcAmtMinor := MilliToMinor(req.Amount, srcDP)
 	srcAmtMilli := MinorToMilli(srcAmtMinor, srcDP)
-	srcBaseMinor := ConvertMinorWithRate(srcAmtMinor, srcDP, srcFXToBase, baseDP)
+	srcQtyScaled := srcAmtMinor
+	srcUnitPrice := int64(1_000_000)
+	var srcBaseMinor int64
+	if srcAssetKind == AssetKindSecurity {
+		srcAmtMinor = 0
+		srcAmtMilli = 0
+		srcDP = srcAssetPrec
+		if !isNew && req.QuantityScaled == nil {
+			srcQtyScaled = existingQtyScaled
+			srcUnitPrice = existingUnitPrice
+			if req.UnitPriceMicros > 0 {
+				srcUnitPrice = req.UnitPriceMicros
+			}
+			srcBaseMinor = existingBaseMinor
+		} else {
+			if req.QuantityScaled != nil {
+				srcQtyScaled = *req.QuantityScaled
+			} else {
+				srcQtyScaled = 0
+			}
+			srcUnitPrice = req.UnitPriceMicros
+			if !isNew && srcQtyScaled == 0 && existingQtyScaled == 0 && existingBaseMinor != 0 {
+				srcBaseMinor = existingBaseMinor
+			} else {
+				quoteDP := CurrencyDecimalPlaces(srcCurrency)
+				qMinor := positionMarketValueQuoteMinor(srcAssetKind, srcQtyScaled, srcAssetPrec, srcUnitPrice, quoteDP)
+				srcBaseMinor = ConvertMinorWithRate(qMinor, quoteDP, srcFXToBase, baseDP)
+			}
+		}
+	} else {
+		if req.QuantityScaled != nil {
+			srcQtyScaled = *req.QuantityScaled
+		}
+		srcBaseMinor = ConvertMinorWithRate(srcAmtMinor, srcDP, srcFXToBase, baseDP)
+	}
 	var counterAmtMinor, counterAmtMilli, counterBaseMinor int64
 	if isTransfer {
 		counterAmtMinor = MilliToMinor(counterAmount, targetDP)
@@ -3106,52 +3605,178 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 		}
 		if _, err := tx.Exec(`
 			INSERT INTO transactions (
-				id, budget_id, account_id, date, amount, amount_minor, decimal_places, base_amount_minor, base_decimal_places,
-				payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_transaction_id, exchange_rate, fx_rate
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, txID, req.BudgetID, req.AccountID, req.Date, srcAmtMilli, srcAmtMinor, srcDP, srcBaseMinor, baseDP, payeeID, srcCatID, req.Memo, req.Cleared, req.Flag, req.TransferAccountID, transferTxID, exchangeRate, srcFXToBase); err != nil {
+				id, budget_id, account_id, position_id, date, amount, amount_minor, decimal_places,
+				quantity_scaled, unit_price_micros, base_amount_minor, base_decimal_places,
+				payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_position_id, transfer_transaction_id,
+				exchange_rate, fx_rate
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, txID, req.BudgetID, req.AccountID, srcPosID, req.Date, srcAmtMilli, srcAmtMinor, srcDP, srcQtyScaled, srcUnitPrice, srcBaseMinor, baseDP, payeeID, srcCatID, req.Memo, req.Cleared, req.Flag, req.TransferAccountID, targetPosID, transferTxID, exchangeRate, srcFXToBase); err != nil {
 			return nil, err
 		}
 
 		if isTransfer {
-			counterPayeeID, err := ensurePayeeTx(tx, req.BudgetID, "Transfer : "+srcAccName)
+			counterPayeeName := smartTransferPayeeNameTx(tx, req.BudgetID, req.AccountID, srcAccName, srcAssetCode)
+			counterPayeeID, err := ensurePositionTransferPayeeTx(tx, req.BudgetID, req.AccountID, srcPosID, counterPayeeName)
 			if err != nil {
 				return nil, err
 			}
 			if _, err := tx.Exec(`
 				INSERT INTO transactions (
-					id, budget_id, account_id, date, amount, amount_minor, decimal_places, base_amount_minor, base_decimal_places,
-					payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_transaction_id, exchange_rate, fx_rate
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Uncleared', ?, ?, ?, ?, ?)
-			`, transferTxID, req.BudgetID, req.TransferAccountID, req.Date, counterAmtMilli, counterAmtMinor, targetDP, counterBaseMinor, baseDP, counterPayeeID, counterCatID, req.Memo, req.Flag, req.AccountID, txID, counterExchangeRate, counterFXToBase); err != nil {
+					id, budget_id, account_id, position_id, date, amount, amount_minor, decimal_places,
+					quantity_scaled, unit_price_micros, base_amount_minor, base_decimal_places,
+					payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_position_id, transfer_transaction_id,
+					exchange_rate, fx_rate
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1000000, ?, ?, ?, ?, ?, 'Uncleared', ?, ?, ?, ?, ?, ?)
+			`, transferTxID, req.BudgetID, req.TransferAccountID, targetPosID, req.Date, counterAmtMilli, counterAmtMinor, targetDP, counterAmtMinor, counterBaseMinor, baseDP, counterPayeeID, counterCatID, req.Memo, req.Flag, req.AccountID, srcPosID, txID, counterExchangeRate, counterFXToBase); err != nil {
 				return nil, err
 			}
 		}
 	} else if isSplitCounterLeg {
-		// Metadata-only update on a split-spawned counter-leg; never touch or insert into transactions for stID.
+		// Metadata-only update on a split-spawned counter-leg, or QuantityScaled update on a fee-split security counter-leg
+		// (recomputing implied unit_price_micros from the linked cash principal so the parent cash split stays balanced).
 		transferTxID = existingTransferTxID
-		if _, err := tx.Exec(`
-			UPDATE transactions
-			SET date = ?, memo = ?, cleared = ?, flag = ?
-			WHERE id = ? AND budget_id = ?
-		`, req.Date, req.Memo, req.Cleared, req.Flag, txID, req.BudgetID); err != nil {
-			return nil, err
+		if srcAssetKind == AssetKindSecurity && req.QuantityScaled != nil && *req.QuantityScaled != existingQtyScaled {
+			srcQtyScaled = *req.QuantityScaled
+			srcBaseMinor = existingBaseMinor
+			srcUnitPrice = existingUnitPrice
+			cashMajor := math.Abs(float64(linkedSubAmtMinor)) / pow10Int(linkedSubDP)
+			secUnits := math.Abs(float64(srcQtyScaled)) / assetScaleFactor(srcAssetPrec)
+			if secUnits > 0 && cashMajor > 0 {
+				if implied := int64(math.RoundToEven((cashMajor / secUnits) * 1e6)); implied > 0 {
+					srcUnitPrice = implied
+				}
+			}
+			if _, err := tx.Exec(`
+				UPDATE transactions
+				SET date = ?, memo = ?, cleared = ?, flag = ?, quantity_scaled = ?, unit_price_micros = ?
+				WHERE id = ? AND budget_id = ?
+			`, req.Date, req.Memo, req.Cleared, req.Flag, srcQtyScaled, srcUnitPrice, txID, req.BudgetID); err != nil {
+				return nil, err
+			}
+		} else {
+			if srcAssetKind == AssetKindSecurity {
+				srcQtyScaled = existingQtyScaled
+				srcUnitPrice = existingUnitPrice
+				srcBaseMinor = existingBaseMinor
+			}
+			if _, err := tx.Exec(`
+				UPDATE transactions
+				SET date = ?, memo = ?, cleared = ?, flag = ?
+				WHERE id = ? AND budget_id = ?
+			`, req.Date, req.Memo, req.Cleared, req.Flag, txID, req.BudgetID); err != nil {
+				return nil, err
+			}
+		}
+	} else if isSecurityTradePair {
+		// Update on either leg of a no-fee security trade pair:
+		// - Metadata-only edit (QuantityScaled == nil and UnitPriceMicros unchanged): sync only date/memo/flag.
+		// - Security leg QuantityScaled / UnitPriceMicros edit: update security leg & keep paired cash leg balanced.
+		transferTxID = existingTransferTxID
+		secQtyOrPriceChanged := srcAssetKind == AssetKindSecurity &&
+			((req.QuantityScaled != nil && *req.QuantityScaled != existingQtyScaled) ||
+				(req.UnitPriceMicros > 0 && req.UnitPriceMicros != existingUnitPrice))
+		if secQtyOrPriceChanged {
+			newQty := existingQtyScaled
+			if req.QuantityScaled != nil {
+				newQty = *req.QuantityScaled
+			}
+			newPrice := existingUnitPrice
+			if req.UnitPriceMicros > 0 {
+				newPrice = req.UnitPriceMicros
+			}
+			quoteDP := CurrencyDecimalPlaces(srcCurrency)
+			newQuoteMinor := positionMarketValueQuoteMinor(srcAssetKind, newQty, srcAssetPrec, newPrice, quoteDP)
+			newBaseMinor := ConvertMinorWithRate(newQuoteMinor, quoteDP, srcFXToBase, baseDP)
+			srcQtyScaled = newQty
+			srcUnitPrice = newPrice
+			srcBaseMinor = newBaseMinor
+
+			if _, err := tx.Exec(`
+				UPDATE transactions
+				SET date = ?, memo = ?, cleared = ?, flag = ?, quantity_scaled = ?, unit_price_micros = ?, base_amount_minor = ?
+				WHERE id = ? AND budget_id = ?
+			`, req.Date, req.Memo, req.Cleared, req.Flag, newQty, newPrice, newBaseMinor, txID, req.BudgetID); err != nil {
+				return nil, err
+			}
+			if newPrice > 0 {
+				now := time.Now().UTC().Format(time.RFC3339)
+				_, _ = tx.Exec(`
+					INSERT OR REPLACE INTO asset_prices (asset_id, date, price_micros, rate, quote_currency, source, updated_at)
+					VALUES (?, ?, ?, 0, ?, 'trade', ?)
+				`, srcAssetID, req.Date, newPrice, srcCurrency, now)
+				var maxDate string
+				_ = tx.QueryRow(`SELECT COALESCE(MAX(date), '') FROM asset_prices WHERE asset_id = ?`, srcAssetID).Scan(&maxDate)
+				if req.Date >= maxDate {
+					_, _ = tx.Exec(`UPDATE assets SET unit_price_micros = ?, price_updated_at = ? WHERE id = ?`, newPrice, now, srcAssetID)
+				}
+			}
+
+			var counterKind, counterCode string
+			var counterPrec int
+			var counterFX float64
+			if cerr := tx.QueryRow(`
+				SELECT COALESCE(ast.kind, 'cash'), COALESCE(ast.code, ''), COALESCE(ast.precision, 2), ct.fx_rate
+				FROM transactions ct
+				LEFT JOIN positions cp ON cp.id = ct.position_id
+				LEFT JOIN assets ast ON ast.id = cp.asset_id
+				WHERE ct.id = ? AND ct.budget_id = ?
+			`, transferTxID, req.BudgetID).Scan(&counterKind, &counterCode, &counterPrec, &counterFX); cerr == nil && counterKind == AssetKindCash {
+				counterCashMinor := -newQuoteMinor
+				if !strings.EqualFold(counterCode, srcCurrency) && counterFX > 0 {
+					counterCashMinor = ConvertMinorWithRate(-newBaseMinor, baseDP, 1.0/counterFX, counterPrec)
+				}
+				counterCashMilli := MinorToMilli(counterCashMinor, counterPrec)
+				counterCashBase := -newBaseMinor
+				if _, err := tx.Exec(`
+					UPDATE transactions
+					SET date = ?, memo = ?, flag = ?, amount = ?, amount_minor = ?, quantity_scaled = ?, base_amount_minor = ?
+					WHERE id = ? AND budget_id = ?
+				`, req.Date, req.Memo, req.Flag, counterCashMilli, counterCashMinor, counterCashMinor, counterCashBase, transferTxID, req.BudgetID); err != nil {
+					return nil, err
+				}
+			} else {
+				if _, err := tx.Exec(`
+					UPDATE transactions
+					SET date = ?, memo = ?, flag = ?
+					WHERE id = ? AND budget_id = ?
+				`, req.Date, req.Memo, req.Flag, transferTxID, req.BudgetID); err != nil {
+					return nil, err
+				}
+			}
+		} else {
+			if _, err := tx.Exec(`
+				UPDATE transactions
+				SET date = ?, memo = ?, cleared = ?, flag = ?, category_id = ?
+				WHERE id = ? AND budget_id = ?
+			`, req.Date, req.Memo, req.Cleared, req.Flag, srcCatID, txID, req.BudgetID); err != nil {
+				return nil, err
+			}
+			if _, err := tx.Exec(`
+				UPDATE transactions
+				SET date = ?, memo = ?, flag = ?
+				WHERE id = ? AND budget_id = ?
+			`, req.Date, req.Memo, req.Flag, transferTxID, req.BudgetID); err != nil {
+				return nil, err
+			}
 		}
 	} else {
 		switch {
 		case isTransfer && existingTransferTxID != "":
 			// Update existing transfer pair (including possible account, target account, or FX rate change).
 			transferTxID = existingTransferTxID
-			counterPayeeID, err := ensurePayeeTx(tx, req.BudgetID, "Transfer : "+srcAccName)
+			counterPayeeName := smartTransferPayeeNameTx(tx, req.BudgetID, req.AccountID, srcAccName, srcAssetCode)
+			counterPayeeID, err := ensurePositionTransferPayeeTx(tx, req.BudgetID, req.AccountID, srcPosID, counterPayeeName)
 			if err != nil {
 				return nil, err
 			}
-			// Preserve existing counter fx_rate if target account currency hasn't changed.
-			var oldCounterAccID string
+			// Preserve existing counter fx_rate if target position currency hasn't changed.
+			var oldCounterPosID string
 			var oldCounterFXToBase float64
-			if err := tx.QueryRow(`SELECT account_id, fx_rate FROM transactions WHERE id = ? AND budget_id = ?`, transferTxID, req.BudgetID).Scan(&oldCounterAccID, &oldCounterFXToBase); err == nil {
+			if err := tx.QueryRow(`SELECT position_id, fx_rate FROM transactions WHERE id = ? AND budget_id = ?`, transferTxID, req.BudgetID).Scan(&oldCounterPosID, &oldCounterFXToBase); err == nil {
 				var oldCounterCur string
-				_ = tx.QueryRow(`SELECT currency_code FROM accounts WHERE id = ?`, oldCounterAccID).Scan(&oldCounterCur)
+				if oldCounterPosID != "" {
+					_ = tx.QueryRow(`SELECT ast.quote_currency FROM positions p JOIN assets ast ON ast.id = p.asset_id WHERE p.id = ?`, oldCounterPosID).Scan(&oldCounterCur)
+				}
 				if strings.EqualFold(oldCounterCur, targetCurrency) && ValidateFXRate(oldCounterFXToBase) == nil {
 					counterFXToBase = oldCounterFXToBase
 				}
@@ -3159,10 +3784,12 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 			counterBaseMinor = ConvertMinorWithRate(counterAmtMinor, targetDP, counterFXToBase, baseDP)
 			res, err := tx.Exec(`
 				UPDATE transactions
-				SET account_id = ?, date = ?, amount = ?, amount_minor = ?, decimal_places = ?, base_amount_minor = ?, base_decimal_places = ?,
-				    payee_id = ?, category_id = ?, memo = ?, flag = ?, transfer_account_id = ?, exchange_rate = ?, fx_rate = ?
+				SET account_id = ?, position_id = ?, date = ?, amount = ?, amount_minor = ?, decimal_places = ?,
+				    quantity_scaled = ?, base_amount_minor = ?, base_decimal_places = ?,
+				    payee_id = ?, category_id = ?, memo = ?, flag = ?, transfer_account_id = ?, transfer_position_id = ?,
+				    exchange_rate = ?, fx_rate = ?
 				WHERE id = ? AND budget_id = ?
-			`, req.TransferAccountID, req.Date, counterAmtMilli, counterAmtMinor, targetDP, counterBaseMinor, baseDP, counterPayeeID, counterCatID, req.Memo, req.Flag, req.AccountID, counterExchangeRate, counterFXToBase, transferTxID, req.BudgetID)
+			`, req.TransferAccountID, targetPosID, req.Date, counterAmtMilli, counterAmtMinor, targetDP, counterAmtMinor, counterBaseMinor, baseDP, counterPayeeID, counterCatID, req.Memo, req.Flag, req.AccountID, srcPosID, counterExchangeRate, counterFXToBase, transferTxID, req.BudgetID)
 			if err != nil {
 				return nil, err
 			}
@@ -3170,26 +3797,31 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 				// Counter-row was missing; recreate it cleanly.
 				if _, err := tx.Exec(`
 					INSERT INTO transactions (
-						id, budget_id, account_id, date, amount, amount_minor, decimal_places, base_amount_minor, base_decimal_places,
-						payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_transaction_id, exchange_rate, fx_rate
-					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Uncleared', ?, ?, ?, ?, ?)
-				`, transferTxID, req.BudgetID, req.TransferAccountID, req.Date, counterAmtMilli, counterAmtMinor, targetDP, counterBaseMinor, baseDP, counterPayeeID, counterCatID, req.Memo, req.Flag, req.AccountID, txID, counterExchangeRate, counterFXToBase); err != nil {
+						id, budget_id, account_id, position_id, date, amount, amount_minor, decimal_places,
+						quantity_scaled, unit_price_micros, base_amount_minor, base_decimal_places,
+						payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_position_id, transfer_transaction_id,
+						exchange_rate, fx_rate
+					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1000000, ?, ?, ?, ?, ?, 'Uncleared', ?, ?, ?, ?, ?, ?)
+				`, transferTxID, req.BudgetID, req.TransferAccountID, targetPosID, req.Date, counterAmtMilli, counterAmtMinor, targetDP, counterAmtMinor, counterBaseMinor, baseDP, counterPayeeID, counterCatID, req.Memo, req.Flag, req.AccountID, srcPosID, txID, counterExchangeRate, counterFXToBase); err != nil {
 					return nil, err
 				}
 			}
 		case isTransfer && existingTransferTxID == "":
 			// Transition non-transfer -> transfer: create paired counter-transaction.
 			transferTxID = uuid.NewString()
-			counterPayeeID, err := ensurePayeeTx(tx, req.BudgetID, "Transfer : "+srcAccName)
+			counterPayeeName := smartTransferPayeeNameTx(tx, req.BudgetID, req.AccountID, srcAccName, srcAssetCode)
+			counterPayeeID, err := ensurePositionTransferPayeeTx(tx, req.BudgetID, req.AccountID, srcPosID, counterPayeeName)
 			if err != nil {
 				return nil, err
 			}
 			if _, err := tx.Exec(`
 				INSERT INTO transactions (
-					id, budget_id, account_id, date, amount, amount_minor, decimal_places, base_amount_minor, base_decimal_places,
-					payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_transaction_id, exchange_rate, fx_rate
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Uncleared', ?, ?, ?, ?, ?)
-			`, transferTxID, req.BudgetID, req.TransferAccountID, req.Date, counterAmtMilli, counterAmtMinor, targetDP, counterBaseMinor, baseDP, counterPayeeID, counterCatID, req.Memo, req.Flag, req.AccountID, txID, counterExchangeRate, counterFXToBase); err != nil {
+					id, budget_id, account_id, position_id, date, amount, amount_minor, decimal_places,
+					quantity_scaled, unit_price_micros, base_amount_minor, base_decimal_places,
+					payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_position_id, transfer_transaction_id,
+					exchange_rate, fx_rate
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1000000, ?, ?, ?, ?, ?, 'Uncleared', ?, ?, ?, ?, ?, ?)
+			`, transferTxID, req.BudgetID, req.TransferAccountID, targetPosID, req.Date, counterAmtMilli, counterAmtMinor, targetDP, counterAmtMinor, counterBaseMinor, baseDP, counterPayeeID, counterCatID, req.Memo, req.Flag, req.AccountID, srcPosID, txID, counterExchangeRate, counterFXToBase); err != nil {
 				return nil, err
 			}
 		case !isTransfer && existingTransferTxID != "":
@@ -3202,39 +3834,70 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 
 		if _, err := tx.Exec(`
 			UPDATE transactions
-			SET account_id = ?, date = ?, amount = ?, amount_minor = ?, decimal_places = ?, base_amount_minor = ?, base_decimal_places = ?,
-			    payee_id = ?, category_id = ?, memo = ?, cleared = ?, flag = ?, transfer_account_id = ?, transfer_transaction_id = ?, exchange_rate = ?, fx_rate = ?
+			SET account_id = ?, position_id = ?, date = ?, amount = ?, amount_minor = ?, decimal_places = ?,
+			    quantity_scaled = ?, unit_price_micros = ?, base_amount_minor = ?, base_decimal_places = ?,
+			    payee_id = ?, category_id = ?, memo = ?, cleared = ?, flag = ?,
+			    transfer_account_id = ?, transfer_position_id = ?, transfer_transaction_id = ?, exchange_rate = ?, fx_rate = ?
 			WHERE id = ? AND budget_id = ?
-		`, req.AccountID, req.Date, srcAmtMilli, srcAmtMinor, srcDP, srcBaseMinor, baseDP, payeeID, srcCatID, req.Memo, req.Cleared, req.Flag, req.TransferAccountID, transferTxID, exchangeRate, srcFXToBase, txID, req.BudgetID); err != nil {
+		`, req.AccountID, srcPosID, req.Date, srcAmtMilli, srcAmtMinor, srcDP, srcQtyScaled, srcUnitPrice, srcBaseMinor, baseDP, payeeID, srcCatID, req.Memo, req.Cleared, req.Flag, req.TransferAccountID, targetPosID, transferTxID, exchangeRate, srcFXToBase, txID, req.BudgetID); err != nil {
 			return nil, err
 		}
 	}
 
-	// Always clean up old sub-transactions and any counter-transactions linked from old split transfer legs.
+	// Always clean up old sub-transactions and any counter-transactions linked from old split transfer legs,
+	// while preserving linked security trade counter-legs (e.g. fee-split trades from CreateTradeOrConvert)
+	// when the parent split row is edited.
+	type oldSecSplitLink struct {
+		subID          string
+		counterTxID    string
+		transferAccID  string
+		transferPosID  string
+		amtMinor       int64
+		payeeID        string
+		exchangeRate   float64
+		transferAmt    int64
+		targetOnBudget bool
+		matched        bool
+	}
+	var oldSecLinks []*oldSecSplitLink
 	if !isNew || len(req.SubTransactions) > 0 {
 		if !isNew {
 			oldSubRows, err := tx.Query(`
-				SELECT transfer_transaction_id FROM sub_transactions
-				WHERE transaction_id = ? AND transfer_transaction_id != ''
-			`, txID)
+				SELECT st.id, st.transfer_transaction_id, st.transfer_account_id, st.transfer_position_id,
+				       st.amount_minor, st.payee_id, st.exchange_rate, st.transfer_amount,
+				       COALESCE(ast.kind, 'cash'), COALESCE(cp.on_budget, 0)
+				FROM sub_transactions st
+				LEFT JOIN transactions ct ON ct.id = st.transfer_transaction_id AND ct.budget_id = ?
+				LEFT JOIN positions cp ON cp.id = ct.position_id
+				LEFT JOIN assets ast ON ast.id = cp.asset_id
+				WHERE st.transaction_id = ? AND st.transfer_transaction_id != ''
+			`, req.BudgetID, txID)
 			if err != nil {
 				return nil, err
 			}
-			var oldSubCounterIDs []string
+			var oldCashCounterIDs []string
 			for oldSubRows.Next() {
-				var cid string
-				if err := oldSubRows.Scan(&cid); err != nil {
+				var l oldSecSplitLink
+				var kind string
+				var targetOnBInt int
+				if err := oldSubRows.Scan(&l.subID, &l.counterTxID, &l.transferAccID, &l.transferPosID, &l.amtMinor, &l.payeeID, &l.exchangeRate, &l.transferAmt, &kind, &targetOnBInt); err != nil {
 					oldSubRows.Close()
 					return nil, err
 				}
-				oldSubCounterIDs = append(oldSubCounterIDs, cid)
+				l.targetOnBudget = targetOnBInt != 0
+				if kind == AssetKindSecurity && len(req.SubTransactions) > 0 {
+					copyL := l
+					oldSecLinks = append(oldSecLinks, &copyL)
+				} else {
+					oldCashCounterIDs = append(oldCashCounterIDs, l.counterTxID)
+				}
 			}
 			if err := oldSubRows.Err(); err != nil {
 				oldSubRows.Close()
 				return nil, err
 			}
 			oldSubRows.Close()
-			for _, cid := range oldSubCounterIDs {
+			for _, cid := range oldCashCounterIDs {
 				if _, err := tx.Exec(`DELETE FROM transactions WHERE id = ? AND budget_id = ?`, cid, req.BudgetID); err != nil {
 					return nil, err
 				}
@@ -3263,6 +3926,7 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 			subPayeeName := strings.TrimSpace(st.PayeeName)
 			subPayeeID := ""
 			subTransferAccID := strings.TrimSpace(st.TransferAccountID)
+			subTransferPosID := strings.TrimSpace(st.TransferPositionID)
 			subTransferTxID := ""
 			subTransferCurrency := ""
 			subFXRate := 1.0
@@ -3270,14 +3934,85 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 
 			subAmtMilli := MinorToMilli(subNativeMinors[idx], srcDP)
 
-			if subTransferAccID != "" {
-				if subTransferAccID == req.AccountID {
+			// Match against any preserved security trade split line first.
+			var matchedSecLink *oldSecSplitLink
+			for _, l := range oldSecLinks {
+				if l.matched {
+					continue
+				}
+				if (st.ID != "" && st.ID == l.subID) || (subTransferPosID != "" && subTransferPosID == l.transferPosID) {
+					matchedSecLink = l
+					break
+				}
+			}
+			if matchedSecLink != nil {
+				matchedSecLink.matched = true
+				if subNativeMinors[idx] != matchedSecLink.amtMinor ||
+					(subTransferPosID != "" && subTransferPosID != matchedSecLink.transferPosID) ||
+					(subTransferAccID != "" && subTransferAccID != matchedSecLink.transferAccID) {
+					return nil, fmt.Errorf("cannot change amount or target position of a linked security trade split line; delete and re-create the trade instead")
+				}
+				stID = matchedSecLink.subID
+				if srcOnBudget && !matchedSecLink.targetOnBudget {
+					cat := strings.TrimSpace(st.CategoryID)
+					if cat == CatSplit {
+						return nil, fmt.Errorf("split transfer line cannot use Split category")
+					}
+					subCatID = cat
+				} else {
+					subCatID = ""
+				}
+				subTransferAccID = matchedSecLink.transferAccID
+				subTransferPosID = matchedSecLink.transferPosID
+				subTransferTxID = matchedSecLink.counterTxID
+				subPayeeID = matchedSecLink.payeeID
+				subFXRate = matchedSecLink.exchangeRate
+				if subFXRate <= 0 {
+					subFXRate = 1.0
+				}
+				subTransferAmt = matchedSecLink.transferAmt
+				subMemo := st.Memo
+				if subMemo == "" {
+					subMemo = req.Memo
+				}
+				if _, err := tx.Exec(`
+					UPDATE transactions SET date = ?, memo = ?, flag = ?
+					WHERE id = ? AND budget_id = ?
+				`, req.Date, subMemo, req.Flag, subTransferTxID, req.BudgetID); err != nil {
+					return nil, err
+				}
+			} else if subTransferAccID != "" || subTransferPosID != "" {
+				if subTransferPosID != "" && subTransferPosID == srcPosID {
+					return nil, fmt.Errorf("split transfer cannot target the same position")
+				}
+				if subTransferPosID == "" && subTransferAccID == req.AccountID {
 					return nil, fmt.Errorf("split transfer cannot target the same account")
 				}
-				var tAccName, tCurrency string
+				var tAccName, tCurrency, tAssetCode string
 				var tOnBudget bool
-				if err := tx.QueryRow(`SELECT name, on_budget, currency_code FROM accounts WHERE id = ? AND budget_id = ?`, subTransferAccID, req.BudgetID).Scan(&tAccName, &tOnBudget, &tCurrency); err != nil {
-					return nil, fmt.Errorf("split transfer target account not found: %w", err)
+				if subTransferPosID != "" {
+					var posAccID string
+					var onBInt int
+					if err := tx.QueryRow(`
+						SELECT p.account_id, acc.name, ast.code, ast.quote_currency, p.on_budget
+						FROM positions p
+						JOIN accounts acc ON acc.id = p.account_id
+						JOIN assets ast ON ast.id = p.asset_id
+						WHERE p.id = ? AND p.budget_id = ?
+					`, subTransferPosID, req.BudgetID).Scan(&posAccID, &tAccName, &tAssetCode, &tCurrency, &onBInt); err != nil {
+						return nil, fmt.Errorf("split transfer target position not found: %w", err)
+					}
+					subTransferAccID = posAccID
+					tOnBudget = onBInt != 0
+				} else {
+					if err := tx.QueryRow(`SELECT name FROM accounts WHERE id = ? AND budget_id = ?`, subTransferAccID, req.BudgetID).Scan(&tAccName); err != nil {
+						return nil, fmt.Errorf("split transfer target account not found: %w", err)
+					}
+					tpID, _, tCode, _, tCur, _, tOB, tperr := resolveAccountPrimaryPositionTx(tx, req.BudgetID, subTransferAccID)
+					if tperr != nil {
+						return nil, fmt.Errorf("split transfer target position not found: %w", tperr)
+					}
+					subTransferPosID, tAssetCode, tCurrency, tOnBudget = tpID, tCode, tCur, tOB
 				}
 				if tCurrency == "" {
 					tCurrency = baseCurrency
@@ -3309,12 +4044,13 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 					return nil, fmt.Errorf("split transfer FX: %w", fxErr)
 				}
 
-				subPayeeName = "Transfer : " + tAccName
-				subPayeeID, err = ensurePayeeTx(tx, req.BudgetID, subPayeeName)
+				subPayeeName = smartTransferPayeeNameTx(tx, req.BudgetID, subTransferAccID, tAccName, tAssetCode)
+				subPayeeID, err = ensurePositionTransferPayeeTx(tx, req.BudgetID, subTransferAccID, subTransferPosID, subPayeeName)
 				if err != nil {
 					return nil, err
 				}
-				counterPayeeID, err := ensurePayeeTx(tx, req.BudgetID, "Transfer : "+srcAccName)
+				counterPayeeName := smartTransferPayeeNameTx(tx, req.BudgetID, req.AccountID, srcAccName, srcAssetCode)
+				counterPayeeID, err := ensurePositionTransferPayeeTx(tx, req.BudgetID, req.AccountID, srcPosID, counterPayeeName)
 				if err != nil {
 					return nil, err
 				}
@@ -3331,13 +4067,18 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 				subCounterBaseMinor := ConvertMinorWithRate(subCounterAmtMinor, subTargetDP, subCounterFXToBase, baseDP)
 				if _, err := tx.Exec(`
 					INSERT INTO transactions (
-						id, budget_id, account_id, date, amount, amount_minor, decimal_places, base_amount_minor, base_decimal_places,
-						payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_transaction_id, exchange_rate, fx_rate
-					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Uncleared', ?, ?, ?, ?, ?)
-				`, subTransferTxID, req.BudgetID, subTransferAccID, req.Date, subCounterAmtMilli, subCounterAmtMinor, subTargetDP, subCounterBaseMinor, baseDP, counterPayeeID, counterCatID, subMemo, req.Flag, req.AccountID, stID, counterFXRate, subCounterFXToBase); err != nil {
+						id, budget_id, account_id, position_id, date, amount, amount_minor, decimal_places,
+						quantity_scaled, unit_price_micros, base_amount_minor, base_decimal_places,
+						payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_position_id, transfer_transaction_id,
+						exchange_rate, fx_rate
+					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1000000, ?, ?, ?, ?, ?, 'Uncleared', ?, ?, ?, ?, ?, ?)
+				`, subTransferTxID, req.BudgetID, subTransferAccID, subTransferPosID, req.Date, subCounterAmtMilli, subCounterAmtMinor, subTargetDP, subCounterAmtMinor, subCounterBaseMinor, baseDP, counterPayeeID, counterCatID, subMemo, req.Flag, req.AccountID, srcPosID, stID, counterFXRate, subCounterFXToBase); err != nil {
 					return nil, err
 				}
 			} else if subPayeeName != "" {
+				if isReservedTransferPayeeName(subPayeeName) {
+					return nil, fmt.Errorf("sub-transaction payee name %q uses reserved 'Transfer :' prefix; select a transfer account instead", subPayeeName)
+				}
 				subPayeeID, err = ensurePayeeTx(tx, req.BudgetID, subPayeeName)
 				if err != nil {
 					return nil, err
@@ -3347,30 +4088,39 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 			if _, err := tx.Exec(`
 				INSERT INTO sub_transactions (
 					id, transaction_id, category_id, amount, amount_minor, decimal_places, base_amount_minor, base_decimal_places,
-					memo, flag, payee_id, transfer_account_id, transfer_transaction_id, exchange_rate, transfer_amount
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			`, stID, txID, subCatID, subAmtMilli, subNativeMinors[idx], srcDP, subBaseMinors[idx], baseDP, st.Memo, st.Flag, subPayeeID, subTransferAccID, subTransferTxID, subFXRate, subTransferAmt); err != nil {
+					memo, flag, payee_id, transfer_account_id, transfer_position_id, transfer_transaction_id, exchange_rate, transfer_amount
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			`, stID, txID, subCatID, subAmtMilli, subNativeMinors[idx], srcDP, subBaseMinors[idx], baseDP, st.Memo, st.Flag, subPayeeID, subTransferAccID, subTransferPosID, subTransferTxID, subFXRate, subTransferAmt); err != nil {
 				return nil, err
 			}
 			savedSubs = append(savedSubs, SubTransaction{
-				ID:                stID,
-				TransactionID:     txID,
-				CategoryID:        subCatID,
-				Amount:            subAmtMilli,
-				AmountMinor:       subNativeMinors[idx],
-				DecimalPlaces:     srcDP,
-				BaseAmountMinor:   subBaseMinors[idx],
-				BaseDecimalPlaces: baseDP,
-				Memo:              st.Memo,
-				Flag:              st.Flag,
-				PayeeID:           subPayeeID,
-				PayeeName:         subPayeeName,
-				TransferAccountID: subTransferAccID,
-				TransferTxID:      subTransferTxID,
-				TransferCurrency:  subTransferCurrency,
-				ExchangeRate:      subFXRate,
-				TransferAmount:    subTransferAmt,
+				ID:                 stID,
+				TransactionID:      txID,
+				CategoryID:         subCatID,
+				Amount:             subAmtMilli,
+				AmountMinor:        subNativeMinors[idx],
+				DecimalPlaces:      srcDP,
+				BaseAmountMinor:    subBaseMinors[idx],
+				BaseDecimalPlaces:  baseDP,
+				Memo:               st.Memo,
+				Flag:               st.Flag,
+				PayeeID:            subPayeeID,
+				PayeeName:          subPayeeName,
+				TransferAccountID:  subTransferAccID,
+				TransferPositionID: subTransferPosID,
+				TransferTxID:       subTransferTxID,
+				TransferCurrency:   subTransferCurrency,
+				ExchangeRate:       subFXRate,
+				TransferAmount:     subTransferAmt,
 			})
+		}
+		// Any previously linked security counter-leg whose split line was removed gets deleted cleanly.
+		for _, l := range oldSecLinks {
+			if !l.matched {
+				if _, err := tx.Exec(`DELETE FROM transactions WHERE id = ? AND budget_id = ?`, l.counterTxID, req.BudgetID); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 
@@ -3384,30 +4134,38 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 	}
 
 	return &Transaction{
-		ID:                txID,
-		BudgetID:          req.BudgetID,
-		AccountID:         req.AccountID,
-		AccountName:       srcAccName,
-		AccountCurrency:   srcCurrency,
-		Date:              req.Date,
-		Amount:            srcAmtMilli,
-		AmountMinor:       srcAmtMinor,
-		DecimalPlaces:     srcDP,
-		BaseAmountMinor:   srcBaseMinor,
-		BaseDecimalPlaces: baseDP,
-		PayeeID:           payeeID,
-		PayeeName:         payeeName,
-		CategoryID:        req.CategoryID,
-		Memo:              req.Memo,
-		Cleared:           req.Cleared,
-		Flag:              req.Flag,
-		TransferAccountID: req.TransferAccountID,
-		TransferTxID:      transferTxID,
-		TransferCurrency:  targetCurrency,
-		ExchangeRate:      exchangeRate,
-		FXRate:            srcFXToBase,
-		TransferAmount:    retTransferAmt,
-		SubTransactions:   savedSubs,
+		ID:                 txID,
+		BudgetID:           req.BudgetID,
+		AccountID:          req.AccountID,
+		AccountName:        srcAccName,
+		AccountCurrency:    srcCurrency,
+		PositionID:         srcPosID,
+		AssetID:            srcAssetID,
+		AssetCode:          srcAssetCode,
+		AssetKind:          srcAssetKind,
+		AssetPrecision:     srcAssetPrec,
+		Date:               req.Date,
+		Amount:             srcAmtMilli,
+		AmountMinor:        srcAmtMinor,
+		DecimalPlaces:      srcDP,
+		QuantityScaled:     srcQtyScaled,
+		UnitPriceMicros:    srcUnitPrice,
+		BaseAmountMinor:    srcBaseMinor,
+		BaseDecimalPlaces:  baseDP,
+		PayeeID:            payeeID,
+		PayeeName:          payeeName,
+		CategoryID:         req.CategoryID,
+		Memo:               req.Memo,
+		Cleared:            req.Cleared,
+		Flag:               req.Flag,
+		TransferAccountID:  req.TransferAccountID,
+		TransferPositionID: targetPosID,
+		TransferTxID:       transferTxID,
+		TransferCurrency:   targetCurrency,
+		ExchangeRate:       exchangeRate,
+		FXRate:             srcFXToBase,
+		TransferAmount:     retTransferAmt,
+		SubTransactions:    savedSubs,
 	}, nil
 }
 
@@ -3437,9 +4195,10 @@ func (v *Vault) UpdateTransactionFXRate(txID string, fxRate float64) error {
 	var dp int
 	var accCur, baseCur string
 	if err := tx.QueryRow(`
-		SELECT t.amount_minor, t.decimal_places, COALESCE(a.currency_code, b.currency_code, 'USD'), COALESCE(b.currency_code, 'USD')
+		SELECT t.amount_minor, t.decimal_places, COALESCE(ast.quote_currency, b.currency_code, 'USD'), COALESCE(b.currency_code, 'USD')
 		FROM transactions t
-		JOIN accounts a ON a.id = t.account_id
+		LEFT JOIN positions pos ON pos.id = t.position_id
+		LEFT JOIN assets ast ON ast.id = pos.asset_id
 		JOIN budgets b ON b.id = t.budget_id
 		WHERE t.id = ?
 	`, txID).Scan(&amtMinor, &dp, &accCur, &baseCur); err != nil {
@@ -3573,7 +4332,7 @@ func (v *Vault) DeleteTransaction(budgetID, txID string) error {
 	// If deleting the counter-leg of a split transfer, unlink the referencing sub_transaction.
 	if _, err := tx.Exec(`
 		UPDATE sub_transactions
-		SET transfer_account_id = '', transfer_transaction_id = ''
+		SET transfer_account_id = '', transfer_position_id = '', transfer_transaction_id = ''
 		WHERE transfer_transaction_id = ?
 		  AND transaction_id IN (SELECT id FROM transactions WHERE budget_id = ?)
 	`, txID, budgetID); err != nil {
@@ -3752,9 +4511,9 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 		SELECT st.transaction_id, st.category_id, st.base_amount_minor, st.payee_id, COALESCE(sp.name, ''), st.transfer_account_id
 		FROM sub_transactions st
 		JOIN transactions t ON t.id = st.transaction_id
-		JOIN accounts a ON a.id = t.account_id
+		JOIN positions pos ON pos.id = t.position_id
 		LEFT JOIN payees sp ON sp.id = st.payee_id
-		WHERE t.budget_id = ? AND a.on_budget = 1
+		WHERE t.budget_id = ? AND pos.on_budget = 1
 		  AND substr(t.date, 1, 7) >= ? AND substr(t.date, 1, 7) <= ?
 		ORDER BY st.rowid ASC
 	`, budgetID, startMonth, endMonth)
@@ -3782,11 +4541,94 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 		trendMap[m] = &MonthlyTrendPoint{Month: m}
 	}
 
-	var onBudget, tracking int64
-	trackingLedgerByAcc := make(map[string]int64)
-	var priorOnBudget, priorTracking int64
-	deltaOnBudget := make(map[string]int64, len(months))
-	deltaTracking := make(map[string]int64, len(months))
+	// Preload dated price/FX snapshots from asset_prices for historical month-end Net Worth valuation.
+	type priceSnap struct {
+		date        string
+		priceMicros int64
+		rate        float64
+		quoteCur    string
+	}
+	priceHistByAsset := make(map[string][]priceSnap)
+	fxHistByCur := make(map[string][]priceSnap)
+	if apRows, apErr := v.db.QueryContext(ctx, `
+		SELECT ap.asset_id, ast.kind, upper(ast.code), ap.date, ap.price_micros, ap.rate, COALESCE(ap.quote_currency, '')
+		FROM asset_prices ap
+		JOIN assets ast ON ast.id = ap.asset_id
+		WHERE ast.budget_id = ?
+		ORDER BY ap.date ASC
+	`, budgetID); apErr == nil {
+		for apRows.Next() {
+			var aid, kind, code, dt, qCur string
+			var pm int64
+			var rt float64
+			if apRows.Scan(&aid, &kind, &code, &dt, &pm, &rt, &qCur) == nil {
+				if kind == AssetKindCash && rt > 0 {
+					fxHistByCur[code] = append(fxHistByCur[code], priceSnap{date: dt, rate: rt, quoteCur: strings.ToUpper(strings.TrimSpace(qCur))})
+				} else if pm > 0 {
+					priceHistByAsset[aid] = append(priceHistByAsset[aid], priceSnap{date: dt, priceMicros: pm, quoteCur: strings.ToUpper(strings.TrimSpace(qCur))})
+				}
+			}
+		}
+		apRows.Close()
+	}
+
+	priceAsOf := func(assetID, month string, fallbackMicros int64) int64 {
+		snaps := priceHistByAsset[assetID]
+		if len(snaps) == 0 {
+			return fallbackMicros
+		}
+		cutoff := month + "-31"
+		var chosen int64
+		for _, s := range snaps {
+			if s.date <= cutoff {
+				chosen = s.priceMicros
+			} else {
+				break
+			}
+		}
+		if chosen > 0 {
+			return chosen
+		}
+		return fallbackMicros
+	}
+	fxAsOf := func(quoteCur, month string) float64 {
+		if strings.EqualFold(quoteCur, currencyCode) {
+			return 1.0
+		}
+		snaps := fxHistByCur[strings.ToUpper(quoteCur)]
+		cutoff := month + "-31"
+		var chosen float64
+		var chosenBase string
+		for _, s := range snaps {
+			if s.date <= cutoff {
+				chosen = s.rate
+				chosenBase = s.quoteCur
+			} else {
+				break
+			}
+		}
+		if chosen > 0 {
+			if chosenBase == "" || strings.EqualFold(chosenBase, currencyCode) {
+				return chosen
+			}
+			// Re-express historical FX snapshot stored under a previous base currency into current baseCurrency.
+			return chosen * liveRateForCurrency(rates, chosenBase, currencyCode)
+		}
+		return liveRateForCurrency(rates, quoteCur, currencyCode)
+	}
+
+	type posReportState struct {
+		assetID     string
+		kind        string
+		quoteCur    string
+		prec        int
+		liveMicros  int64
+		onBudget    bool
+		totalQty    int64
+		priorQty    int64
+		deltaByMon  map[string]int64
+	}
+	posStates := make(map[string]*posReportState)
 	catSpendMap := make(map[string]*CategorySpendItem)
 	payeeSpendMap := make(map[string]*CategorySpendItem)
 	var totalPayeeOutflow int64
@@ -3801,10 +4643,12 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 
 	tRows, err := v.db.QueryContext(ctx, `
 		SELECT
-			t.id, substr(t.date, 1, 7), t.category_id, t.amount_minor, t.decimal_places, t.base_amount_minor,
-			t.transfer_account_id, t.payee_id, COALESCE(p.name, ''), a.on_budget, a.currency_code, t.account_id
+			t.id, substr(t.date, 1, 7), t.category_id, t.quantity_scaled, t.base_amount_minor,
+			t.transfer_account_id, t.payee_id, COALESCE(p.name, ''),
+			pos.id, pos.on_budget, ast.id, ast.kind, ast.quote_currency, ast.precision, ast.unit_price_micros
 		FROM transactions t
-		JOIN accounts a ON a.id = t.account_id
+		JOIN positions pos ON pos.id = t.position_id
+		JOIN assets ast ON ast.id = pos.asset_id
 		LEFT JOIN payees p ON p.id = t.payee_id
 		WHERE t.budget_id = ?
 	`, budgetID)
@@ -3812,41 +4656,33 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 		return nil, err
 	}
 	for tRows.Next() {
-		var txID, m, cid, transferAccID, payeeID, payeeName, accCur, txAccID string
-		var amtMinor, baseMinor int64
-		var dp int
-		var onBud bool
-		if err := tRows.Scan(&txID, &m, &cid, &amtMinor, &dp, &baseMinor, &transferAccID, &payeeID, &payeeName, &onBud, &accCur, &txAccID); err != nil {
+		var txID, m, cid, transferAccID, payeeID, payeeName, posID, assetID, kind, quoteCur string
+		var qtyScaled, baseMinor, liveMicros int64
+		var onBInt, prec int
+		if err := tRows.Scan(&txID, &m, &cid, &qtyScaled, &baseMinor, &transferAccID, &payeeID, &payeeName, &posID, &onBInt, &assetID, &kind, &quoteCur, &prec, &liveMicros); err != nil {
 			tRows.Close()
 			return nil, err
 		}
-		if accCur == "" {
-			accCur = currencyCode
+		onBud := onBInt != 0
+		if quoteCur == "" {
+			quoteCur = currencyCode
 		}
-		// Net Worth / balance valuation uses live fx_rates; historical cash flows sum pure frozen integer base_amount_minor.
-		liveRate := 1.0
-		if !strings.EqualFold(accCur, currencyCode) {
-			liveRate = rates[strings.ToUpper(accCur)]
-			if ValidateFXRate(liveRate) != nil {
-				liveRate = DefaultRateToBase(accCur, currencyCode)
+		ps := posStates[posID]
+		if ps == nil {
+			ps = &posReportState{
+				assetID: assetID, kind: kind, quoteCur: quoteCur, prec: prec,
+				liveMicros: liveMicros, onBudget: onBud, deltaByMon: make(map[string]int64),
 			}
+			posStates[posID] = ps
 		}
-		liveBaseMinor := ConvertMinorWithRate(amtMinor, dp, liveRate, baseDP)
-		if !onBud {
-			tracking += liveBaseMinor
-			trackingLedgerByAcc[txAccID] += liveBaseMinor
-			if len(m) != 7 || m < startMonth {
-				priorTracking += liveBaseMinor
-			} else if m <= endMonth {
-				deltaTracking[m] += liveBaseMinor
-			}
-			continue
-		}
-		onBudget += liveBaseMinor
+		ps.totalQty += qtyScaled
 		if len(m) != 7 || m < startMonth {
-			priorOnBudget += liveBaseMinor
+			ps.priorQty += qtyScaled
 		} else if m <= endMonth {
-			deltaOnBudget[m] += liveBaseMinor
+			ps.deltaByMon[m] += qtyScaled
+		}
+		if !onBud {
+			continue
 		}
 
 		if m < startMonth || m > endMonth {
@@ -3925,24 +4761,27 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 	}
 	tRows.Close()
 
-	// Real-time Net Worth: priced Holdings-Valued off-budget accounts count at market value in the headline
-	// and in the latest NetWorthTrends point ONLY when the range reaches the current/latest month
-	// (historical ranges like 2024-01..2024-12 stay on ledger history — no daily price history exists).
-	var mvAdjustment int64
-	if mvMap, mvErr := loadAccountMarketValues(v.db, budgetID, currencyCode, baseDP, rates); mvErr == nil && len(mvMap) > 0 {
-		mvAdjustment = applyMarketValueAdjustment(mvMap, trackingLedgerByAcc)
-		tracking += mvAdjustment
-	}
-	liveThresholdMonth := time.Now().Format("2006-01")
-	if len(availMonths) > 0 && availMonths[0] > liveThresholdMonth {
-		liveThresholdMonth = availMonths[0]
+	// Headline current Net Worth across all positions (live prices + live FX).
+	var onBudget, tracking int64
+	for _, ps := range posStates {
+		qDP := CurrencyDecimalPlaces(ps.quoteCur)
+		qMinor := positionMarketValueQuoteMinor(ps.kind, ps.totalQty, ps.prec, ps.liveMicros, qDP)
+		fx := liveRateForCurrency(rates, ps.quoteCur, currencyCode)
+		baseVal := ConvertMinorWithRate(qMinor, qDP, fx, baseDP)
+		if ps.onBudget {
+			onBudget += baseVal
+		} else {
+			tracking += baseVal
+		}
 	}
 
 	var totalIncome, totalExpense int64
 	trends := make([]MonthlyTrendPoint, 0, len(months))
 	netWorthTrends := make([]NetWorthPoint, 0, len(months))
-	cumOnBudget := priorOnBudget
-	cumTracking := priorTracking
+	cumQtyByPos := make(map[string]int64, len(posStates))
+	for pid, ps := range posStates {
+		cumQtyByPos[pid] = ps.priorQty
+	}
 	for _, m := range months {
 		pt := trendMap[m]
 		if pt.Expense < 0 {
@@ -3958,17 +4797,32 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 			Net:     MinorToMilli(pt.Net, baseDP),
 		})
 
-		cumOnBudget += deltaOnBudget[m]
-		cumTracking += deltaTracking[m]
-		pointTracking := cumTracking
-		if m == months[len(months)-1] && m >= liveThresholdMonth {
-			pointTracking += mvAdjustment
+		var monthOnBudget, monthTracking int64
+		for pid, ps := range posStates {
+			cumQtyByPos[pid] += ps.deltaByMon[m]
+			qty := cumQtyByPos[pid]
+			if qty == 0 {
+				continue
+			}
+			qDP := CurrencyDecimalPlaces(ps.quoteCur)
+			pm := ps.liveMicros
+			if ps.kind == AssetKindSecurity {
+				pm = priceAsOf(ps.assetID, m, ps.liveMicros)
+			}
+			qMinor := positionMarketValueQuoteMinor(ps.kind, qty, ps.prec, pm, qDP)
+			fx := fxAsOf(ps.quoteCur, m)
+			valBase := ConvertMinorWithRate(qMinor, qDP, fx, baseDP)
+			if ps.onBudget {
+				monthOnBudget += valBase
+			} else {
+				monthTracking += valBase
+			}
 		}
 		netWorthTrends = append(netWorthTrends, NetWorthPoint{
 			Month:    m,
-			OnBudget: MinorToMilli(cumOnBudget, baseDP),
-			Tracking: MinorToMilli(pointTracking, baseDP),
-			NetWorth: MinorToMilli(cumOnBudget+pointTracking, baseDP),
+			OnBudget: MinorToMilli(monthOnBudget, baseDP),
+			Tracking: MinorToMilli(monthTracking, baseDP),
+			NetWorth: MinorToMilli(monthOnBudget+monthTracking, baseDP),
 		})
 	}
 

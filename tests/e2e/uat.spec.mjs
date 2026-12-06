@@ -295,19 +295,28 @@ test.describe('Huey Finance — End-to-End Encrypted Desktop UAT (M1–M5)', () 
     await expect(page.getByTestId('budget-table')).toBeVisible();
     await expect(page.getByTestId('sidebar-base-currency')).toContainText('CHF');
 
-    // Verify M4.5/M5 2-Level Collapsible Sidebar Hierarchy + Closed Accounts
+    // Verify Collapsible Sidebar Hierarchy (By Account & By Asset under Budgeted / Off-Budget + Closed)
     await expect(page.getByTestId('sidebar-scope-budget')).toBeVisible();
-    await expect(page.getByTestId('sidebar-ccy-group-budget-CHF')).toBeVisible();
+    await expect(page.getByTestId('sidebar-mode-account-list')).toBeVisible();
 
-    // Collapse & re-expand CHF currency group
+    // Collapse & re-expand Budgeted scope in default By Account mode
     const sidebarAccounts = page.locator('[data-testid^="sidebar-account-"]');
     const initialActiveAccCount = await sidebarAccounts.count();
     expect(initialActiveAccCount).toBeGreaterThan(0);
 
-    await page.getByTestId('sidebar-ccy-group-budget-CHF').click();
-    await expect(sidebarAccounts).toHaveCount(0);
-    await page.getByTestId('sidebar-ccy-group-budget-CHF').click();
+    await page.getByTestId('sidebar-scope-budget').click();
+    await expect(page.getByTestId('sidebar-scope-section-budget').locator('[data-testid^="sidebar-account-"]')).toHaveCount(0);
+    await page.getByTestId('sidebar-scope-budget').click();
     await expect(sidebarAccounts).toHaveCount(initialActiveAccCount);
+
+    // Switch to By Asset mode and verify CHF asset group collapse/expand under Budgeted, then restore By Account
+    await page.getByTestId('sidebar-group-select').selectOption('asset');
+    await expect(page.getByTestId('sidebar-asset-group-budget-CHF')).toBeVisible();
+    await page.getByTestId('sidebar-asset-toggle-budget-CHF').click();
+    await expect(page.getByTestId('sidebar-asset-section-budget-CHF').locator('[data-testid^="sidebar-position-"]')).toHaveCount(0);
+    await page.getByTestId('sidebar-asset-toggle-budget-CHF').click();
+    await expect(page.getByTestId('sidebar-asset-section-budget-CHF').locator('[data-testid^="sidebar-position-"]').first()).toBeVisible();
+    await page.getByTestId('sidebar-group-select').selectOption('account');
 
     // Closed Accounts should be collapsed by default -> expand to reveal imported closed legacy budget accounts
     await expect(page.getByTestId('sidebar-scope-closed')).toBeVisible();
@@ -799,7 +808,7 @@ test.describe('Huey Finance — End-to-End Encrypted Desktop UAT (M1–M5)', () 
     await page.getByTestId('account-submit-btn').click();
     await expect(page.getByTestId('modal-root')).toBeHidden();
 
-    await expect(page.getByTestId('sidebar-ccy-group-budget-SGD')).toBeVisible();
+    await expect(page.getByTestId('sidebar-scope-section-budget')).toContainText('UAT SGD Checking');
     const sgdSidebarBtn = sidebarAccounts.filter({ hasText: 'UAT SGD Checking' }).first();
     await expect(sgdSidebarBtn).toBeVisible();
 
@@ -980,7 +989,8 @@ test.describe('Huey Finance — End-to-End Encrypted Desktop UAT (M1–M5)', () 
       .first();
     await expect(vaultSgdItem).toBeVisible();
     await vaultSgdItem.locator('button[data-testid^="vault-ynab-import-btn-"]').click();
-    await expect(page.getByTestId('sidebar-ccy-group-budget-SGD')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('budget-view')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('sidebar-scope-budget')).toBeVisible();
 
     // M5 #58 Sidebar Scroll Preservation Test: expand closed accounts so sidebar overflows,
     // scroll down, click an account, and assert scrollTop does NOT snap back to 0!
@@ -1102,8 +1112,9 @@ test.describe('Huey Finance — End-to-End Encrypted Desktop UAT (M1–M5)', () 
     await page.getByTestId('holding-save-btn').click();
     await expect(page.getByTestId('alloc-holding-form')).toHaveCount(0);
     await expect(page.getByTestId('allocation-view')).toContainText('GRAB');
-    await expect(page.locator('[data-testid^="holding-units-"]').first()).toContainText('2,485');
-    await expect(page.locator('[data-testid^="holding-unit-price-"]').first()).toContainText('4.85');
+    const grabHoldingRow = page.locator('tr.holding-row', { hasText: 'GRAB' }).first();
+    await expect(grabHoldingRow.locator('[data-testid^="holding-units-"]')).toContainText('2,485');
+    await expect(grabHoldingRow.locator('[data-testid^="holding-unit-price-"]')).toContainText('4.85');
 
     // Add a 100% account-balance-synced holding (CPF Ordinary -> Social Security / CPF)
     const cpfCard = page
@@ -1123,7 +1134,7 @@ test.describe('Huey Finance — End-to-End Encrypted Desktop UAT (M1–M5)', () 
     await page.getByTestId('holding-class-select').selectOption(cpfOpt);
     await page.getByTestId('holding-save-btn').click();
     await expect(page.getByTestId('alloc-holding-form')).toHaveCount(0);
-    await expect(page.getByTestId('allocation-view')).toContainText('CPF OA Balance');
+    await expect(cpfCard).toContainText(/Social Security|CPF/i);
 
     // Verify Total Portfolio > 0 and stacked SVG renders non-zero segments
     const allocTotalCents = parseDisplayedCents(
@@ -1235,19 +1246,24 @@ test.describe('Huey Finance — End-to-End Encrypted Desktop UAT (M1–M5)', () 
     await page.getByTestId('nav-vault').click();
     await expect(page.getByTestId('vault-view')).toBeVisible();
 
-    await expect(page.getByTestId('vault-info-cipher')).toContainText(/Adiantum/i);
-    await expect(page.getByTestId('vault-info-cipher')).toContainText(/Argon2id/i);
+    await expect(page.getByTestId('vault-info-name')).toBeVisible();
+    await expect(page.getByTestId('vault-info-cipher')).toHaveCount(0);
     await expect(page.getByTestId('vault-info-path')).toContainText(dataDir);
     await expect(page.getByTestId('vault-fx-card')).toBeVisible();
     await expect(page.getByTestId('base-currency-select')).toHaveValue('CHF');
+    await expect(page.getByTestId('settings-open-assets-btn')).toBeVisible();
 
-    // M4/M7 Live FX Refresh (mock online 200 OK -> SGD = 1 / 1.50 = 0.666667)
+    // Navigate from Settings directly to Assets for live FX refresh
+    await page.getByTestId('settings-open-assets-btn').click();
+    await expect(page.getByTestId('assets-view')).toBeVisible();
+
+    // M4/M7 Live FX Refresh (mock online 200 OK -> SGD = 1 / 1.50 = 0.666667 -> CHF 0.6667)
     // Must update live Net Worth while leaving historical Budget TBB & Budgeted 100% UNCHANGED!
     fxServerOffline = false;
-    await page.getByTestId('fx-refresh-btn').click();
-    await expect(page.getByTestId('fx-rate-input-SGD')).toHaveValue(/^0\.666667$/);
-    await expect(page.getByTestId('fx-last-updated')).toBeVisible();
-    await expect(page.getByTestId('fx-offline-notice')).toBeHidden();
+    await page.getByTestId('assets-refresh-all-btn').click();
+    await expect(page.getByTestId('asset-row-SGD')).toContainText('CHF 0.6667');
+    await expect(page.getByTestId('assets-refresh-all-btn')).toBeEnabled();
+    await expect(page.getByTestId('assets-refresh-all-btn')).toHaveText('Refresh All Prices & FX');
 
     // Verify Net Worth updated with new live SGD FX rate
     await expect(async () => {
@@ -1268,19 +1284,20 @@ test.describe('Huey Finance — End-to-End Encrypted Desktop UAT (M1–M5)', () 
         frozenBudgetedBeforeLiveFX
       );
     }).toPass();
-    await page.getByTestId('nav-vault').click();
-    await expect(page.getByTestId('vault-view')).toBeVisible();
 
-    // M4 Offline Fallback (mock 503 -> shows fx-offline-notice AND preserves cached 0.666667!)
+    // M4 Offline Fallback (mock 503 -> preserves cached 0.6667 without clobbering!)
+    await page.getByTestId('nav-assets').click();
+    await expect(page.getByTestId('assets-view')).toBeVisible();
     fxServerOffline = true;
     allowExpectedRpcError = true;
-    await page.getByTestId('fx-refresh-btn').click();
-    await expect(page.getByTestId('fx-offline-notice')).toBeVisible();
-    await expect(page.getByTestId('fx-rate-input-SGD')).toHaveValue(/^0\.666667$/);
+    await page.getByTestId('assets-refresh-all-btn').click();
+    await expect(page.getByTestId('asset-row-SGD')).toContainText('CHF 0.6667');
     allowExpectedRpcError = false;
     fxServerOffline = false;
 
-    // Base Currency switch (CHF -> USD -> CHF)
+    // Base Currency switch in Settings (CHF -> USD -> CHF)
+    await page.getByTestId('nav-vault').click();
+    await expect(page.getByTestId('vault-view')).toBeVisible();
     await page.getByTestId('base-currency-select').selectOption('USD');
     await page.getByTestId('base-currency-save-btn').click();
     await expect(page.getByTestId('sidebar-base-currency')).toContainText('USD');
@@ -1341,7 +1358,7 @@ test.describe('Huey Finance — End-to-End Encrypted Desktop UAT (M1–M5)', () 
     await page.getByTestId('unlock-password-input').fill(NEW_PASSWORD);
     await page.getByTestId('unlock-vault-btn').click();
     await expect(page.getByTestId('app-shell')).toBeVisible();
-    await expect(page.getByTestId('sidebar-ccy-group-budget-SGD')).toBeVisible();
+    await expect(page.getByTestId('sidebar-scope-section-budget')).toContainText('UOB One');
     await page.getByTestId('nav-budget').click();
     await expect(page.getByTestId('budget-view')).toBeVisible();
     await page.getByTestId('month-latest-btn').click();

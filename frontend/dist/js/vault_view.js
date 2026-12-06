@@ -1,6 +1,6 @@
 /**
- * 04 Vault & FX View (`vault_view.js`).
- * Active encrypted vault details, Multi-Currency Base Currency & FX Rates panel,
+ * 04 Settings & Vault View (`vault_view.js`).
+ * Active encrypted vault details, Base Currency selector (with direct link to Assets for FX),
  * Legacy Budget Detector & Multi-Currency Merger, and Security (Change Passphrase / Lock).
  */
 
@@ -13,18 +13,19 @@ import {
   formatDateTime,
   evaluatePasswordStrength,
 } from './format.js';
-import { showToast, openPromptModal, confirmDialog, CURRENCY_CODES, getTrackedCurrencies } from './ui.js';
+import { showToast, openPromptModal, confirmDialog, getTrackedCurrencies } from './ui.js';
 import { THEMES, getTheme, setTheme, getMascotSrc } from './theme.js';
 import { createPayeesPanelController } from './payees_panel.js';
 
 export function createVaultViewController() {
   let activeTab = 'general'; // 'general' | 'payees'
   let importingPath = null;
-  let refreshingFX = false;
-  let fxOfflineNotice = '';
   let creatingBackup = false;
   let busyBackupId = null;
+  let bulkDeletingBackups = false;
   let backupLabelDraft = '';
+  const selectedBackupIds = new Set();
+  let lastBackupAnchorIdx = null;
   let localSeq = 0;
   const payeesPanel = createPayeesPanelController();
 
@@ -50,6 +51,12 @@ export function createVaultViewController() {
     }
 
     if (stale()) return;
+
+    const validBackupIds = new Set(backups.map((b) => b.id));
+    for (const id of [...selectedBackupIds]) {
+      if (!validBackupIds.has(id)) selectedBackupIds.delete(id);
+    }
+    if (selectedBackupIds.size === 0) lastBackupAnchorIdx = null;
 
     const prevScrollTop = container.scrollTop;
     const budget = ctx.budget;
@@ -108,74 +115,6 @@ export function createVaultViewController() {
     const baseSelectOpts = allBaseOpts
       .map((c) => `<option value="${escapeAttr(c)}" ${c === baseCcy ? 'selected' : ''}>${escapeHtml(c)}</option>`)
       .join('');
-
-    const sortedRates = [...fxRates].sort((a, b) => {
-      if (a.currencyCode === baseCcy) return -1;
-      if (b.currencyCode === baseCcy) return 1;
-      return (a.currencyCode || '').localeCompare(b.currencyCode || '');
-    });
-
-    const latestFXUpdate = fxRates.reduce((latest, r) => {
-      if (!r?.updatedAt) return latest;
-      return !latest || String(r.updatedAt) > latest ? String(r.updatedAt) : latest;
-    }, '');
-
-    const fxRowsHtml = sortedRates.length > 0
-      ? sortedRates.map((r) => {
-          const code = (r.currencyCode || '').toUpperCase();
-          const isBase = code === baseCcy;
-          const rateVal = Number.isFinite(r.rateToBase) ? Number(r.rateToBase.toFixed(6)) : 1;
-          return `
-            <tr class="fx-rate-row ${isBase ? 'fx-rate-row-base' : ''}" data-testid="fx-rate-row-${escapeAttr(code)}">
-              <td class="fx-col-ccy">
-                <span class="currency-badge">${escapeHtml(code)}</span>
-                ${isBase ? '<span class="swiss-pill swiss-pill-red">BASE</span>' : ''}
-              </td>
-              <td class="fx-col-eq mono-text">1 ${escapeHtml(code)} =</td>
-              <td class="fx-col-input">
-                ${isBase ? `
-                  <span class="mono-num fx-base-fixed">1.0000 ${escapeHtml(baseCcy)}</span>
-                ` : `
-                  <div class="fx-input-group">
-                    <input
-                      type="text"
-                      inputmode="decimal"
-                      class="input input-sm mono-num fx-rate-input"
-                      value="${escapeAttr(String(rateVal))}"
-                      data-orig-val="${escapeAttr(String(rateVal))}"
-                      data-fx-input="${escapeAttr(code)}"
-                      data-testid="fx-rate-input-${escapeAttr(code)}"
-                      aria-label="Exchange rate for ${escapeAttr(code)} to ${escapeAttr(baseCcy)}"
-                    />
-                    <span class="mono-meta">${escapeHtml(baseCcy)}</span>
-                  </div>
-                `}
-              </td>
-              <td class="fx-col-action">
-                ${isBase ? '' : `
-                  <div class="fx-action-group">
-                    <button
-                      type="button"
-                      class="btn btn-secondary btn-sm fx-save-btn"
-                      data-fx-save="${escapeAttr(code)}"
-                      data-testid="fx-rate-save-${escapeAttr(code)}"
-                      disabled
-                    >Save</button>
-                    <button
-                      type="button"
-                      class="micro-icon-btn micro-icon-danger fx-remove-btn"
-                      data-fx-remove="${escapeAttr(code)}"
-                      data-testid="fx-rate-remove-${escapeAttr(code)}"
-                      title="Remove ${escapeAttr(code)}"
-                      aria-label="Remove ${escapeAttr(code)}"
-                    >×</button>
-                  </div>
-                `}
-              </td>
-            </tr>
-          `;
-        }).join('')
-      : `<tr><td colspan="4" class="table-empty-cell">Initialize a unified budget to configure FX conversion rates.</td></tr>`;
 
     container.innerHTML = `
       <div class="view-page" data-testid="vault-view">
@@ -271,10 +210,6 @@ export function createVaultViewController() {
                   <dd class="mono-text break-all" data-testid="vault-info-path">${escapeHtml(vaultInfo?.path || '—')}</dd>
                 </div>
                 <div class="spec-row">
-                  <dt>CIPHER</dt>
-                  <dd class="mono-text text-emerald" data-testid="vault-info-cipher">${escapeHtml(vaultInfo?.cipher || 'Adiantum + Argon2id')}</dd>
-                </div>
-                <div class="spec-row">
                   <dt>FILE SIZE</dt>
                   <dd class="tabular-num" data-testid="vault-info-size">${escapeHtml(formatBytes(vaultInfo?.sizeBytes || 0))}</dd>
                 </div>
@@ -333,23 +268,16 @@ export function createVaultViewController() {
             </div>
           </section>
 
-          <!-- Card 3: Multi-Currency Base & FX Rates -->
+          <!-- Card 3: Base Reporting Currency -->
           <section class="panel-card" data-testid="vault-fx-card">
             <div class="panel-header">
               <div>
-                <h2 class="panel-title">FX Rates</h2>
+                <h2 class="panel-title">Base Currency</h2>
               </div>
               <div class="panel-header-actions">
-                ${budget ? `
-                  <button
-                    type="button"
-                    class="btn btn-secondary btn-sm"
-                    id="fx-refresh-btn"
-                    data-testid="fx-refresh-btn"
-                    ${refreshingFX ? 'disabled' : ''}
-                  >${refreshingFX ? 'Refreshing…' : 'Refresh Live Rates'}</button>
-                  <span class="currency-badge" data-testid="fx-card-base-badge">BASE · ${escapeHtml(baseCcy)}</span>
-                ` : `<button type="button" class="btn btn-primary btn-sm" id="vault-init-budget-btn" data-testid="vault-init-budget-btn">Initialize Ledger</button>`}
+                ${budget
+                  ? `<span class="currency-badge" data-testid="fx-card-base-badge">BASE · ${escapeHtml(baseCcy)}</span>`
+                  : `<button type="button" class="btn btn-primary btn-sm" id="vault-init-budget-btn" data-testid="vault-init-budget-btn">Initialize Ledger</button>`}
               </div>
             </div>
             <div class="panel-body">
@@ -364,59 +292,17 @@ export function createVaultViewController() {
                       <button type="button" class="btn btn-primary btn-sm" id="base-currency-save-btn" data-testid="base-currency-save-btn">Update Base</button>
                     </div>
                   </div>
-                  <div class="fx-status-strip" data-testid="fx-last-updated">
-                    <span class="mono-meta">LAST UPDATED: ${escapeHtml(latestFXUpdate ? formatDateTime(latestFXUpdate) : 'CACHED DEFAULTS')}</span>
-                    <span class="mono-meta">AUTO-REFRESH: HOURLY</span>
+                  <div class="field-hint">Used for Budget Envelopes, Net Worth, and Analytics rollups. Individual accounts retain their native currency.</div>
+                  <div class="base-currency-assets-row">
+                    <button type="button" class="btn btn-secondary btn-sm" id="settings-open-assets-btn" data-testid="settings-open-assets-btn">Manage Currencies &amp; FX in Assets →</button>
                   </div>
-                  ${fxOfflineNotice ? `
-                    <div class="fx-offline-notice" data-testid="fx-offline-notice">${escapeHtml(fxOfflineNotice)}</div>
-                  ` : ''}
-                  <div class="field-hint">Used for Budget Envelopes, Net Worth, and Analytics rollups. Individual accounts always retain their native currency.</div>
                 </div>
-
-                <div class="fx-table-wrap">
-                  <table class="swiss-table fx-rates-table" data-testid="fx-rates-table">
-                    <thead>
-                      <tr>
-                        <th class="fx-col-ccy">CURRENCY</th>
-                        <th class="fx-col-eq">UNIT</th>
-                        <th class="fx-col-input">RATE TO ${escapeHtml(baseCcy)}</th>
-                        <th class="fx-col-action"></th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      ${fxRowsHtml}
-                    </tbody>
-                  </table>
-                </div>
-
-                <form id="fx-add-currency-form" class="fx-add-row" data-testid="fx-add-currency-form" novalidate>
-                  <input
-                    type="text"
-                    id="fx-add-code"
-                    class="input input-sm mono-text fx-add-code-input"
-                    maxlength="3"
-                    placeholder="CAD"
-                    aria-label="Currency code"
-                    data-testid="fx-add-code-input"
-                  />
-                  <input
-                    type="text"
-                    inputmode="decimal"
-                    id="fx-add-rate"
-                    class="input input-sm mono-num fx-add-rate-input"
-                    placeholder="Rate to ${escapeAttr(baseCcy)} (opt.)"
-                    aria-label="Initial exchange rate"
-                    data-testid="fx-add-rate-input"
-                  />
-                  <button type="submit" class="btn btn-secondary btn-sm" id="fx-add-btn" data-testid="fx-add-btn">+ Add</button>
-                </form>
               ` : `
                 <div class="empty-inline-box">
                   <img src="${escapeAttr(getMascotSrc())}" alt="Huey" class="empty-mascot-sm" data-huey-mascot />
                   <div>
-                    <div class="empty-inline-title">Unified Multi-Currency Ledger not initialized</div>
-                    <div class="empty-inline-desc">Import a legacy budget or click <strong>Initialize Ledger</strong> to configure Base Currency &amp; FX rates.</div>
+                    <div class="empty-inline-title">Ledger not initialized</div>
+                    <div class="empty-inline-desc">Import a legacy budget or click <strong>Initialize Ledger</strong> to configure a base currency.</div>
                   </div>
                 </div>
               `}
@@ -465,9 +351,43 @@ export function createVaultViewController() {
             </div>
           </div>
           <div class="panel-body backups-table-wrap">
+            ${selectedBackupIds.size > 0 ? `
+              <div class="tx-bulk-bar backups-bulk-bar" data-testid="backups-bulk-bar">
+                <div class="tx-bulk-left">
+                  <strong class="tabular-num" data-testid="backups-bulk-count">${selectedBackupIds.size} selected</strong>
+                </div>
+                <div class="tx-bulk-right">
+                  <button
+                    type="button"
+                    class="btn btn-danger btn-sm"
+                    id="backup-bulk-delete-btn"
+                    data-testid="backup-bulk-delete-btn"
+                    ${bulkDeletingBackups ? 'disabled' : ''}
+                  >${bulkDeletingBackups ? 'Deleting…' : `Delete Selected (${selectedBackupIds.size})`}</button>
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    id="backup-bulk-clear-btn"
+                    data-testid="backup-bulk-clear-btn"
+                    ${bulkDeletingBackups ? 'disabled' : ''}
+                  >Clear</button>
+                </div>
+              </div>
+            ` : ''}
             <table class="swiss-table backups-table" data-testid="backups-table">
               <thead>
                 <tr>
+                  <th class="col-select">
+                    <input
+                      type="checkbox"
+                      id="backup-select-all"
+                      class="tx-select-cb"
+                      data-testid="backup-select-all"
+                      aria-label="Select all snapshots"
+                      ${backups.length > 0 && selectedBackupIds.size === backups.length ? 'checked' : ''}
+                      ${backups.length === 0 ? 'disabled' : ''}
+                    />
+                  </th>
                   <th class="backup-col-time">CREATED</th>
                   <th class="backup-col-label">LABEL</th>
                   <th class="backup-col-type">TYPE</th>
@@ -477,11 +397,24 @@ export function createVaultViewController() {
               </thead>
               <tbody>
                 ${backups.length > 0
-                  ? backups.map((s) => {
-                      const isBusy = busyBackupId === s.id;
+                  ? backups.map((s, idx) => {
+                      const isBusy = busyBackupId === s.id || bulkDeletingBackups;
+                      const isSelected = selectedBackupIds.has(s.id);
                       const displayLabel = s.label || s.id;
                       return `
-                        <tr class="backup-row" data-backup-id="${escapeAttr(s.id)}" data-testid="backup-row-${escapeAttr(s.id)}">
+                        <tr class="backup-row ${isSelected ? 'tx-row-selected' : ''}" data-backup-id="${escapeAttr(s.id)}" data-testid="backup-row-${escapeAttr(s.id)}">
+                          <td class="col-select">
+                            <input
+                              type="checkbox"
+                              class="tx-select-cb"
+                              data-backup-select="${escapeAttr(s.id)}"
+                              data-backup-idx="${idx}"
+                              data-testid="backup-select-${escapeAttr(s.id)}"
+                              aria-label="Select snapshot ${escapeAttr(displayLabel)}"
+                              ${isSelected ? 'checked' : ''}
+                              ${bulkDeletingBackups ? 'disabled' : ''}
+                            />
+                          </td>
                           <td class="mono-text tabular-num backup-col-time">${escapeHtml(formatDateTime(s.createdAt))}</td>
                           <td class="backup-col-label">${escapeHtml(displayLabel)}</td>
                           <td class="backup-col-type">
@@ -497,7 +430,7 @@ export function createVaultViewController() {
                                 data-backup-label="${escapeAttr(displayLabel)}"
                                 data-testid="backup-restore-${escapeAttr(s.id)}"
                                 ${isBusy ? 'disabled' : ''}
-                              >${isBusy ? 'Working…' : 'Restore'}</button>
+                              >${busyBackupId === s.id ? 'Working…' : 'Restore'}</button>
                               <button
                                 type="button"
                                 class="micro-icon-btn micro-icon-danger"
@@ -511,7 +444,7 @@ export function createVaultViewController() {
                         </tr>
                       `;
                     }).join('')
-                  : `<tr><td colspan="5" class="table-empty-cell">No snapshots yet.</td></tr>`}
+                  : `<tr><td colspan="6" class="table-empty-cell">No snapshots yet.</td></tr>`}
               </tbody>
             </table>
           </div>
@@ -521,7 +454,7 @@ export function createVaultViewController() {
     `;
 
     container.scrollTop = prevScrollTop;
-    bindEvents(container, ctx, baseCcy);
+    bindEvents(container, ctx, baseCcy, backups);
 
     if (activeTab === 'payees') {
       const slot = container.querySelector('#settings-payees-slot');
@@ -534,7 +467,7 @@ export function createVaultViewController() {
     }
   }
 
-  function bindEvents(container, ctx, currentBaseCcy) {
+  function bindEvents(container, ctx, currentBaseCcy, backups = []) {
     container.querySelector('#vault-init-budget-btn')?.addEventListener('click', ctx.onRequestNewBudget);
 
     container.querySelectorAll('[data-settings-tab]').forEach((btn) => {
@@ -553,26 +486,8 @@ export function createVaultViewController() {
       });
     });
 
-    // Refresh Live Online FX Rates (graceful offline cache fallback)
-    container.querySelector('#fx-refresh-btn')?.addEventListener('click', async () => {
-      if (refreshingFX) return;
-      refreshingFX = true;
-      fxOfflineNotice = '';
-      render(container, ctx);
-      try {
-        await api.refreshFXRates();
-        refreshingFX = false;
-        fxOfflineNotice = '';
-        showToast(`Live FX rates refreshed (${currentBaseCcy} base)`, 'success');
-        await ctx.onFXChanged();
-      } catch (err) {
-        refreshingFX = false;
-        fxOfflineNotice = `Offline or FX provider unavailable (${err.message || 'network error'}) — using last cached rates.`;
-        showToast('Offline — keeping last cached FX rates', 'info');
-        if (!ctx.isStale?.()) {
-          render(container, ctx);
-        }
-      }
+    container.querySelector('#settings-open-assets-btn')?.addEventListener('click', () => {
+      ctx.onNavigateToAsset?.(null);
     });
 
     // Update Base Currency
@@ -588,122 +503,13 @@ export function createVaultViewController() {
       btn.textContent = 'Updating…';
       try {
         await api.setBaseCurrency(nextBase);
-        fxOfflineNotice = '';
-        showToast(`Base currency updated to ${nextBase} and FX rates normalized`, 'success');
+        showToast(`Base currency updated to ${nextBase}`, 'success');
         await ctx.onFXChanged();
       } catch (err) {
         showToast(err.message || 'Failed to update base currency', 'error');
         btn.disabled = false;
         btn.textContent = 'Update Base';
       }
-    });
-
-    // Enable FX row Save button only when the row's input value is modified
-    container.querySelectorAll('[data-fx-input]').forEach((input) => {
-      input.addEventListener('input', () => {
-        input.classList.remove('input-invalid');
-        const row = input.closest('tr');
-        const saveBtn = row?.querySelector('[data-fx-save]');
-        if (!saveBtn) return;
-        const orig = (input.getAttribute('data-orig-val') || '').trim();
-        const cur = input.value.trim();
-        saveBtn.disabled = cur === '' || cur === orig;
-      });
-    });
-
-    // Save individual FX rate
-    container.querySelectorAll('[data-fx-save]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const ccy = btn.getAttribute('data-fx-save');
-        const input = btn.closest('tr')?.querySelector('[data-fx-input]');
-        const raw = input?.value?.replace(/,/g, '.').trim() || '';
-        const rate = /^\d+(\.\d+)?$/.test(raw) ? Number.parseFloat(raw) : NaN;
-        if (!Number.isFinite(rate) || rate <= 0 || rate > 1e9) {
-          input?.classList.add('input-invalid');
-          showToast(`Enter a valid positive FX rate for ${ccy}`, 'error');
-          return;
-        }
-        input?.classList.remove('input-invalid');
-        btn.disabled = true;
-        btn.textContent = '…';
-        try {
-          await api.setFXRate(ccy, rate);
-          showToast(`Updated FX rate: 1 ${ccy} = ${rate} ${currentBaseCcy}`, 'success');
-          await ctx.onFXChanged();
-        } catch (err) {
-          showToast(err.message || `Failed to save FX rate for ${ccy}`, 'error');
-          btn.disabled = false;
-          btn.textContent = 'Save';
-        }
-      });
-    });
-
-    // Add tracked currency
-    const fxAddForm = container.querySelector('#fx-add-currency-form');
-    const fxAddCode = container.querySelector('#fx-add-code');
-    const fxAddRate = container.querySelector('#fx-add-rate');
-    const fxAddBtn = container.querySelector('#fx-add-btn');
-
-    fxAddCode?.addEventListener('input', () => {
-      fxAddCode.classList.remove('input-invalid');
-      fxAddCode.value = fxAddCode.value.replace(/[^a-zA-Z]/g, '').toUpperCase().slice(0, 3);
-    });
-    fxAddRate?.addEventListener('input', () => fxAddRate.classList.remove('input-invalid'));
-
-    fxAddForm?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      if (!ctx.budget) return;
-      const code = (fxAddCode?.value || '').trim().toUpperCase();
-      if (!/^[A-Z]{3}$/.test(code)) {
-        fxAddCode?.classList.add('input-invalid');
-        showToast('Enter a 3-letter ISO currency code (e.g. CAD)', 'error');
-        fxAddCode?.focus();
-        return;
-      }
-      const rawRate = (fxAddRate?.value || '').replace(/,/g, '.').trim();
-      let rate = 0;
-      if (rawRate !== '') {
-        rate = /^\d+(\.\d+)?$/.test(rawRate) ? Number.parseFloat(rawRate) : NaN;
-        if (!Number.isFinite(rate) || rate <= 0 || rate > 1e9) {
-          fxAddRate?.classList.add('input-invalid');
-          showToast('Enter a valid positive rate or leave blank', 'error');
-          fxAddRate?.focus();
-          return;
-        }
-      }
-      if (fxAddBtn) {
-        fxAddBtn.disabled = true;
-        fxAddBtn.textContent = 'Adding…';
-      }
-      try {
-        await api.addCurrency(ctx.budget.id, code, rate);
-        showToast(`Added currency ${code}`, 'success');
-        await ctx.onFXChanged();
-      } catch (err) {
-        showToast(err.message || `Failed to add ${code}`, 'error');
-        if (fxAddBtn) {
-          fxAddBtn.disabled = false;
-          fxAddBtn.textContent = '+ Add';
-        }
-      }
-    });
-
-    // Remove tracked currency
-    container.querySelectorAll('[data-fx-remove]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        if (!ctx.budget) return;
-        const code = btn.getAttribute('data-fx-remove');
-        if (!code) return;
-        btn.disabled = true;
-        try {
-          await api.removeCurrency(ctx.budget.id, code);
-          showToast(`Removed currency ${code}`, 'info');
-          await ctx.onFXChanged();
-        } catch (err) {
-          showToast(err.message || `Failed to remove ${code}`, 'error');
-          btn.disabled = false;
-        }
-      });
     });
 
     // Re-scan legacy budget
@@ -853,6 +659,83 @@ export function createVaultViewController() {
           render(container, ctx);
         }
       });
+    });
+
+    // Backup Snapshots: Select All, Shift+Click Range Select, Bulk Delete
+    const backupSelectAll = container.querySelector('#backup-select-all');
+    if (backupSelectAll) {
+      backupSelectAll.indeterminate = selectedBackupIds.size > 0 && selectedBackupIds.size < backups.length;
+      backupSelectAll.addEventListener('change', () => {
+        if (backupSelectAll.checked) {
+          backups.forEach((b) => selectedBackupIds.add(b.id));
+        } else {
+          selectedBackupIds.clear();
+        }
+        lastBackupAnchorIdx = null;
+        render(container, ctx);
+      });
+    }
+
+    container.querySelectorAll('[data-backup-select]').forEach((cb) => {
+      cb.addEventListener('click', (e) => {
+        const id = cb.getAttribute('data-backup-select');
+        const idx = Number.parseInt(cb.getAttribute('data-backup-idx'), 10);
+        if (!id || Number.isNaN(idx)) return;
+        const checked = cb.checked;
+        if (e.shiftKey && lastBackupAnchorIdx !== null && lastBackupAnchorIdx >= 0 && lastBackupAnchorIdx < backups.length) {
+          window.getSelection?.()?.removeAllRanges();
+          const [lo, hi] = lastBackupAnchorIdx <= idx ? [lastBackupAnchorIdx, idx] : [idx, lastBackupAnchorIdx];
+          for (let i = lo; i <= hi; i += 1) {
+            if (checked) selectedBackupIds.add(backups[i].id);
+            else selectedBackupIds.delete(backups[i].id);
+          }
+        } else if (checked) {
+          selectedBackupIds.add(id);
+        } else {
+          selectedBackupIds.delete(id);
+        }
+        lastBackupAnchorIdx = idx;
+        render(container, ctx);
+      });
+    });
+
+    container.querySelector('#backup-bulk-clear-btn')?.addEventListener('click', () => {
+      selectedBackupIds.clear();
+      lastBackupAnchorIdx = null;
+      render(container, ctx);
+    });
+
+    container.querySelector('#backup-bulk-delete-btn')?.addEventListener('click', async () => {
+      const ids = backups.map((b) => b.id).filter((id) => selectedBackupIds.has(id));
+      if (ids.length === 0 || bulkDeletingBackups) return;
+      const ok = await confirmDialog({
+        title: `Delete ${ids.length} Backup Snapshot${ids.length === 1 ? '' : 's'}?`,
+        message: `Permanently delete ${ids.length} selected backup snapshot${ids.length === 1 ? '' : 's'}?`,
+        confirmLabel: `Delete (${ids.length})`,
+        danger: true,
+      });
+      if (!ok) return;
+      bulkDeletingBackups = true;
+      render(container, ctx);
+      let deleted = 0;
+      let failed = 0;
+      for (const id of ids) {
+        try {
+          await api.deleteBackupSnapshot(id);
+          deleted += 1;
+          selectedBackupIds.delete(id);
+        } catch {
+          failed += 1;
+        }
+      }
+      bulkDeletingBackups = false;
+      lastBackupAnchorIdx = null;
+      if (failed > 0) {
+        showToast(`Deleted ${deleted} snapshot${deleted === 1 ? '' : 's'} (${failed} failed)`, 'info');
+      } else {
+        showToast(`Deleted ${deleted} snapshot${deleted === 1 ? '' : 's'}`, 'info');
+      }
+      render(container, ctx);
     });
 
     // Change Vault Password form

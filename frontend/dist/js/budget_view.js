@@ -731,18 +731,6 @@ export function createBudgetViewController() {
           </div>
         </header>
 
-        <!-- Sub-toolbar -->
-        <div class="table-subbar">
-          <div class="table-subbar-left"></div>
-          <div class="table-subbar-right">
-            <span class="micro-hint tabular-num" data-testid="kpi-activity" style="display:none">${escapeHtml(formatMoney(focal.totalActivity, cc))}</span>
-            <span class="micro-hint tabular-num" data-testid="kpi-available" style="display:none">${escapeHtml(formatMoney(focal.totalAvailable, cc))}</span>
-            <button type="button" class="link-btn" id="toggle-collapse-all-btn">
-              ${collapsedGroups.size > 0 ? 'Expand All Groups' : 'Collapse All Groups'}
-            </button>
-          </div>
-        </div>
-
         <!-- Multi-Month Side-by-Side Swiss Budget Grid (dynamic 1..6 months, leftmost = Active) -->
         <div class="panel-card table-card budget-grid-frame">
           <div
@@ -757,8 +745,15 @@ export function createBudgetViewController() {
                 <tr class="m3-summary-header-row">
                   <th class="col-name m3-col-cat m3-corner-th">
                     <div class="m3-corner-inner">
-                      <span class="m3-corner-title">Categories</span>
+                      <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;width:100%;">
+                        <span class="m3-corner-title">Categories</span>
+                        <button type="button" class="link-btn" id="toggle-collapse-all-btn" style="font-size:11px;white-space:nowrap;">
+                          ${collapsedGroups.size > 0 ? 'Expand All Groups' : 'Collapse All Groups'}
+                        </button>
+                      </div>
                       <span class="micro-hint tabular-num">On-Budget Cash: ${escapeHtml(formatMoney(focal.onBudgetCash, cc))}</span>
+                      <span class="micro-hint tabular-num" data-testid="kpi-activity" style="display:none">${escapeHtml(formatMoney(focal.totalActivity, cc))}</span>
+                      <span class="micro-hint tabular-num" data-testid="kpi-available" style="display:none">${escapeHtml(formatMoney(focal.totalAvailable, cc))}</span>
                     </div>
                   </th>
                   ${monthSummaryColsHtml}

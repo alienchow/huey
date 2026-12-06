@@ -48,8 +48,11 @@ type ParseMeta struct {
 // RawParsedRow is one normalized transaction dict returned by a Starlark `parse(content, meta)` script.
 type RawParsedRow struct {
 	RowIndex   int
-	Date       string  // canonical YYYY-MM-DD
-	Amount     float64 // signed decimal major units (negative = outflow, positive = inflow)
+	Date       string   // canonical YYYY-MM-DD
+	Amount     float64  // signed decimal major units (negative = outflow, positive = inflow)
+	AssetCode  string   // optional multi-asset code or currency (e.g. "USD", "EUR", "VWRA")
+	Units      *float64 // optional signed security units (for multi-asset security rows)
+	UnitPrice  *float64 // optional unit price in quote currency
 	Payee      string
 	Memo       string
 	Category   string
@@ -415,17 +418,56 @@ func extractParsedRow(idx int, d *starlark.Dict) RawParsedRow {
 	}
 	row.Date = parsedDate
 
+	getOptFloat := func(keys ...string) (*float64, error) {
+		for _, k := range keys {
+			val, found, _ := d.Get(starlark.String(k))
+			if !found || val == starlark.None {
+				continue
+			}
+			f, err := starlarkValueToFloat(val)
+			if err != nil {
+				return nil, fmt.Errorf("invalid %s: %w", k, err)
+			}
+			return &f, nil
+		}
+		return nil, nil
+	}
+
+	row.AssetCode = strings.ToUpper(getStr("asset", "asset_code", "assetCode", "currency", "ticker", "symbol"))
+	unitsPtr, uerr := getOptFloat("units", "quantity", "shares")
+	if uerr != nil {
+		row.Error = uerr.Error()
+		return row
+	}
+	row.Units = unitsPtr
+	pricePtr, perr := getOptFloat("unit_price", "unitPrice", "price")
+	if perr != nil {
+		row.Error = perr.Error()
+		return row
+	}
+	if pricePtr != nil && *pricePtr < 0 {
+		row.Error = "unit_price cannot be negative"
+		return row
+	}
+	row.UnitPrice = pricePtr
+
 	amtVal, found, _ := d.Get(starlark.String("amount"))
 	if !found || amtVal == starlark.None {
-		row.Error = "missing required 'amount'"
-		return row
+		if row.Units == nil {
+			row.Error = "missing required 'amount'"
+			return row
+		}
+		if row.UnitPrice != nil {
+			row.Amount = (*row.Units) * (*row.UnitPrice)
+		}
+	} else {
+		amtFloat, aerr := starlarkValueToFloat(amtVal)
+		if aerr != nil {
+			row.Error = fmt.Sprintf("invalid amount: %v", aerr)
+			return row
+		}
+		row.Amount = amtFloat
 	}
-	amtFloat, aerr := starlarkValueToFloat(amtVal)
-	if aerr != nil {
-		row.Error = fmt.Sprintf("invalid amount: %v", aerr)
-		return row
-	}
-	row.Amount = amtFloat
 
 	row.Payee = getStr("payee", "payee_name", "payeeName")
 	row.Memo = getStr("memo", "notes", "description")

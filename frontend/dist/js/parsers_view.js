@@ -9,6 +9,7 @@ import { escapeHtml, escapeAttr, formatMoney } from './format.js';
 import { confirmDialog, showToast, downloadStarlarkScript, bindPluginListOrderControls } from './ui.js';
 import { createAutomationsPanelController } from './automations_panel.js';
 import { createPriceFetchersPanelController } from './price_fetchers_panel.js';
+import { formatScaledUnits } from './assets_view.js';
 import { getMascotSrc } from './theme.js';
 
 const STARTER_TEMPLATES = {
@@ -194,6 +195,12 @@ function formatByteSize(bytes) {
 }
 
 function formatPreviewAmount(tx, fallbackCcy) {
+  if (tx.assetKind === 'security') {
+    const qty = Number(tx.quantityScaled || 0);
+    const prec = typeof tx.decimalPlaces === 'number' ? tx.decimalPlaces : 4;
+    const code = (tx.assetCode || tx.currencyCode || fallbackCcy || '').toUpperCase();
+    return `${qty > 0 ? '+' : ''}${formatScaledUnits(qty, prec)}${code ? ` ${code}` : ''}`;
+  }
   const ccy = (tx.currencyCode || fallbackCcy || 'USD').toUpperCase();
   if (typeof tx.amount === 'number' && !Number.isNaN(tx.amount)) {
     return formatMoney(tx.amount, ccy, { showPlus: tx.amount > 0 });
@@ -238,18 +245,21 @@ export function createParsersViewController() {
   let lastBudgetId = '';
   let localSeq = 0;
 
-  function loadDraftFromParser(p, accounts) {
+  function loadDraftFromParser(p, accounts, positions = []) {
     if (p) {
       selectedParserId = p.id;
+      const targetVal = p.positionId ? `pos:${p.positionId}` : (p.accountId || '');
       draft = {
         id: p.id,
         name: p.name || '',
         description: p.description || '',
-        accountId: p.accountId || '',
+        accountId: targetVal,
         fileTypes: p.fileTypes || 'csv,html,pdf',
         script: p.script || '',
       };
-      if (p.accountId && accounts.some((a) => a.id === p.accountId && !a.hidden)) {
+      if (p.positionId && (positions || []).some((pos) => pos.id === p.positionId && !pos.hidden)) {
+        workbench.accountId = `pos:${p.positionId}`;
+      } else if (p.accountId && accounts.some((a) => a.id === p.accountId && !a.hidden)) {
         workbench.accountId = p.accountId;
       }
     } else {
@@ -380,26 +390,27 @@ export function createParsersViewController() {
 
     parsers = Array.isArray(list) ? list : [];
 
+    const positions = Array.isArray(ctx.positions) ? ctx.positions : [];
     if (!keepSelection) {
       if (parsers.length > 0) {
-        loadDraftFromParser(parsers[0], accounts);
+        loadDraftFromParser(parsers[0], accounts, positions);
       } else {
-        loadDraftFromParser(null, accounts);
+        loadDraftFromParser(null, accounts, positions);
       }
     } else if (selectedParserId) {
       const found = parsers.find((p) => p.id === selectedParserId);
       if (found) {
         // Keep current unsaved draft edits if user is editing the same parser
         if (draft.id !== found.id) {
-          loadDraftFromParser(found, accounts);
+          loadDraftFromParser(found, accounts, positions);
         }
       } else if (parsers.length > 0) {
-        loadDraftFromParser(parsers[0], accounts);
+        loadDraftFromParser(parsers[0], accounts, positions);
       } else {
-        loadDraftFromParser(null, accounts);
+        loadDraftFromParser(null, accounts, positions);
       }
     } else if (!alreadyMounted && parsers.length > 0) {
-      loadDraftFromParser(parsers[0], accounts);
+      loadDraftFromParser(parsers[0], accounts, positions);
     } else if (!workbench.accountId && openAccounts[0]) {
       workbench.accountId = openAccounts[0].id;
     }
@@ -411,13 +422,29 @@ export function createParsersViewController() {
     const prevScrollTop = container.scrollTop;
     const accounts = Array.isArray(ctx.accounts) ? ctx.accounts : [];
     const openAccounts = accounts.filter((a) => !a.hidden);
+    const positions = Array.isArray(ctx.positions) ? ctx.positions : [];
+    const openPositions = positions.filter((p) => !p.hidden);
     const baseCcy = (ctx.budget?.currencyCode || 'USD').toUpperCase();
 
     const accountOptionsHtml = (selectedId, includeBlank = false) => {
       const blank = includeBlank ? `<option value="" ${!selectedId ? 'selected' : ''}>No default account</option>` : '';
       const opts = openAccounts.map((a) => {
         const ccy = (a.currencyCode || baseCcy).toUpperCase();
-        return `<option value="${escapeAttr(a.id)}" ${selectedId === a.id ? 'selected' : ''}>${escapeHtml(a.name)} (${escapeHtml(ccy)})</option>`;
+        const accPositions = openPositions
+          .filter((pos) => pos.accountId === a.id)
+          .sort((x, y) => {
+            if (x.assetKind !== y.assetKind) return x.assetKind === 'cash' ? -1 : 1;
+            return String(x.assetCode || '').localeCompare(String(y.assetCode || ''));
+          });
+        if (accPositions.length <= 1) {
+          return `<option value="${escapeAttr(a.id)}" ${selectedId === a.id ? 'selected' : ''}>${escapeHtml(a.name)} (${escapeHtml(ccy)})</option>`;
+        }
+        const posOpts = accPositions.map((pos) => {
+          const val = `pos:${pos.id}`;
+          const kindLabel = pos.assetKind === 'cash' ? 'Cash' : 'Security';
+          return `<option value="${escapeAttr(val)}" ${selectedId === val ? 'selected' : ''}>${escapeHtml(a.name)} · ${escapeHtml(pos.assetCode)} (${kindLabel})</option>`;
+        }).join('');
+        return posOpts + `<option value="${escapeAttr(a.id)}" ${selectedId === a.id ? 'selected' : ''}>${escapeHtml(a.name)} (All / Multi-Asset)</option>`;
       }).join('');
       return blank + opts;
     };
@@ -431,6 +458,10 @@ export function createParsersViewController() {
             .filter(Boolean)
             .slice(0, 4);
           const accName = p.accountName || accounts.find((a) => a.id === p.accountId)?.name || '';
+          const targetPos = p.positionId ? positions.find((x) => x.id === p.positionId) : null;
+          const defaultTargetLabel = accName
+            ? (targetPos ? `${accName} · ${targetPos.assetCode}` : accName)
+            : '';
           return `
             <button
               type="button"
@@ -444,7 +475,7 @@ export function createParsersViewController() {
                   ${types.map((t) => `<span class="parser-ext-badge">${escapeHtml(t)}</span>`).join('')}
                 </span>
               </div>
-              ${accName ? `<div class="parser-item-meta">Default: ${escapeHtml(accName)}</div>` : ''}
+              ${defaultTargetLabel ? `<div class="parser-item-meta">Default: ${escapeHtml(defaultTargetLabel)}</div>` : ''}
               ${p.description ? `<div class="parser-item-desc">${escapeHtml(p.description)}</div>` : ''}
             </button>
           `;
@@ -457,8 +488,15 @@ export function createParsersViewController() {
         </div>
       `;
 
-    const wbAccount = openAccounts.find((a) => a.id === workbench.accountId) || openAccounts[0];
-    const wbCcy = (wbAccount?.currencyCode || baseCcy).toUpperCase();
+    const wbPos = String(workbench.accountId || '').startsWith('pos:')
+      ? openPositions.find((p) => p.id === workbench.accountId.slice(4)) || null
+      : null;
+    const wbAccount = wbPos
+      ? (openAccounts.find((a) => a.id === wbPos.accountId) || openAccounts[0])
+      : (openAccounts.find((a) => a.id === workbench.accountId) || openAccounts[0]);
+    const wbCcy = (wbPos
+      ? (wbPos.assetKind === 'cash' ? wbPos.assetCode : (wbPos.quoteCurrency || baseCcy))
+      : (wbAccount?.currencyCode || baseCcy)).toUpperCase();
     const previewTxs = Array.isArray(workbench.preview?.transactions) ? workbench.preview.transactions : [];
     const previewValidCount = typeof workbench.preview?.validCount === 'number'
       ? workbench.preview.validCount
@@ -779,7 +817,7 @@ export function createParsersViewController() {
               <td class="text-secondary">${escapeHtml(tx.memo || '')}${tx.error ? `<div class="text-red mono-meta">${escapeHtml(tx.error)}</div>` : ''}</td>
               <td class="text-secondary">${escapeHtml(cat || 'Uncategorized')}</td>
               <td>${statusBadge}</td>
-              <td class="col-num tabular-num ${amtNum > 0 ? 'text-emerald' : ''}">${escapeHtml(formatPreviewAmount(tx, ccy))}</td>
+              <td class="col-num tabular-num ${(tx.assetKind === 'security' ? Number(tx.quantityScaled || 0) : amtNum) > 0 ? 'text-emerald' : ''}">${escapeHtml(formatPreviewAmount(tx, ccy))}</td>
             </tr>
           `;
         }).join('')
@@ -879,7 +917,7 @@ export function createParsersViewController() {
 
     // New Parser button
     container.querySelector('#parser-new-btn')?.addEventListener('click', () => {
-      loadDraftFromParser(null, accounts);
+      loadDraftFromParser(null, accounts, ctx.positions || []);
       workbench.preview = null;
       workbench.selectedRowIndexes.clear();
       workbench.lastSelectedRowIdx = null;
@@ -921,7 +959,7 @@ export function createParsersViewController() {
         const pid = btn.getAttribute('data-select-parser');
         const found = parsers.find((p) => p.id === pid);
         if (!found) return;
-        loadDraftFromParser(found, accounts);
+        loadDraftFromParser(found, accounts, ctx.positions || []);
         workbench.preview = null;
         workbench.selectedRowIndexes.clear();
         workbench.lastSelectedRowIdx = null;

@@ -6,6 +6,7 @@
 import { escapeHtml, escapeAttr, parseMoneyToMilliunits, milliunitsToDecimalInput } from './format.js';
 import { closeActivePayeeAutocomplete } from './payee_autocomplete.js';
 import { closeActiveCustomSelect } from './custom_select.js';
+import { closeActiveCustomDate } from './custom_date.js';
 
 let activeModalClose = null;
 let keydownBound = false;
@@ -91,6 +92,7 @@ export function openModal(opts) {
     if (card && !card.isConnected) return;
     closeActivePayeeAutocomplete();
     closeActiveCustomSelect();
+    closeActiveCustomDate();
     root.classList.add('hidden');
     root.innerHTML = '';
     activeModalClose = null;
@@ -145,6 +147,7 @@ export function openModal(opts) {
 export function closeModal() {
   closeActivePayeeAutocomplete();
   closeActiveCustomSelect();
+  closeActiveCustomDate();
   const root = document.getElementById('modal-root');
   if (!root) return;
   root.classList.add('hidden');
@@ -308,6 +311,7 @@ const ACCOUNT_TYPES = [
   { value: 'CreditCard', label: 'Credit Card' },
   { value: 'Cash', label: 'Cash' },
   { value: 'InvestmentAccount', label: 'Investment Account' },
+  { value: 'RealEstate', label: 'Real Estate' },
   { value: 'OtherAsset', label: 'Other Asset' },
   { value: 'OtherLiability', label: 'Other Liability' },
 ];

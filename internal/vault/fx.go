@@ -498,6 +498,16 @@ func (v *Vault) SetFXRate(currencyCode string, rateToBase float64) error {
 	`, cc, rateToBase, now); err != nil {
 		return err
 	}
+	// Record daily FX snapshot in asset_prices for all matching cash assets.
+	if baseCurrency != "" {
+		today := time.Now().Format("2006-01-02")
+		_, _ = v.db.Exec(`
+			INSERT OR REPLACE INTO asset_prices (asset_id, date, price_micros, rate, quote_currency, source, updated_at)
+			SELECT id, ?, 1000000, ?, ?, 'manual', ?
+			FROM assets
+			WHERE kind = 'cash' AND upper(code) = ?
+		`, today, rateToBase, strings.ToUpper(baseCurrency), now, cc)
+	}
 	return syncCanonicalFXRate(v.db, v.db, baseCurrency, cc, rateToBase)
 }
 
@@ -605,40 +615,54 @@ func (v *Vault) RemoveCurrency(budgetID, code string) error {
 		return fmt.Errorf("cannot remove %s: it is the active base currency", cc)
 	}
 
-	var accCount int
+	var posCount int
 	if budgetID != "" {
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM accounts WHERE budget_id = ? AND upper(currency_code) = ?`, budgetID, cc).Scan(&accCount); err != nil {
+		if err := tx.QueryRow(`
+			SELECT COUNT(*) FROM positions p
+			JOIN assets a ON a.id = p.asset_id
+			WHERE p.budget_id = ? AND a.kind = 'cash' AND upper(a.code) = ?
+		`, budgetID, cc).Scan(&posCount); err != nil {
 			return err
 		}
 	} else {
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM accounts WHERE upper(currency_code) = ?`, cc).Scan(&accCount); err != nil {
+		if err := tx.QueryRow(`
+			SELECT COUNT(*) FROM positions p
+			JOIN assets a ON a.id = p.asset_id
+			WHERE a.kind = 'cash' AND upper(a.code) = ?
+		`, cc).Scan(&posCount); err != nil {
 			return err
 		}
 	}
-	if accCount > 0 {
+	if posCount > 0 {
 		noun := "accounts"
-		if accCount == 1 {
+		if posCount == 1 {
 			noun = "account"
 		}
-		return fmt.Errorf("cannot remove %s: still used by %d %s", cc, accCount, noun)
+		return fmt.Errorf("cannot remove %s: still used by %d %s", cc, posCount, noun)
 	}
 
-	var holdCount int
+	var secCount int
 	if budgetID != "" {
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM investment_holdings WHERE budget_id = ? AND upper(currency_code) = ?`, budgetID, cc).Scan(&holdCount); err != nil {
+		if err := tx.QueryRow(`
+			SELECT COUNT(*) FROM assets
+			WHERE budget_id = ? AND kind = 'security' AND upper(quote_currency) = ?
+		`, budgetID, cc).Scan(&secCount); err != nil {
 			return err
 		}
 	} else {
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM investment_holdings WHERE upper(currency_code) = ?`, cc).Scan(&holdCount); err != nil {
+		if err := tx.QueryRow(`
+			SELECT COUNT(*) FROM assets
+			WHERE kind = 'security' AND upper(quote_currency) = ?
+		`, cc).Scan(&secCount); err != nil {
 			return err
 		}
 	}
-	if holdCount > 0 {
+	if secCount > 0 {
 		noun := "holdings"
-		if holdCount == 1 {
+		if secCount == 1 {
 			noun = "holding"
 		}
-		return fmt.Errorf("cannot remove %s: still used by %d investment %s", cc, holdCount, noun)
+		return fmt.Errorf("cannot remove %s: still used by %d investment %s", cc, secCount, noun)
 	}
 
 	res, err := tx.Exec(`DELETE FROM fx_rates WHERE upper(currency_code) = ?`, cc)
@@ -847,9 +871,11 @@ func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {
 		nextTxAnchor := make(map[string]fxTxAnchorEntry)
 
 		txRows, err := tx.Query(`
-			SELECT t.id, t.amount_minor, t.decimal_places, t.fx_rate, COALESCE(a.currency_code, '')
+			SELECT t.id, t.amount_minor, t.decimal_places, t.base_amount_minor, t.base_decimal_places,
+			       t.fx_rate, COALESCE(ast.kind, 'cash'), COALESCE(ast.quote_currency, '')
 			FROM transactions t
-			LEFT JOIN accounts a ON a.id = t.account_id
+			LEFT JOIN positions pos ON pos.id = t.position_id
+			LEFT JOIN assets ast ON ast.id = pos.asset_id
 			WHERE t.budget_id = ?
 		`, bud.ID)
 		if err != nil {
@@ -865,9 +891,11 @@ func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {
 		var txUpdates []txRescale
 		for txRows.Next() {
 			var r txRescale
+			var curBaseMinor int64
+			var curBaseDP int
 			var oldFX float64
-			var accCur string
-			if err := txRows.Scan(&r.id, &r.amtMinor, &r.dp, &oldFX, &accCur); err != nil {
+			var assetKind, accCur string
+			if err := txRows.Scan(&r.id, &r.amtMinor, &r.dp, &curBaseMinor, &curBaseDP, &oldFX, &assetKind, &accCur); err != nil {
 				txRows.Close()
 				return nil, err
 			}
@@ -882,20 +910,43 @@ func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {
 			if !hasAnc || anc.Base == "" || ValidateFXRate(anc.Rate) != nil {
 				anc = fxTxAnchorEntry{Base: oldBase, Rate: oldFX}
 			}
+			isSecurityTx := assetKind == AssetKindSecurity && r.amtMinor == 0
+			if isSecurityTx && anc.BaseMinor == nil {
+				bm := curBaseMinor
+				anc.BaseMinor = &bm
+				if curBaseDP >= 0 && curBaseDP <= 3 {
+					anc.BaseDP = curBaseDP
+				} else {
+					anc.BaseDP = oldDP
+				}
+			}
 			nextTxAnchor[r.id] = anc
 
 			if accCur == newBase {
 				r.newFX = 1.0
-				r.baseMinor = r.amtMinor
 			} else if anc.Base == newBase {
 				r.newFX = anc.Rate
-				r.baseMinor = ConvertMinorWithRate(r.amtMinor, r.dp, r.newFX, newDP)
 			} else {
 				ancBaseUSD, okA := canon[anc.Base]
 				if !okA || ValidateFXRate(ancBaseUSD) != nil {
 					ancBaseUSD = DefaultRateToBase(anc.Base, "USD")
 				}
 				r.newFX = roundRate(anc.Rate * ancBaseUSD / newBaseUSD)
+			}
+
+			if isSecurityTx && anc.BaseMinor != nil {
+				if anc.Base == newBase {
+					r.baseMinor = *anc.BaseMinor
+				} else {
+					ancBaseUSD, okA := canon[anc.Base]
+					if !okA || ValidateFXRate(ancBaseUSD) != nil {
+						ancBaseUSD = DefaultRateToBase(anc.Base, "USD")
+					}
+					r.baseMinor = ConvertMinorWithRate(*anc.BaseMinor, anc.BaseDP, roundRate(ancBaseUSD/newBaseUSD), newDP)
+				}
+			} else if accCur == newBase {
+				r.baseMinor = r.amtMinor
+			} else {
 				r.baseMinor = ConvertMinorWithRate(r.amtMinor, r.dp, r.newFX, newDP)
 			}
 			txUpdates = append(txUpdates, r)
@@ -982,9 +1033,6 @@ func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {
 		}
 
 		if _, err := tx.Exec(`UPDATE budgets SET currency_code = ? WHERE id = ?`, newBase, bud.ID); err != nil {
-			return nil, err
-		}
-		if _, err := tx.Exec(`UPDATE investment_holdings SET currency_code = ?, decimal_places = ? WHERE budget_id = ? AND valuation_mode = 'category_available'`, newBase, newDP, bud.ID); err != nil {
 			return nil, err
 		}
 		bud.CurrencyCode = newBase

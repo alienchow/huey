@@ -146,23 +146,42 @@ func ImportParsed(v *vault.Vault, parsed *ParsedBudget, customName string) (*vau
 			return budgetID + ":" + importScope + ":" + raw
 		}
 
-		// 2. Accounts (tagged with the bundle's native currencyCode).
+		// 2. Accounts + Primary Cash Positions (tagged with the bundle's native currencyCode).
+		var cashClassID string
+		cashClassID = vault.FindCashClassID(tx, budgetID)
+		cashAssetID, err := vault.EnsureCashAssetTx(tx, budgetID, bundleCurrency, cashClassID)
+		if err != nil {
+			return fmt.Errorf("ensure cash asset %s: %w", bundleCurrency, err)
+		}
+
 		var maxAccSort int64
 		_ = tx.QueryRow(`SELECT COALESCE(MAX(sortable_index), 0) FROM accounts WHERE budget_id = ?`, budgetID).Scan(&maxAccSort)
 
 		accStmt, err := tx.Prepare(`
-			INSERT INTO accounts (id, budget_id, name, account_type, currency_code, on_budget, hidden, sortable_index, note)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			INSERT INTO accounts (id, budget_id, name, account_type, hidden, sortable_index, note)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
 		`)
 		if err != nil {
 			return err
 		}
 		defer accStmt.Close()
 
+		posStmt, err := tx.Prepare(`
+			INSERT INTO positions (id, budget_id, account_id, asset_id, on_budget, in_allocation, asset_class_override_id, hidden, sortable_index, note)
+			VALUES (?, ?, ?, ?, ?, ?, '', ?, 0, '')
+		`)
+		if err != nil {
+			return err
+		}
+		defer posStmt.Close()
+
 		validAccounts := make(map[string]bool, len(parsed.Accounts))
+		posIDByAcc := make(map[string]string, len(parsed.Accounts))
 		for idx, a := range parsed.Accounts {
 			accID := mapScopedID(a.EntityID)
+			posID := accID + ":pos"
 			validAccounts[a.EntityID] = true
+			posIDByAcc[a.EntityID] = posID
 			accName := a.Name
 			if accName == "" {
 				accName = "Account"
@@ -171,8 +190,19 @@ func ImportParsed(v *vault.Vault, parsed *ParsedBudget, customName string) (*vau
 			if maxAccSort > 0 {
 				sortIdx = maxAccSort + int64(idx+1)*1000
 			}
-			if _, err := accStmt.Exec(accID, budgetID, accName, a.AccountType, bundleCurrency, a.OnBudget, a.Hidden, sortIdx, a.Note); err != nil {
+			if _, err := accStmt.Exec(accID, budgetID, accName, a.AccountType, a.Hidden, sortIdx, a.Note); err != nil {
 				return fmt.Errorf("insert account %s: %w", a.EntityID, err)
+			}
+			onBInt, inAInt, hidInt := 0, 1, 0
+			if a.OnBudget {
+				onBInt = 1
+				inAInt = 0
+			}
+			if a.Hidden {
+				hidInt = 1
+			}
+			if _, err := posStmt.Exec(posID, budgetID, accID, cashAssetID, onBInt, inAInt, hidInt); err != nil {
+				return fmt.Errorf("insert position %s: %w", a.EntityID, err)
 			}
 		}
 
@@ -303,8 +333,8 @@ func ImportParsed(v *vault.Vault, parsed *ParsedBudget, customName string) (*vau
 
 		// 5. Payees
 		payeeStmt, err := tx.Prepare(`
-			INSERT INTO payees (id, budget_id, name, target_account_id, auto_fill_category_id)
-			VALUES (?, ?, ?, ?, ?)
+			INSERT INTO payees (id, budget_id, name, target_account_id, target_position_id, auto_fill_category_id)
+			VALUES (?, ?, ?, ?, ?, ?)
 		`)
 		if err != nil {
 			return err
@@ -313,10 +343,12 @@ func ImportParsed(v *vault.Vault, parsed *ParsedBudget, customName string) (*vau
 
 		for _, p := range parsed.Payees {
 			targetAcc := ""
+			targetPos := ""
 			if p.TargetAccountID != "" && validAccounts[p.TargetAccountID] {
 				targetAcc = mapScopedID(p.TargetAccountID)
+				targetPos = posIDByAcc[p.TargetAccountID]
 			}
-			if _, err := payeeStmt.Exec(mapScopedID(p.EntityID), budgetID, p.Name, targetAcc, mapCategoryID(p.AutoFillCategoryID)); err != nil {
+			if _, err := payeeStmt.Exec(mapScopedID(p.EntityID), budgetID, p.Name, targetAcc, targetPos, mapCategoryID(p.AutoFillCategoryID)); err != nil {
 				return fmt.Errorf("insert payee %s: %w", p.EntityID, err)
 			}
 		}
@@ -368,12 +400,14 @@ func ImportParsed(v *vault.Vault, parsed *ParsedBudget, customName string) (*vau
 			}
 		}
 
-		// 7. Transactions & SubTransactions (native exact integer minor units + frozen base_amount_minor at import time).
+		// 7. Transactions & SubTransactions (native exact integer minor units + position_id + quantity_scaled + frozen base_amount_minor).
 		txStmt, err := tx.Prepare(`
 			INSERT INTO transactions (
-				id, budget_id, account_id, date, amount, amount_minor, decimal_places, base_amount_minor, base_decimal_places,
-				payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_transaction_id, exchange_rate, fx_rate
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1.0, ?)
+				id, budget_id, account_id, position_id, date, amount, amount_minor, decimal_places,
+				quantity_scaled, unit_price_micros, base_amount_minor, base_decimal_places,
+				payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_position_id, transfer_transaction_id,
+				exchange_rate, fx_rate
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1000000, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1.0, ?)
 		`)
 		if err != nil {
 			return err
@@ -396,18 +430,20 @@ func ImportParsed(v *vault.Vault, parsed *ParsedBudget, customName string) (*vau
 			}
 			txID := mapScopedID(t.EntityID)
 			targetAcc := ""
+			targetPos := ""
 			transferTx := ""
 			if t.TargetAccountID != "" && validAccounts[t.TargetAccountID] {
 				targetAcc = mapScopedID(t.TargetAccountID)
+				targetPos = posIDByAcc[t.TargetAccountID]
 				transferTx = mapScopedID(t.TransferTransactionID)
 			}
 			amtMinor := vault.MilliToMinor(t.Amount, nativeDP)
 			amtMilli := vault.MinorToMilli(amtMinor, nativeDP)
 			baseMinor := vault.ConvertMinorWithRate(amtMinor, nativeDP, importFXToBase, baseDP)
 			if _, err := txStmt.Exec(
-				txID, budgetID, mapScopedID(t.AccountID), t.Date, amtMilli, amtMinor, nativeDP, baseMinor, baseDP,
+				txID, budgetID, mapScopedID(t.AccountID), posIDByAcc[t.AccountID], t.Date, amtMilli, amtMinor, nativeDP, amtMinor, baseMinor, baseDP,
 				mapScopedID(t.PayeeID), mapCategoryID(t.CategoryID),
-				t.Memo, t.Cleared, t.Flag, targetAcc, transferTx, importFXToBase,
+				t.Memo, t.Cleared, t.Flag, targetAcc, targetPos, transferTx, importFXToBase,
 			); err != nil {
 				return fmt.Errorf("insert transaction %s: %w", t.EntityID, err)
 			}
@@ -431,8 +467,8 @@ func ImportParsed(v *vault.Vault, parsed *ParsedBudget, customName string) (*vau
 
 		// 8. Scheduled Transactions
 		schedStmt, err := tx.Prepare(`
-			INSERT INTO scheduled_transactions (id, budget_id, account_id, date, frequency, amount, payee_id, category_id, memo)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			INSERT INTO scheduled_transactions (id, budget_id, account_id, position_id, date, frequency, amount, payee_id, category_id, memo)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`)
 		if err != nil {
 			return err
@@ -444,7 +480,7 @@ func ImportParsed(v *vault.Vault, parsed *ParsedBudget, customName string) (*vau
 				continue
 			}
 			if _, err := schedStmt.Exec(
-				mapScopedID(st.EntityID), budgetID, mapScopedID(st.AccountID),
+				mapScopedID(st.EntityID), budgetID, mapScopedID(st.AccountID), posIDByAcc[st.AccountID],
 				st.Date, st.Frequency, st.Amount,
 				mapScopedID(st.PayeeID), mapCategoryID(st.CategoryID), st.Memo,
 			); err != nil {

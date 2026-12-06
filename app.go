@@ -1299,6 +1299,146 @@ func (a *App) ReconcileAccount(req vault.ReconcileAccountRequest) (*vault.Reconc
 	return v.ReconcileAccount(req)
 }
 
+// --- Multi-Asset Unified Ledger (Schema v18) ---
+
+// GetAssets returns all cash and security assets in budgetID with cross-account unit and market-value rollups.
+func (a *App) GetAssets(budgetID string) ([]vault.Asset, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.GetAssets(budgetID)
+}
+
+// SaveAsset creates or updates a cash or security Asset in the budget's shared catalog.
+func (a *App) SaveAsset(req vault.SaveAssetRequest) (*vault.Asset, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.SaveAsset(req)
+}
+
+// DeleteAsset deletes an asset from the catalog (refusing when positions still hold it).
+func (a *App) DeleteAsset(budgetID, assetID string) error {
+	v, err := a.currentVault()
+	if err != nil {
+		return err
+	}
+	return v.DeleteAsset(budgetID, assetID)
+}
+
+// RefreshAllPricesAndFX refreshes live FX rates (preserving canonical anchors) and all live/plugin
+// security assets in budgetID, recording daily asset_prices snapshots.
+func (a *App) RefreshAllPricesAndFX(budgetID string) (*vault.PriceRefreshResult, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.RefreshAllPricesAndFX(a.ctxOrBackground(), budgetID)
+}
+
+// GetAssetPriceHistory returns dated price/FX snapshots for assetID ordered newest first,
+// optionally capped to limit rows when limit > 0.
+func (a *App) GetAssetPriceHistory(budgetID, assetID string, limit int) ([]vault.AssetPrice, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.GetAssetPriceHistoryLimit(budgetID, assetID, limit)
+}
+
+// UpsertAssetPrice records a manual dated price/FX snapshot for an asset and updates its live price if newest.
+func (a *App) UpsertAssetPrice(budgetID, assetID, date string, priceMicros int64, rate float64, quoteCurrency string) error {
+	v, err := a.currentVault()
+	if err != nil {
+		return err
+	}
+	return v.UpsertAssetPrice(budgetID, assetID, date, priceMicros, rate, quoteCurrency, "manual")
+}
+
+// GetPositions returns all positions in budgetID with exact integer balances, book value, and live market value.
+func (a *App) GetPositions(budgetID string) ([]vault.Position, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.GetPositions(budgetID)
+}
+
+// CreatePosition creates a new (account, asset) position with an optional opening balance/units transaction.
+func (a *App) CreatePosition(req vault.CreatePositionRequest) (*vault.Position, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.CreatePosition(req)
+}
+
+// UpdatePosition modifies a position's budget/allocation/visibility flags.
+func (a *App) UpdatePosition(req vault.UpdatePositionRequest) (*vault.Position, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.UpdatePosition(req)
+}
+
+// DeletePosition removes a position and its transactions atomically, unlinking any paired transfer legs.
+func (a *App) DeletePosition(budgetID, positionID string) error {
+	v, err := a.currentVault()
+	if err != nil {
+		return err
+	}
+	return v.DeletePosition(budgetID, positionID)
+}
+
+// ReconcilePosition reconciles a cash or security position (optionally posting an adjustment transaction).
+func (a *App) ReconcilePosition(req vault.ReconcilePositionRequest) (*vault.ReconcilePositionResult, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.ReconcilePosition(req)
+}
+
+// RevaluePositionToMarket posts a quantity_scaled=0 realization transaction for an on_budget non-cash position.
+func (a *App) RevaluePositionToMarket(budgetID, positionID, date, memo string) (*vault.Transaction, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.RevaluePositionToMarketWithMemo(budgetID, positionID, date, memo)
+}
+
+// CreateTradeOrConvert atomically creates a unified 2-leg Transfer, FX Conversion, or Buy/Sell Trade
+// with an optional brokerage fee split line on the cash leg.
+func (a *App) CreateTradeOrConvert(req vault.TradeOrConvertRequest) (*vault.TradeOrConvertResult, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.CreateTradeOrConvert(req)
+}
+
+// ListTransactionsFiltered queries transactions with optional positionId, accountId, assetId, search, and category filters.
+func (a *App) ListTransactionsFiltered(req vault.TransactionFilterRequest) (*vault.TransactionListResult, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.ListTransactionsFiltered(req)
+}
+
+// SetCategoryAllocationAssetClass links (or unlinks when assetClassID == "") an on-budget category to an AssetClass.
+func (a *App) SetCategoryAllocationAssetClass(budgetID, categoryID, assetClassID string) error {
+	v, err := a.currentVault()
+	if err != nil {
+		return err
+	}
+	return v.SetCategoryAllocationAssetClass(budgetID, categoryID, assetClassID)
+}
+
 // ExportStarlarkFile opens a native OS Save dialog to save a Starlark (.star) plugin script.
 // Returns the saved file path, or "" if cancelled or running in headless HTTP UAT mode.
 func (a *App) ExportStarlarkFile(defaultFilename, content string) (string, error) {

@@ -100,89 +100,104 @@ type Category struct {
 	Hidden            bool   `json:"hidden"`
 	SortableIndex     int64  `json:"sortableIndex"`
 	Note              string `json:"note,omitempty"`
-	TargetAmount      *int64 `json:"targetAmount"`      // optional fixed monthly target in base currency milliunits (nil = no target)
-	AutofillMode      string `json:"autofillMode"`      // "", "target", "recurring", "avg"
-	AutofillAvgMonths int    `json:"autofillAvgMonths"` // lookback N months when autofillMode == "avg"
+	TargetAmount           *int64 `json:"targetAmount"`               // optional fixed monthly target in base currency milliunits (nil = no target)
+	AutofillMode           string `json:"autofillMode"`               // "", "target", "recurring", "avg"
+	AutofillAvgMonths      int    `json:"autofillAvgMonths"`          // lookback N months when autofillMode == "avg"
+	AllocationAssetClassID string `json:"allocationAssetClassId,omitempty"`
 }
 
 // Payee represents a merchant, person, or transfer counterparty.
 type Payee struct {
-	ID              string `json:"id"`
-	BudgetID        string `json:"budgetId"`
-	Name            string `json:"name"`
-	TargetAccountID string `json:"targetAccountId,omitempty"`
-	AutoFillCatID   string `json:"autoFillCategoryId,omitempty"`
+	ID               string `json:"id"`
+	BudgetID         string `json:"budgetId"`
+	Name             string `json:"name"`
+	TargetAccountID  string `json:"targetAccountId,omitempty"`
+	TargetPositionID string `json:"targetPositionId,omitempty"`
+	AutoFillCatID    string `json:"autoFillCategoryId,omitempty"`
 }
 
 // SubTransaction represents one split line inside a split transaction (including optional sub-payee or cross-currency transfer leg).
 type SubTransaction struct {
-	ID                string  `json:"id"`
-	TransactionID     string  `json:"transactionId"`
-	CategoryID        string  `json:"categoryId"`
-	CategoryName      string  `json:"categoryName,omitempty"`
-	Amount            int64   `json:"amount"`
-	AmountMinor       int64   `json:"amountMinor,omitempty"`
-	DecimalPlaces     int     `json:"decimalPlaces,omitempty"`
-	BaseAmountMinor   int64   `json:"baseAmountMinor,omitempty"`
-	BaseDecimalPlaces int     `json:"baseDecimalPlaces,omitempty"`
-	Memo              string  `json:"memo,omitempty"`
-	Flag              string  `json:"flag,omitempty"`
-	PayeeID           string  `json:"payeeId,omitempty"`
-	PayeeName         string  `json:"payeeName,omitempty"`
-	TransferAccountID string  `json:"transferAccountId,omitempty"`
-	TransferTxID      string  `json:"transferTransactionId,omitempty"`
-	TransferCurrency  string  `json:"transferCurrency,omitempty"`
-	ExchangeRate      float64 `json:"exchangeRate,omitempty"`
-	TransferAmount    int64   `json:"transferAmount,omitempty"`
+	ID                 string  `json:"id"`
+	TransactionID      string  `json:"transactionId"`
+	CategoryID         string  `json:"categoryId"`
+	CategoryName       string  `json:"categoryName,omitempty"`
+	Amount             int64   `json:"amount"`
+	AmountMinor        int64   `json:"amountMinor,omitempty"`
+	DecimalPlaces      int     `json:"decimalPlaces,omitempty"`
+	BaseAmountMinor    int64   `json:"baseAmountMinor,omitempty"`
+	BaseDecimalPlaces  int     `json:"baseDecimalPlaces,omitempty"`
+	Memo               string  `json:"memo,omitempty"`
+	Flag               string  `json:"flag,omitempty"`
+	PayeeID            string  `json:"payeeId,omitempty"`
+	PayeeName          string  `json:"payeeName,omitempty"`
+	TransferAccountID  string  `json:"transferAccountId,omitempty"`
+	TransferPositionID string  `json:"transferPositionId,omitempty"`
+	TransferTxID       string  `json:"transferTransactionId,omitempty"`
+	TransferCurrency   string  `json:"transferCurrency,omitempty"`
+	ExchangeRate       float64 `json:"exchangeRate,omitempty"`
+	TransferAmount     int64   `json:"transferAmount,omitempty"`
 }
 
-// Transaction represents a ledger entry in an account register (amounts in AccountCurrency milliunits).
+// Transaction represents a ledger entry in an account/position register.
 type Transaction struct {
-	ID                string           `json:"id"`
-	BudgetID          string           `json:"budgetId"`
-	AccountID         string           `json:"accountId"`
-	AccountName       string           `json:"accountName,omitempty"`
-	AccountCurrency   string           `json:"accountCurrency"`
-	Date              string           `json:"date"` // YYYY-MM-DD
-	Amount            int64            `json:"amount"`
-	AmountMinor       int64            `json:"amountMinor"`
-	DecimalPlaces     int              `json:"decimalPlaces"`
-	BaseAmountMinor   int64            `json:"baseAmountMinor"`
-	BaseDecimalPlaces int              `json:"baseDecimalPlaces"`
-	PayeeID           string           `json:"payeeId,omitempty"`
-	PayeeName         string           `json:"payeeName,omitempty"`
-	CategoryID        string           `json:"categoryId,omitempty"`
-	CategoryName      string           `json:"categoryName,omitempty"`
-	MasterCatName     string           `json:"masterCategoryName,omitempty"`
-	Memo              string           `json:"memo,omitempty"`
-	Cleared           string           `json:"cleared"` // Uncleared, Cleared, Reconciled
-	Flag              string           `json:"flag,omitempty"`
-	TransferAccountID string           `json:"transferAccountId,omitempty"`
-	TransferTxID      string           `json:"transferTransactionId,omitempty"`
-	TransferCurrency  string           `json:"transferCurrency,omitempty"`
-	ExchangeRate      float64          `json:"exchangeRate"`
-	FXRate            float64          `json:"fxRate"`
-	TransferAmount    int64            `json:"transferAmount,omitempty"`
-	MatchedTxID       string           `json:"matchedTxId,omitempty"`
-	SubTransactions   []SubTransaction `json:"subTransactions,omitempty"`
+	ID                 string           `json:"id"`
+	BudgetID           string           `json:"budgetId"`
+	AccountID          string           `json:"accountId"`
+	AccountName        string           `json:"accountName,omitempty"`
+	AccountCurrency    string           `json:"accountCurrency"`
+	PositionID         string           `json:"positionId,omitempty"`
+	AssetID            string           `json:"assetId,omitempty"`
+	AssetCode          string           `json:"assetCode,omitempty"`
+	AssetKind          string           `json:"assetKind,omitempty"`
+	AssetPrecision     int              `json:"assetPrecision"`
+	Date               string           `json:"date"` // YYYY-MM-DD
+	Amount             int64            `json:"amount"`
+	AmountMinor        int64            `json:"amountMinor"`
+	DecimalPlaces      int              `json:"decimalPlaces"`
+	QuantityScaled     int64            `json:"quantityScaled"`
+	UnitPriceMicros    int64            `json:"unitPriceMicros,omitempty"`
+	BaseAmountMinor    int64            `json:"baseAmountMinor"`
+	BaseDecimalPlaces  int              `json:"baseDecimalPlaces"`
+	PayeeID            string           `json:"payeeId,omitempty"`
+	PayeeName          string           `json:"payeeName,omitempty"`
+	CategoryID         string           `json:"categoryId,omitempty"`
+	CategoryName       string           `json:"categoryName,omitempty"`
+	MasterCatName      string           `json:"masterCategoryName,omitempty"`
+	Memo               string           `json:"memo,omitempty"`
+	Cleared            string           `json:"cleared"` // Uncleared, Cleared, Reconciled
+	Flag               string           `json:"flag,omitempty"`
+	TransferAccountID  string           `json:"transferAccountId,omitempty"`
+	TransferPositionID string           `json:"transferPositionId,omitempty"`
+	TransferTxID       string           `json:"transferTransactionId,omitempty"`
+	TransferCurrency   string           `json:"transferCurrency,omitempty"`
+	ExchangeRate       float64          `json:"exchangeRate"`
+	FXRate             float64          `json:"fxRate"`
+	TransferAmount     int64            `json:"transferAmount,omitempty"`
+	MatchedTxID        string           `json:"matchedTxId,omitempty"`
+	SubTransactions    []SubTransaction `json:"subTransactions,omitempty"`
 }
 
 // SaveTransactionRequest is the payload for creating or updating a transaction.
 type SaveTransactionRequest struct {
-	ID                string           `json:"id,omitempty"`
-	BudgetID          string           `json:"budgetId"`
-	AccountID         string           `json:"accountId"`
-	Date              string           `json:"date"`
-	Amount            int64            `json:"amount"` // native currency milliunits (negative = outflow, positive = inflow)
-	PayeeName         string           `json:"payeeName"`
-	CategoryID        string           `json:"categoryId"`
-	Memo              string           `json:"memo"`
-	Cleared           string           `json:"cleared"`
-	Flag              string           `json:"flag"`
-	TransferAccountID string           `json:"transferAccountId,omitempty"`
-	ExchangeRate      float64          `json:"exchangeRate,omitempty"`   // 1 source currency = exchangeRate target currency
-	TransferAmount    int64            `json:"transferAmount,omitempty"` // signed target-leg native milliunits (opposite sign to Amount)
-	SubTransactions   []SubTransaction `json:"subTransactions,omitempty"`
+	ID                 string           `json:"id,omitempty"`
+	BudgetID           string           `json:"budgetId"`
+	AccountID          string           `json:"accountId"`
+	PositionID         string           `json:"positionId,omitempty"`
+	Date               string           `json:"date"`
+	Amount             int64            `json:"amount"` // native currency milliunits (negative = outflow, positive = inflow)
+	QuantityScaled     *int64           `json:"quantityScaled,omitempty"`
+	UnitPriceMicros    int64            `json:"unitPriceMicros,omitempty"`
+	PayeeName          string           `json:"payeeName"`
+	CategoryID         string           `json:"categoryId"`
+	Memo               string           `json:"memo"`
+	Cleared            string           `json:"cleared"`
+	Flag               string           `json:"flag"`
+	TransferAccountID  string           `json:"transferAccountId,omitempty"`
+	TransferPositionID string           `json:"transferPositionId,omitempty"`
+	ExchangeRate       float64          `json:"exchangeRate,omitempty"`   // 1 source currency = exchangeRate target currency
+	TransferAmount     int64            `json:"transferAmount,omitempty"` // signed target-leg native milliunits (opposite sign to Amount)
+	SubTransactions    []SubTransaction `json:"subTransactions,omitempty"`
 }
 
 // CategoryBudgetRow represents one category's figures for a specific month.
@@ -240,6 +255,18 @@ type BudgetMonthView struct {
 	Groups           []MasterCategoryBudgetGroup `json:"groups"`
 }
 
+// TransactionFilterRequest filters transactions by account, position, asset, search query, or category.
+type TransactionFilterRequest struct {
+	BudgetID   string `json:"budgetId"`
+	AccountID  string `json:"accountId,omitempty"`
+	PositionID string `json:"positionId,omitempty"`
+	AssetID    string `json:"assetId,omitempty"`
+	Search     string `json:"search,omitempty"`
+	CategoryID string `json:"categoryId,omitempty"`
+	Limit      int    `json:"limit,omitempty"`
+	Offset     int    `json:"offset,omitempty"`
+}
+
 // TransactionListResult holds paginated transactions and summary counts.
 type TransactionListResult struct {
 	Transactions    []Transaction `json:"transactions"`
@@ -255,6 +282,7 @@ type ScheduledTransaction struct {
 	ID              string `json:"id"`
 	BudgetID        string `json:"budgetId"`
 	AccountID       string `json:"accountId"`
+	PositionID      string `json:"positionId,omitempty"`
 	AccountName     string `json:"accountName,omitempty"`
 	AccountCurrency string `json:"accountCurrency"`
 	Date            string `json:"date"`      // YYYY-MM-DD
@@ -272,6 +300,7 @@ type SaveScheduledTransactionRequest struct {
 	ID         string `json:"id,omitempty"`
 	BudgetID   string `json:"budgetId"`
 	AccountID  string `json:"accountId"`
+	PositionID string `json:"positionId,omitempty"`
 	Date       string `json:"date"`
 	Frequency  string `json:"frequency"`
 	Amount     int64  `json:"amount"`
@@ -378,15 +407,20 @@ type AutomationHook struct {
 
 // AutomationTxEvent is the transaction payload exposed to Starlark automation hooks as `tx`.
 type AutomationTxEvent struct {
-	ID         string  `json:"id"`
-	Date       string  `json:"date"`
-	Payee      string  `json:"payee"`
-	Account    string  `json:"account"`
-	Category   string  `json:"category"`
-	Memo       string  `json:"memo"`
-	Amount     float64 `json:"amount"`
-	Cleared    string  `json:"cleared"`
-	IsTransfer bool    `json:"isTransfer"`
+	ID              string  `json:"id"`
+	Date            string  `json:"date"`
+	Payee           string  `json:"payee"`
+	Account         string  `json:"account"`
+	Category        string  `json:"category"`
+	Memo            string  `json:"memo"`
+	Amount          float64 `json:"amount"`
+	Cleared         string  `json:"cleared"`
+	IsTransfer      bool    `json:"isTransfer"`
+	PositionID      string  `json:"positionId,omitempty"`
+	AssetCode       string  `json:"assetCode,omitempty"`
+	AssetKind       string  `json:"assetKind,omitempty"`
+	QuantityScaled  int64   `json:"quantityScaled,omitempty"`
+	UnitPriceMicros int64   `json:"unitPriceMicros,omitempty"`
 }
 
 // AutomationTestResult is the dry-run result returned by TestAutomationHook.
@@ -398,4 +432,162 @@ type AutomationTestResult struct {
 	ResolvedCatID   string            `json:"resolvedCategoryId,omitempty"`
 	ResolvedCatName string            `json:"resolvedCategoryName,omitempty"`
 	Error           string            `json:"error,omitempty"`
+}
+
+// AssetKind constants for the Multi-Asset Unified Ledger (Schema v18).
+const (
+	AssetKindCash     = "cash"
+	AssetKindSecurity = "security"
+)
+
+// Asset represents a currency (kind="cash") or security/fund/bond (kind="security") in a budget's shared catalog.
+type Asset struct {
+	ID                   string  `json:"id"`
+	BudgetID             string  `json:"budgetId"`
+	Code                 string  `json:"code"`
+	Name                 string  `json:"name"`
+	Kind                 string  `json:"kind"` // "cash" | "security"
+	QuoteCurrency        string  `json:"quoteCurrency"`
+	Precision            int     `json:"precision"` // 0-8 decimal places for quantity_scaled
+	AssetClassID         string  `json:"assetClassId,omitempty"`
+	AssetClassName       string  `json:"assetClassName,omitempty"`
+	Ticker               string  `json:"ticker,omitempty"`
+	ValuationMode        string  `json:"valuationMode"` // "manual" | "live_ticker" | "price_plugin"
+	UnitPriceMicros      int64   `json:"unitPriceMicros"`
+	PricePluginID        string  `json:"pricePluginId,omitempty"`
+	PriceParamsJSON      string  `json:"priceParamsJson,omitempty"`
+	PriceUpdatedAt       string  `json:"priceUpdatedAt,omitempty"`
+	PriceError           string  `json:"priceError,omitempty"`
+	Notes                string  `json:"notes,omitempty"`
+	TotalQuantityScaled  int64   `json:"totalQuantityScaled,omitempty"`
+	TotalUnits           float64 `json:"totalUnits,omitempty"`
+	TotalMarketBaseMinor int64   `json:"totalMarketBaseMinor,omitempty"`
+	PositionCount        int     `json:"positionCount,omitempty"`
+}
+
+// SaveAssetRequest creates or updates an Asset in the shared catalog.
+type SaveAssetRequest struct {
+	ID              string `json:"id,omitempty"`
+	BudgetID        string `json:"budgetId"`
+	Code            string `json:"code"`
+	Name            string `json:"name"`
+	Kind            string `json:"kind"` // "cash" | "security"
+	QuoteCurrency   string `json:"quoteCurrency"`
+	Precision       int    `json:"precision"`
+	AssetClassID    string `json:"assetClassId,omitempty"`
+	Ticker          string `json:"ticker,omitempty"`
+	ValuationMode   string `json:"valuationMode,omitempty"`
+	UnitPriceMicros int64  `json:"unitPriceMicros,omitempty"`
+	PricePluginID   string `json:"pricePluginId,omitempty"`
+	PriceParamsJSON string `json:"priceParamsJson,omitempty"`
+	Notes           string `json:"notes,omitempty"`
+}
+
+// Position is the true ledger leaf: UNIQUE(account_id, asset_id).
+type Position struct {
+	ID                      string  `json:"id"`
+	BudgetID                string  `json:"budgetId"`
+	AccountID               string  `json:"accountId"`
+	AccountName             string  `json:"accountName,omitempty"`
+	AccountType             string  `json:"accountType,omitempty"`
+	AssetID                 string  `json:"assetId"`
+	AssetCode               string  `json:"assetCode,omitempty"`
+	AssetName               string  `json:"assetName,omitempty"`
+	AssetKind               string  `json:"assetKind,omitempty"`
+	QuoteCurrency           string  `json:"quoteCurrency,omitempty"`
+	Precision               int     `json:"precision"`
+	UnitPriceMicros         int64   `json:"unitPriceMicros,omitempty"`
+	OnBudget                bool    `json:"onBudget"`
+	InAllocation            bool    `json:"inAllocation"`
+	AssetClassOverrideID    string  `json:"assetClassOverrideId,omitempty"`
+	EffectiveAssetClassID   string  `json:"effectiveAssetClassId,omitempty"`
+	Hidden                  bool    `json:"hidden"`
+	SortableIndex           int64   `json:"sortableIndex"`
+	Note                    string  `json:"note,omitempty"`
+	QuantityScaled          int64   `json:"quantityScaled"`
+	ClearedQuantityScaled   int64   `json:"clearedQuantityScaled"`
+	UnclearedQuantityScaled int64   `json:"unclearedQuantityScaled"`
+	Units                   float64 `json:"units"`
+	BookValueBaseMinor      int64   `json:"bookValueBaseMinor"`
+	MarketValueQuoteMinor   int64   `json:"marketValueQuoteMinor"`
+	MarketValueBaseMinor    int64   `json:"marketValueBaseMinor"`
+}
+
+// CreatePositionRequest adds a new (account, asset) position with an optional opening balance/units.
+type CreatePositionRequest struct {
+	BudgetID             string `json:"budgetId"`
+	AccountID            string `json:"accountId"`
+	AssetID              string `json:"assetId"`
+	OnBudget             bool   `json:"onBudget"`
+	InAllocation         *bool  `json:"inAllocation,omitempty"`
+	AssetClassOverrideID string `json:"assetClassOverrideId,omitempty"`
+	Note                 string `json:"note,omitempty"`
+	OpeningQtyScaled     int64  `json:"openingQuantityScaled,omitempty"`
+	OpeningPriceMicros   int64  `json:"openingUnitPriceMicros,omitempty"`
+	OpeningDate          string `json:"openingDate,omitempty"`
+}
+
+// UpdatePositionRequest modifies a position's budget/allocation/visibility flags.
+type UpdatePositionRequest struct {
+	BudgetID             string  `json:"budgetId"`
+	PositionID           string  `json:"positionId"`
+	OnBudget             *bool   `json:"onBudget,omitempty"`
+	InAllocation         *bool   `json:"inAllocation,omitempty"`
+	AssetClassOverrideID *string `json:"assetClassOverrideId,omitempty"`
+	Hidden               *bool   `json:"hidden,omitempty"`
+	SortableIndex        *int64  `json:"sortableIndex,omitempty"`
+	Note                 *string `json:"note,omitempty"`
+}
+
+// AssetPrice is a dated price/FX snapshot for historical Net Worth valuation.
+type AssetPrice struct {
+	AssetID       string  `json:"assetId"`
+	Date          string  `json:"date"` // YYYY-MM-DD
+	PriceMicros   int64   `json:"priceMicros"`
+	Rate          float64 `json:"rate,omitempty"`
+	QuoteCurrency string  `json:"quoteCurrency"`
+	Source        string  `json:"source"` // "manual" | "live" | "plugin" | "trade" | "migration"
+	UpdatedAt     string  `json:"updatedAt"`
+}
+
+// ReconcilePositionRequest reconciles either a cash position (minor units) or a security position (quantity_scaled).
+type ReconcilePositionRequest struct {
+	BudgetID              string `json:"budgetId"`
+	PositionID            string `json:"positionId"`
+	StatementQtyScaled    int64  `json:"statementQuantityScaled"`
+	StatementDate         string `json:"statementDate,omitempty"`
+	CategoryID            string `json:"categoryId,omitempty"`
+	Memo                  string `json:"memo,omitempty"`
+	CreateAdjustmentIfDif bool   `json:"createAdjustmentIfDiff"`
+}
+
+// ReconcilePositionResult summarizes a completed position reconciliation.
+type ReconcilePositionResult struct {
+	PositionID      string       `json:"positionId"`
+	ReconciledCount int          `json:"reconciledCount"`
+	DeltaQtyScaled  int64        `json:"deltaQuantityScaled"`
+	AdjustmentTx    *Transaction `json:"adjustmentTx,omitempty"`
+}
+
+// TradeOrConvertRequest creates a unified 2-leg Transfer, FX Conversion, or Buy/Sell Trade
+// (with an optional brokerage fee split line on the cash leg).
+type TradeOrConvertRequest struct {
+	BudgetID           string `json:"budgetId"`
+	Date               string `json:"date"`
+	FromPositionID     string `json:"fromPositionId"`
+	FromQuantityScaled int64  `json:"fromQuantityScaled"` // positive magnitude leaving FromPosition
+	ToPositionID       string `json:"toPositionId"`
+	ToQuantityScaled   int64  `json:"toQuantityScaled"` // positive magnitude entering ToPosition
+	FeeMinor           int64  `json:"feeMinor,omitempty"`
+	FeeQuantityScaled  int64  `json:"feeQuantityScaled,omitempty"`
+	FeeCategoryID      string `json:"feeCategoryId,omitempty"`
+	CategoryID         string `json:"categoryId,omitempty"` // required when crossing On-Budget <-> Off-Budget
+	Cleared            string `json:"cleared,omitempty"`
+	Memo               string `json:"memo,omitempty"`
+}
+
+// TradeOrConvertResult returns both paired legs of a Transfer / FX Convert / Trade.
+type TradeOrConvertResult struct {
+	FromTx *Transaction `json:"fromTx"`
+	ToTx   *Transaction `json:"toTx"`
 }

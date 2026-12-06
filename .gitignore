@@ -18,6 +18,7 @@ backups/
 # Build artifacts & binaries
 build/bin/
 /dist/
+/huey-cli
 *.exe
 *.app/
 *.dmg

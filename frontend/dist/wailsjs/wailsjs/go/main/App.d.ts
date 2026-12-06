@@ -36,9 +36,15 @@ export function CreateCategory(arg1:string,arg2:string,arg3:string):Promise<vaul
 
 export function CreateMasterCategory(arg1:string,arg2:string):Promise<vault.MasterCategory>;
 
+export function CreatePosition(arg1:vault.CreatePositionRequest):Promise<vault.Position>;
+
+export function CreateTradeOrConvert(arg1:vault.TradeOrConvertRequest):Promise<vault.TradeOrConvertResult>;
+
 export function CreateVault(arg1:string,arg2:string):Promise<vault.VaultInfo>;
 
 export function DeleteAccount(arg1:string,arg2:string):Promise<void>;
+
+export function DeleteAsset(arg1:string,arg2:string):Promise<void>;
 
 export function DeleteAssetClass(arg1:string,arg2:string):Promise<void>;
 
@@ -53,6 +59,8 @@ export function DeleteCategory(arg1:string,arg2:string):Promise<void>;
 export function DeleteImportParser(arg1:string,arg2:string):Promise<void>;
 
 export function DeleteInvestmentHolding(arg1:string,arg2:string):Promise<void>;
+
+export function DeletePosition(arg1:string,arg2:string):Promise<void>;
 
 export function DeletePriceFetcher(arg1:string,arg2:string):Promise<void>;
 
@@ -80,7 +88,13 @@ export function FindSimilarPayees(arg1:string,arg2:number):Promise<Array<vault.P
 
 export function GetAssetAllocation(arg1:string,arg2:number):Promise<vault.AssetAllocationView>;
 
+export function GetAssetPriceHistory(arg1:string,arg2:string,arg3:number):Promise<Array<vault.AssetPrice>>;
+
+export function GetAssets(arg1:string):Promise<Array<vault.Asset>>;
+
 export function GetBudgetMonth(arg1:string,arg2:string):Promise<vault.BudgetMonthView>;
+
+export function GetPositions(arg1:string):Promise<Array<vault.Position>>;
 
 export function GetReport(arg1:string,arg2:string,arg3:string):Promise<vault.ReportData>;
 
@@ -116,6 +130,8 @@ export function ListScheduledTransactions(arg1:string,arg2:string):Promise<Array
 
 export function ListTransactions(arg1:string,arg2:string,arg3:string,arg4:string,arg5:number,arg6:number):Promise<vault.TransactionListResult>;
 
+export function ListTransactionsFiltered(arg1:vault.TransactionFilterRequest):Promise<vault.TransactionListResult>;
+
 export function LockVault():Promise<void>;
 
 export function MergeCategories(arg1:string,arg2:string,arg3:string):Promise<void>;
@@ -134,6 +150,10 @@ export function ProcessDueScheduledTransactions(arg1:string,arg2:string):Promise
 
 export function ReconcileAccount(arg1:vault.ReconcileAccountRequest):Promise<vault.ReconcileAccountResult>;
 
+export function ReconcilePosition(arg1:vault.ReconcilePositionRequest):Promise<vault.ReconcilePositionResult>;
+
+export function RefreshAllPricesAndFX(arg1:string):Promise<vault.PriceRefreshResult>;
+
 export function RefreshFXRates():Promise<Array<vault.FXRate>>;
 
 export function RefreshHoldingPrices(arg1:string,arg2:string):Promise<vault.PriceRefreshResult>;
@@ -150,7 +170,11 @@ export function ReorderPlugin(arg1:string,arg2:string,arg3:string,arg4:number):P
 
 export function RestoreBackupSnapshot(arg1:string):Promise<void>;
 
+export function RevaluePositionToMarket(arg1:string,arg2:string,arg3:string,arg4:string):Promise<vault.Transaction>;
+
 export function SaveAllocationTargets(arg1:string,arg2:number,arg3:string,arg4:Record<string, number>,arg5:Record<string, string>):Promise<void>;
+
+export function SaveAsset(arg1:vault.SaveAssetRequest):Promise<vault.Asset>;
 
 export function SaveAssetClass(arg1:string,arg2:string,arg3:string,arg4:string,arg5:number,arg6:number,arg7:string,arg8:string):Promise<vault.AssetClass>;
 
@@ -171,6 +195,8 @@ export function ScanYNAB4Folder(arg1:string):Promise<Array<ynab4.DetectedYNAB>>;
 export function SetAccountAllocationMode(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function SetBaseCurrency(arg1:string):Promise<vault.Budget>;
+
+export function SetCategoryAllocationAssetClass(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function SetCategoryAutofill(arg1:string,arg2:string,arg3:string,arg4:any,arg5:number):Promise<void>;
 
@@ -204,4 +230,8 @@ export function UpdateCategory(arg1:string,arg2:string,arg3:string,arg4:boolean)
 
 export function UpdateMasterCategory(arg1:string,arg2:string,arg3:string,arg4:boolean):Promise<void>;
 
+export function UpdatePosition(arg1:vault.UpdatePositionRequest):Promise<vault.Position>;
+
 export function UpdateTransactionFXRate(arg1:string,arg2:number):Promise<void>;
+
+export function UpsertAssetPrice(arg1:string,arg2:string,arg3:string,arg4:number,arg5:number,arg6:string):Promise<void>;
