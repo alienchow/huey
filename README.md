@@ -661,7 +661,7 @@ HUEY_PASSPHRASE='***' huey-cli --vault ~/Documents/Huey/global-household.huey.db
 
 HUEY_PASSPHRASE='***' huey-cli --vault ~/Documents/Huey/global-household.huey.db \
   price-fetchers test --script-file ./price-fetchers/fund_nav.star \
-  --ticker ENDOWUS-CORE --currency SGD
+  --ticker GLOBAL-MMF --currency SGD
 ```
 
 <details>

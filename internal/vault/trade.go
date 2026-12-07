@@ -156,7 +156,7 @@ func (v *Vault) CreateTradeOrConvert(req TradeOrConvertRequest) (*TradeOrConvert
 	}
 
 	// Compute frozen base_amount_minor for both legs.
-	// When moving between On-Budget positions (e.g. OCBC SGD -> Endowus MMF), base_amount_minor transfers 1:1
+	// When moving between On-Budget positions (e.g. Checking SGD -> CashFund MMF), base_amount_minor transfers 1:1
 	// so ToBeBudgeted + TotalAvailable == Sum(BookValueBase of on_budget positions) remains exact.
 	var fromBaseMinor, toBaseMinor int64
 	if fromPos.kind == AssetKindCash {

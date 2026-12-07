@@ -49,7 +49,7 @@ func TestCLIMultiAssetParity(t *testing.T) {
 	// 1. Create vault + accounts
 	runJSON("vault", "create", "--budget-name", "Main", "--currency", "SGD", "--defaults")
 	runJSON("accounts", "create", "--name", "IBKR", "--type", "InvestmentAccount", "--currency", "USD", "--on-budget=false", "--starting-balance", "5000")
-	runJSON("accounts", "create", "--name", "Endowus", "--type", "Savings", "--currency", "SGD", "--on-budget=true", "--starting-balance", "0")
+	runJSON("accounts", "create", "--name", "CashFund", "--type", "Savings", "--currency", "SGD", "--on-budget=true", "--starting-balance", "0")
 
 	// 2. assets save | partial update --id | list | set-price | prices
 	vwra := runJSON("assets", "save", "--code", "VWRA", "--name", "Vanguard All-World", "--kind", "security", "--quote-currency", "USD", "--precision", "6", "--ticker", "VWRA.L", "--mode", "live_ticker", "--notes", "Core global", "--unit-price", "140.00")
@@ -107,9 +107,9 @@ func TestCLIMultiAssetParity(t *testing.T) {
 
 	// 8. positions revalue on an on-budget MMF
 	runJSON("assets", "save", "--code", "MMF", "--name", "Cash Fund", "--kind", "security", "--quote-currency", "SGD", "--precision", "4", "--unit-price", "1.10")
-	runJSON("positions", "create", "--account", "Endowus", "--asset", "MMF", "--on-budget=true", "--opening-qty", "1000", "--opening-price", "1.10", "--opening-date", "2026-12-01")
+	runJSON("positions", "create", "--account", "CashFund", "--asset", "MMF", "--on-budget=true", "--opening-qty", "1000", "--opening-price", "1.10", "--opening-date", "2026-12-01")
 	runJSON("assets", "set-price", "--asset", "MMF", "--date", tomorrow, "--price", "1.15")
-	rev := runJSON("positions", "revalue", "--position", "Endowus:MMF", "--date", tomorrow, "--memo", "Yield")
+	rev := runJSON("positions", "revalue", "--position", "CashFund:MMF", "--date", tomorrow, "--memo", "Yield")
 	if int64(rev["baseAmountMinor"].(float64)) != 5000 {
 		t.Fatalf("expected revalue baseAmountMinor=5000, got %+v", rev)
 	}

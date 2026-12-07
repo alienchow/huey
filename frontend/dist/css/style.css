@@ -368,7 +368,7 @@ kbd {
 .field-row {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  align-items: end;
+  align-items: start;
   gap: 12px;
 }
 
@@ -10406,7 +10406,7 @@ html[data-theme="silicon_valley"] .asset-tag-chip {
 .field-row-3 {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  align-items: end;
+  align-items: start;
   gap: 10px;
 }
 

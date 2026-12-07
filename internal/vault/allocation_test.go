@@ -155,7 +155,7 @@ func TestM8MultiCurrencyAllocationRebalanceAndRekey(t *testing.T) {
 	}
 
 	// SRS: Amundi Index MSCI World S$33,000.00 vs S$30,000.00 ledger balance (+S$3,000.00).
-	srsHolding, err := v.SaveInvestmentHolding(b.ID, "", srs.ID, "Amundi Index MSCI World", "AMUNDI-WORLD", clsByName["Global Equities"], "SGD", 3_300_000, false, "Endowus SRS", 0, 0)
+	srsHolding, err := v.SaveInvestmentHolding(b.ID, "", srs.ID, "Amundi Index MSCI World", "AMUNDI-WORLD", clsByName["Global Equities"], "SGD", 3_300_000, false, "Retirement Fund", 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

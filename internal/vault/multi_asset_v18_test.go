@@ -548,7 +548,7 @@ func TestV18OnBudgetSecurityFrozenBookTBBAndRevalueToMarket(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	endowus, err := v.CreateAccount(bud.ID, "Endowus", "InvestmentAccount", "SGD", true, 0)
+	cashFund, err := v.CreateAccount(bud.ID, "CashFund", "InvestmentAccount", "SGD", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -560,7 +560,7 @@ func TestV18OnBudgetSecurityFrozenBookTBBAndRevalueToMarket(t *testing.T) {
 		t.Fatal(err)
 	}
 	mmfPos, err := v.CreatePosition(CreatePositionRequest{
-		BudgetID: bud.ID, AccountID: endowus.ID, AssetID: mmf.ID, OnBudget: true,
+		BudgetID: bud.ID, AccountID: cashFund.ID, AssetID: mmf.ID, OnBudget: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1090,7 +1090,7 @@ func TestV18CanonicalFX120HopRoundTripAndConcurrency(t *testing.T) {
 	ocbc := accs[0]
 	usdChk, _ := v.CreateAccount(bud.ID, "USD Chk", "Checking", "USD", true, 2_500_000)
 	_ = usdChk
-	endowus, _ := v.CreateAccount(bud.ID, "Endowus", "InvestmentAccount", "SGD", true, 0)
+	cashFund, _ := v.CreateAccount(bud.ID, "CashFund", "InvestmentAccount", "SGD", true, 0)
 	ibkr, _ := v.CreateAccount(bud.ID, "IBKR", "InvestmentAccount", "USD", false, 5_000_000)
 	groups, _ := v.ListCategoryGroups(bud.ID)
 	cat0 := groups[0].Categories[0]
@@ -1109,7 +1109,7 @@ func TestV18CanonicalFX120HopRoundTripAndConcurrency(t *testing.T) {
 		BudgetID: bud.ID, Code: "MMF", Name: "SGD MMF", Kind: AssetKindSecurity, QuoteCurrency: "SGD",
 		Precision: 6, ValuationMode: ValuationManual, UnitPriceMicros: 1_000_000,
 	})
-	mmfPos, _ := v.CreatePosition(CreatePositionRequest{BudgetID: bud.ID, AccountID: endowus.ID, AssetID: mmf.ID, OnBudget: true})
+	mmfPos, _ := v.CreatePosition(CreatePositionRequest{BudgetID: bud.ID, AccountID: cashFund.ID, AssetID: mmf.ID, OnBudget: true})
 	vwra, _ := v.SaveAsset(SaveAssetRequest{
 		BudgetID: bud.ID, Code: "VWRA", Name: "VWRA", Kind: AssetKindSecurity, QuoteCurrency: "USD",
 		Precision: 6, ValuationMode: ValuationManual, UnitPriceMicros: 135_000_000,

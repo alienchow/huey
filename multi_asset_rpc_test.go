@@ -60,9 +60,9 @@ func TestMultiAssetRPCsAndHTTPUATBridge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAccount IBKR: %v", err)
 	}
-	mmfAcc, err := app.CreateAccount(bud.ID, "Endowus", "Savings", "SGD", true, 0)
+	mmfAcc, err := app.CreateAccount(bud.ID, "CashFund", "Savings", "SGD", true, 0)
 	if err != nil {
-		t.Fatalf("CreateAccount Endowus: %v", err)
+		t.Fatalf("CreateAccount CashFund: %v", err)
 	}
 
 	handler := newHTTPUATHandler(app, fstest.MapFS{})
