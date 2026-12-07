@@ -9,7 +9,7 @@
 [![Go 1.27+](https://img.shields.io/badge/Go-1.27+-00ADD8?style=flat-square&logo=go&logoColor=white)](#quick-start--installation)
 [![Wails v2](https://img.shields.io/badge/Desktop-Wails%20v2-DF0000?style=flat-square)](#architecture)
 [![Adiantum + Argon2id](https://img.shields.io/badge/Vault-Adiantum%20%2B%20Argon2id-0F766E?style=flat-square)](#1-vault-setup-unlock--privacy-mascot)
-[![Pure-Go CLI](https://img.shields.io/badge/CLI-CGO__ENABLED%3D0-18181B?style=flat-square)](#full-huey-cli-command-reference)
+[![Standalone CLI](https://img.shields.io/badge/CLI-Standalone%20JSON-18181B?style=flat-square)](#full-huey-cli-command-reference)
 [![5 Themes](https://img.shields.io/badge/Themes-5%20Handcrafted-2563EB?style=flat-square)](#5-theme-showcase)
 
 <br/>
@@ -22,19 +22,19 @@
 
 ## Why Huey Finance
 
-Most personal finance tools force a trade-off: cloud apps harvest your banking history, spreadsheets break on multi-currency investments, and legacy desktop tools lock your data out of automation. **Huey Finance** brings accounting-grade rigor, modern multi-asset portfolio tracking, and scriptable automation into one self-contained, zero-knowledge desktop app and pure-Go CLI.
+Most personal finance tools force a trade-off: cloud apps harvest your banking history, spreadsheets break on multi-currency investments, and legacy desktop tools lock your data out of automation. **Huey Finance** brings accounting-grade rigor, modern multi-asset portfolio tracking, and scriptable automation into one self-contained, encrypted desktop app and standalone CLI.
 
 | Pillar | What You Get |
 |---|---|
-| **Zero-Knowledge Encrypted Vault** | Full-disk encrypted SQLite via **Adiantum** (`XChaCha12-AES-NH-Poly1305`) with **Argon2id** (`64 MiB`, 3 iterations, 4 threads) and per-vault 32-byte salts. Plaintext SQLite files are strictly refused. Includes atomic dynamic rekeying and point-in-time encrypted backup snapshots. |
+| **Encrypted Vault** | Full-disk encrypted SQLite via **Adiantum** (`XChaCha12-AES-NH-Poly1305`) with **Argon2id** (`64 MiB`, 3 iterations, 4 threads), per-vault 32-byte salts, atomic dynamic rekeying, and point-in-time encrypted backup snapshots. |
 | **Zero-Based Envelope Budgeting** | Side-by-side multi-month grid (`ToBeBudgeted + TotalAvailable == OnBudgetCash` in exact integer minor units), floating inline mini-calculator, 1-click **Autofill** (`Target`, `Recurring`, `Trailing N-Month Avg`), red-arrow confined carryover, and outflow drill-down popovers. |
-| **Multi-Currency Canonical FX** | Track accounts and securities in any ISO 4217 currency (`0`, `2`, or `3` decimal places). High-precision USD-anchored canonical FX lets you switch your base reporting currency repeatedly (`USD → SGD → CHF → JPY → USD`) with bit-for-bit zero float drift. |
+| **Multi-Currency Canonical FX** | Track accounts and securities in any ISO 4217 currency (`0`, `2`, or `3` decimal places). High-precision USD-anchored canonical FX lets you switch your base reporting currency repeatedly (`USD → SGD → CHF → JPY → USD`) with exact bit-for-bit precision. |
 | **Unified Multi-Asset Ledger** | Manage cash accounts alongside ETFs, stocks, bonds, and funds in one brokerage register. Record atomic 2-leg **Trade / Convert** swaps with brokerage fees, sub-cent NAV precision (`1e-6`), live ticker quotes, and mark-to-market revaluation. |
 | **Formula-Based Asset Allocation** | Define dynamic age-driven target formulas (`clamp(100 - age, 50, 75)`, `age - 18`, auto-split remainder), link budget reserve categories, and simulate fresh deposits with a **0ms client-side New Cash rebalancer**. |
 | **Power Search & Atomic Bulk Ops** | Two-stage query engine combining parameterized structured tokens (`outflow:>100`, `flag:orange`, `-payee:...`, `category:none`, date ranges) with fuzzy Levenshtein/subsequence fallback, multi-select bulk bar, and right-click context menu. |
 | **Deterministic Payee Clustering** | Clean up thousands of messy bank merchants in milliseconds with O(N) Unicode/CJK-safe normalization and bigram Dice clustering (`NumCPU` worker fan-out), reserved `Transfer :` protection, and atomic merge with auto-backup. |
-| **Sandboxed Starlark Plugins** | Extend Huey safely with Python-like Starlark scripts (`load()` disabled, bounded steps & timeouts): **Import Parsers** (CSV, `.xls`, HTML, PDF, TXT + fuzzy match/merge), **Event Automations** (linear-time RE2 regex + triple loop protection), and **Privacy-Preserving Price Fetchers** (SSRF-hardened HTTPS, zero portfolio leakage). |
-| **Full Agentic CLI Parity** | Every non-visual workflow is scriptable via `huey-cli` (`CGO_ENABLED=0`) with deterministic JSON envelopes (`{"ok":true,"data":...}`). External CLI edits trigger real-time `LIVE SYNC` refreshes in the open desktop window. |
+| **Sandboxed Starlark Plugins** | Extend Huey safely with Python-like Starlark scripts (`load()` disabled, bounded steps & timeouts): **Import Parsers** (CSV, `.xls`, HTML, PDF, TXT + fuzzy match/merge), **Event Automations** (linear-time RE2 regex + triple loop protection), and **Privacy-Preserving Price Fetchers** (SSRF-hardened HTTPS scoped strictly to ticker, params, and currency). |
+| **Full Agentic CLI Parity** | Every non-visual workflow is scriptable via `huey-cli` with deterministic JSON envelopes (`{"ok":true,"data":...}`). External CLI edits trigger real-time `LIVE SYNC` refreshes in the open desktop window. |
 
 ---
 
@@ -57,17 +57,17 @@ Huey Finance ships with **5 structurally distinct themes** — each with its own
 ## Quick Start & Installation
 
 ### Prerequisites
-- **Go 1.27+** (zero CGo required for `huey-cli`)
+- **Go 1.27+**
 - **[go-task](https://taskfile.dev)** (`task`)
 - **[Wails v2](https://wails.io)** (for building/running the native desktop app)
 
 ### Build & Run
 
 ```bash
-# 1. Build both the native desktop app and pure-Go huey-cli
+# 1. Build both the native desktop app and huey-cli
 task build
 
-# 2. Or build only the zero-CGo CLI (build/bin/huey-cli)
+# 2. Or build only the standalone CLI (build/bin/huey-cli)
 task build:cli
 
 # 3. Cross-compile huey-cli for all 6 platforms (macOS, Windows, Linux × arm64/amd64)
@@ -89,7 +89,7 @@ go run . --http-uat 127.0.0.1:18442
 | `task build:macos:universal` | Universal `.app` (`arm64` + `amd64`) | macOS host |
 | `task build:windows` | `HueyFinance-windows-{amd64,arm64}.exe` | Cross-compiles from macOS/Linux |
 | `task build:linux` | `HueyFinance-linux-<arch>` (`amd64` / `arm64`) | Linux host (`libgtk-3-dev`, `libwebkit2gtk`) |
-| `task build:cli:all` | 6 `huey-cli` binaries (`darwin`/`windows`/`linux`) | `CGO_ENABLED=0`, cross-compiles from any OS |
+| `task build:cli:all` | 6 `huey-cli` binaries (`darwin`/`windows`/`linux`) | Cross-compiles from any OS |
 | `task bindings` | Regenerates Wails JS/TS bindings | Run after RPC signature changes |
 | `task test` | `go test -race ./...` | Full Go unit, race & chaos suite |
 | `task test:e2e` | `pnpm exec playwright test` | Live Playwright UAT E2E suite |
@@ -100,7 +100,7 @@ go run . --http-uat 127.0.0.1:18442
 flowchart LR
     subgraph Clients["Clients"]
         UI["Wails v2 Desktop App (Vanilla ES Modules + 5 Themes)"]
-        CLI["huey-cli (Pure-Go CGO_ENABLED=0 JSON CLI)"]
+        CLI["huey-cli (Standalone JSON CLI)"]
     end
 
     subgraph Core["Go Core (Schema v18)"]
@@ -344,7 +344,7 @@ HUEY_PASSPHRASE='***' huey-cli --vault ~/Documents/Huey/global-household.huey.db
 
 ## 4. Transactions, Quick Add, Receipt Splits, Reconciliation & Scheduled Transactions
 
-The **Accounts / Register** view gives you keyboard-first speed with dense accounting typography, sortable & resizable columns, and zero native OS date/select pickers.
+The **Accounts / Register** view gives you keyboard-first speed with dense accounting typography, sortable & resizable columns, and custom theme-matched date, timeframe, and dropdown controls.
 
 ### Desktop UI Walkthrough
 
@@ -827,7 +827,7 @@ Huey seeds 8 default currencies (`USD`, `CHF`, `SGD`, `EUR`, `GBP`, `JPY`, `AUD`
 
 1. Click **FX Rates** in the sidebar (or open **Assets**) to view, add, or manually override exchange rates.
 2. Live FX rates refresh automatically on unlock and every hour via a no-key failover chain (`open.er-api.com` → `frankfurter.app`, or a custom `HUEY_FX_API_URL`), gracefully preserving cached rates when offline.
-3. Open **Settings → General & Vault → Base Currency** to switch your reporting currency at any time. Because Huey stores canonical USD-anchored FX metadata rather than mutating historical rates in place, repeated round-trips (`USD → SGD → CHF → JPY → USD`) recover bit-for-bit with zero float64 drift.
+3. Open **Settings → General & Vault → Base Currency** to switch your reporting currency at any time. Because Huey stores canonical USD-anchored FX metadata rather than mutating historical rates in place, repeated round-trips (`USD → SGD → CHF → JPY → USD`) recover bit-for-bit identically.
 
 ### Headless CLI Walkthrough (`huey-cli`)
 
@@ -1025,7 +1025,7 @@ Every test suite enforces real accounting, security, concurrency, and query-plan
 
 | Layer | Command | Verified Invariants |
 |---|---|---|
-| **Unit & Race** | `go test -race ./...` | Exact integer accounting (`ToBeBudgeted + TotalAvailable == OnBudgetCash`), canonical FX 100-hop zero-drift round-trips, covering index `EXPLAIN QUERY PLAN` assertions, rollover/autofill, multi-asset trades, Starlark sandboxes & SSRF blocking, CLI parity. |
+| **Unit & Race** | `go test -race ./...` | Exact integer accounting (`ToBeBudgeted + TotalAvailable == OnBudgetCash`), canonical FX 100-hop exact round-trips, covering index `EXPLAIN QUERY PLAN` assertions, rollover/autofill, multi-asset trades, Starlark sandboxes & SSRF blocking, CLI parity. |
 | **Fuzzing** | `go test -fuzz=<Target> -fuzztime=3s <pkg>` | `FuzzSearchQueryParser`, `FuzzSimilarPayeesNormalization`, `FuzzAutomationHookRuntime`, `FuzzCLIFlagAndArgParsing`, `FuzzVaultPasswordValidationAndHelpers`, `FuzzBudgetMathAccountingIdentity`, `FuzzLegacyVectorClock`, `FuzzLegacyParseJSON`. |
 | **Chaos & Concurrency** | `go test -race ./internal/vault ./cmd/huey-cli` | Malformed JSON, `NaN`/`Inf` rejection, SQLi/XSS literal survival, wrong passphrases, dynamic vault rekey, and multi-goroutine concurrent CLI reads/writes. |
-| **Playwright E2E** | `pnpm exec playwright test` | Full desktop UI walkthroughs against `--http-uat` loopback bridge with zero console/page errors across all 5 themes. |
+| **Playwright E2E** | `pnpm exec playwright test` | Full desktop UI walkthroughs against `--http-uat` loopback bridge across all 5 themes. |
