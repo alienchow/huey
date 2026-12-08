@@ -104,6 +104,7 @@ type Category struct {
 	AutofillMode           string `json:"autofillMode"`      // "", "target", "recurring", "avg"
 	AutofillAvgMonths      int    `json:"autofillAvgMonths"` // lookback N months when autofillMode == "avg"
 	AllocationAssetClassID string `json:"allocationAssetClassId,omitempty"`
+	IsSavings              bool   `json:"isSavings"` // true = wealth-building/savings category (excluded from Expenses in Analytics)
 }
 
 // Payee represents a merchant, person, or transfer counterparty.
@@ -214,6 +215,7 @@ type CategoryBudgetRow struct {
 	TargetAmount         *int64 `json:"targetAmount"`      // optional fixed monthly target in base currency milliunits (nil = no target)
 	AutofillMode         string `json:"autofillMode"`      // "", "target", "recurring", "avg"
 	AutofillAvgMonths    int    `json:"autofillAvgMonths"` // lookback N months when autofillMode == "avg"
+	IsSavings            bool   `json:"isSavings"`         // true = excluded from Expenses in Analytics
 }
 
 // AutoBudgetResult summarizes the outcome of auto-budgeting a month from category targets.

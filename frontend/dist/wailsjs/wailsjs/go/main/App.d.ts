@@ -206,6 +206,8 @@ export function SetCategoryAutofill(arg1:string,arg2:string,arg3:string,arg4:any
 
 export function SetCategoryBudget(arg1:string,arg2:string,arg3:string,arg4:number):Promise<void>;
 
+export function SetCategorySavings(arg1:string,arg2:string,arg3:boolean):Promise<void>;
+
 export function SetCategoryTarget(arg1:string,arg2:string,arg3:any):Promise<void>;
 
 export function SetFXRate(arg1:string,arg2:number):Promise<void>;

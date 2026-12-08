@@ -518,6 +518,17 @@ export function createBudgetViewController() {
                       data-testid="cat-name-${escapeAttr(c.categoryId)}"
                       title="Click to rename category in place"
                     >${escapeHtml(c.name)}</button>
+                    ${c.isSavings ? `
+                      <button
+                        type="button"
+                        class="cat-savings-badge"
+                        data-toggle-savings-cat="${escapeAttr(c.categoryId)}"
+                        data-cat-name="${escapeAttr(c.name)}"
+                        data-is-savings="1"
+                        data-testid="cat-savings-badge-${escapeAttr(c.categoryId)}"
+                        title="Counted as Savings (excluded from Expenses in Analytics). Click to unmark."
+                      >SAVINGS</button>
+                    ` : ''}
                     ${hasAutofill ? `
                       <button
                         type="button"
@@ -544,6 +555,17 @@ export function createBudgetViewController() {
                           data-testid="cat-autofill-${escapeAttr(c.categoryId)}"
                           title="Configure monthly autofill (Target / Recurring / Avg)"
                         >+ Auto</button>
+                      ` : ''}
+                      ${!c.isSavings ? `
+                        <button
+                          type="button"
+                          class="micro-icon-btn"
+                          data-toggle-savings-cat="${escapeAttr(c.categoryId)}"
+                          data-cat-name="${escapeAttr(c.name)}"
+                          data-is-savings="0"
+                          data-testid="cat-savings-toggle-${escapeAttr(c.categoryId)}"
+                          title="Mark as Savings / Investing (excluded from Expenses in Analytics)"
+                        >Savings</button>
                       ` : ''}
                       <button
                         type="button"
@@ -751,7 +773,6 @@ export function createBudgetViewController() {
                           ${collapsedGroups.size > 0 ? 'Expand All Groups' : 'Collapse All Groups'}
                         </button>
                       </div>
-                      <span class="micro-hint tabular-num">On-Budget Cash: ${escapeHtml(formatMoney(focal.onBudgetCash, cc))}</span>
                       <span class="micro-hint tabular-num" data-testid="kpi-activity" style="display:none">${escapeHtml(formatMoney(focal.totalActivity, cc))}</span>
                       <span class="micro-hint tabular-num" data-testid="kpi-available" style="display:none">${escapeHtml(formatMoney(focal.totalAvailable, cc))}</span>
                     </div>
@@ -1011,6 +1032,30 @@ export function createBudgetViewController() {
       });
     });
 
+    // Toggle Category Savings / Investing flag (excluded from Expenses in Analytics)
+    container.querySelectorAll('[data-toggle-savings-cat]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const catId = btn.getAttribute('data-toggle-savings-cat');
+        const catName = btn.getAttribute('data-cat-name') || 'Category';
+        const nextVal = btn.getAttribute('data-is-savings') !== '1';
+        btn.disabled = true;
+        try {
+          await api.setCategorySavings(budget.id, catId, nextVal);
+          showToast(
+            nextVal
+              ? `Marked "${catName}" as Savings (excluded from Analytics expenses)`
+              : `Removed Savings flag from "${catName}"`,
+            nextVal ? 'success' : 'info'
+          );
+          await onDataMutated();
+        } catch (err) {
+          btn.disabled = false;
+          showToast(err.message || 'Failed to update Savings flag', 'error');
+        }
+      });
+    });
+
     // Archive / Hide Master Category Group
     container.querySelectorAll('[data-archive-master]').forEach((btn) => {
       btn.addEventListener('click', async () => {
@@ -1227,7 +1272,7 @@ export function createBudgetViewController() {
       const el = target?.nodeType === 1 ? target : target?.parentElement;
       if (!el || typeof el.closest !== 'function') return false;
       return Boolean(
-        el.closest('input, textarea, select, .huey-select-wrap, .budgeted-cell-btn, .outflow-cell-btn, .row-hover-actions, .master-hover-actions, .cat-target-badge, .red-arrow-btn, .collapse-toggle')
+        el.closest('input, textarea, select, .huey-select-wrap, .budgeted-cell-btn, .outflow-cell-btn, .row-hover-actions, .master-hover-actions, .cat-target-badge, .cat-savings-badge, .red-arrow-btn, .collapse-toggle')
       );
     };
 

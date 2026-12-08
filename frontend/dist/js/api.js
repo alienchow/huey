@@ -134,6 +134,8 @@ export const api = {
     callRPC('CreateCategory', budgetID, masterCategoryID, name),
   updateCategory: (budgetID, categoryID, name, hidden) =>
     callRPC('UpdateCategory', budgetID, categoryID, name, hidden),
+  setCategorySavings: (budgetID, categoryID, isSavings) =>
+    callRPC('SetCategorySavings', budgetID, categoryID, isSavings),
   mergeCategories: (budgetID, sourceCategoryID, targetCategoryID) =>
     callRPC('MergeCategories', budgetID, sourceCategoryID, targetCategoryID),
   deleteCategory: (budgetID, categoryID) => callRPC('DeleteCategory', budgetID, categoryID),

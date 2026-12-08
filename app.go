@@ -644,6 +644,15 @@ func (a *App) SetCategoryAutofill(budgetID, categoryID, mode string, target *int
 	return v.SetCategoryAutofill(budgetID, categoryID, mode, target, avgMonths)
 }
 
+// SetCategorySavings marks or unmarks a category as Savings / Investing (excluded from Expenses in Analytics).
+func (a *App) SetCategorySavings(budgetID, categoryID string, isSavings bool) error {
+	v, err := a.currentVault()
+	if err != nil {
+		return err
+	}
+	return v.SetCategorySavings(budgetID, categoryID, isSavings)
+}
+
 // AutoBudgetMonth calculates and sets budgeted allocations for a YYYY-MM month from category targets.
 func (a *App) AutoBudgetMonth(budgetID, month string) (*vault.AutoBudgetResult, error) {
 	v, err := a.currentVault()

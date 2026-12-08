@@ -31,6 +31,56 @@ const STORAGE_KEY_MONTH = 'huey_active_month';
 const STORAGE_KEY_VIEW = 'huey_active_view';
 const STORAGE_KEY_SIDEBAR_COLLAPSED = 'huey_sidebar_collapsed';
 const STORAGE_KEY_SIDEBAR_GROUP_MODE = 'huey_sidebar_group_mode';
+const STORAGE_KEY_SIDEBAR_GROUPS_PREFIX = 'huey_sidebar_groups_v1:';
+
+function loadSidebarGroupCollapseState(budgetId) {
+  const fallback = {
+    scopes: new Set(['closed']),
+    currencies: new Set(),
+    accounts: new Set(),
+    assets: new Set(),
+  };
+  if (!budgetId) return fallback;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_SIDEBAR_GROUPS_PREFIX + budgetId);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return fallback;
+    return {
+      scopes: new Set(Array.isArray(parsed.scopes) ? parsed.scopes.map(String) : ['closed']),
+      currencies: new Set(Array.isArray(parsed.currencies) ? parsed.currencies.map(String) : []),
+      accounts: new Set(Array.isArray(parsed.accounts) ? parsed.accounts.map(String) : []),
+      assets: new Set(Array.isArray(parsed.assets) ? parsed.assets.map(String) : []),
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function saveSidebarGroupCollapseState(budgetId) {
+  if (!budgetId) return;
+  try {
+    localStorage.setItem(
+      STORAGE_KEY_SIDEBAR_GROUPS_PREFIX + budgetId,
+      JSON.stringify({
+        scopes: Array.from(state.collapsedScopeGroups),
+        currencies: Array.from(state.collapsedCurrencyGroups),
+        accounts: Array.from(state.collapsedAccountGroups),
+        assets: Array.from(state.collapsedAssetGroups),
+      })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function applySavedSidebarGroupCollapseState(budgetId) {
+  const saved = loadSidebarGroupCollapseState(budgetId);
+  state.collapsedScopeGroups = saved.scopes;
+  state.collapsedCurrencyGroups = saved.currencies;
+  state.collapsedAccountGroups = saved.accounts;
+  state.collapsedAssetGroups = saved.assets;
+}
 
 function loadSidebarGroupMode() {
   try {
@@ -461,6 +511,7 @@ async function loadBudgetsAndActiveData({ preferSaved = false } = {}) {
   ]);
   state.budgets = Array.isArray(budgets) ? budgets : [];
   state.activeBudgetId = state.budgets[0]?.id || '';
+  applySavedSidebarGroupCollapseState(state.activeBudgetId);
 
   const active = getActiveBudget();
   if (active) {
@@ -1189,6 +1240,7 @@ function bindSidebarEvents() {
       } else {
         state.collapsedScopeGroups.add(scopeKey);
       }
+      saveSidebarGroupCollapseState(state.activeBudgetId);
       renderSidebar();
     });
   });
@@ -1202,6 +1254,7 @@ function bindSidebarEvents() {
       } else {
         state.collapsedCurrencyGroups.add(key);
       }
+      saveSidebarGroupCollapseState(state.activeBudgetId);
       renderSidebar();
     });
   });
@@ -1238,6 +1291,7 @@ function bindSidebarEvents() {
       if (!id) return;
       if (state.collapsedAccountGroups.has(id)) state.collapsedAccountGroups.delete(id);
       else state.collapsedAccountGroups.add(id);
+      saveSidebarGroupCollapseState(state.activeBudgetId);
       renderSidebar();
     });
   });
@@ -1249,6 +1303,7 @@ function bindSidebarEvents() {
       if (!id) return;
       if (state.collapsedAssetGroups.has(id)) state.collapsedAssetGroups.delete(id);
       else state.collapsedAssetGroups.add(id);
+      saveSidebarGroupCollapseState(state.activeBudgetId);
       renderSidebar();
     });
   });
@@ -1572,6 +1627,8 @@ async function handleLockVault() {
   state.assets = [];
   state.collapsedScopeGroups = new Set(['closed']);
   state.collapsedCurrencyGroups.clear();
+  state.collapsedAccountGroups.clear();
+  state.collapsedAssetGroups.clear();
   try {
     sessionStorage.removeItem(STORAGE_KEY_MONTH);
     sessionStorage.removeItem(STORAGE_KEY_VIEW);

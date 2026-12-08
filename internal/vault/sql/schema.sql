@@ -59,7 +59,8 @@ CREATE TABLE IF NOT EXISTS categories (
 	target_amount_minor INTEGER DEFAULT NULL,
 	autofill_mode TEXT NOT NULL DEFAULT '',
 	autofill_avg_months INTEGER NOT NULL DEFAULT 0,
-	allocation_asset_class_id TEXT NOT NULL DEFAULT ''
+	allocation_asset_class_id TEXT NOT NULL DEFAULT '',
+	is_savings INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS payees (

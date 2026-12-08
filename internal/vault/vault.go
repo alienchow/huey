@@ -1032,9 +1032,10 @@ func (v *Vault) ensureSchemaMigrations() error {
 		hasTxPosIdx, err2v := indexHasColumn(v.db, "idx_tx_budget_pos_qty", "cleared")
 		hasTxPosDateIdx, err2w := indexHasColumn(v.db, "idx_tx_pos_date_qty", "cleared")
 		hasTxPosDateBudgetIdx, err2x := indexHasColumn(v.db, "idx_tx_pos_date_qty", "budget_id")
+		hasCatIsSavings, err2y := columnExists(v.db, "categories", "is_savings")
 		var nonCentMB int
 		err3 := v.db.QueryRow(`SELECT COUNT(*) FROM monthly_budgets WHERE (budgeted % 10) != 0 OR (budgeted != 0 AND budgeted_minor = 0)`).Scan(&nonCentMB)
-		if err0 == nil && err0b == nil && err0c == nil && err1 == nil && err2b == nil && err2c == nil && err2d == nil && err2e == nil && err2f == nil && err2i == nil && err2k == nil && err2l == nil && err2m == nil && err2n == nil && err2o == nil && err2p == nil && err2q == nil && err2r == nil && err2s == nil && err2t == nil && err2u == nil && err2v == nil && err2w == nil && err2x == nil && err3 == nil && hasFX && hasBaseMinor && hasExtID && hasFormula && hasParserScript && hasCatTarget && hasAutofillMode && hasAutofillAvg && hasTxAccMinorIdx && hasPriceFetchers && hasMatchedTxID && hasMatchedTxIdx && hasParserSortOrder && hasHookSortOrder && hasPriceFetcherSortOrder && hasSubTxFlag && hasAssetsTable && hasPositionsTable && hasAssetPricesTable && hasTxPosID && hasCatAllocClass && hasTxPosIdx && hasTxPosDateIdx && hasTxPosDateBudgetIdx && nonCentMB == 0 {
+		if err0 == nil && err0b == nil && err0c == nil && err1 == nil && err2b == nil && err2c == nil && err2d == nil && err2e == nil && err2f == nil && err2i == nil && err2k == nil && err2l == nil && err2m == nil && err2n == nil && err2o == nil && err2p == nil && err2q == nil && err2r == nil && err2s == nil && err2t == nil && err2u == nil && err2v == nil && err2w == nil && err2x == nil && err2y == nil && err3 == nil && hasFX && hasBaseMinor && hasExtID && hasFormula && hasParserScript && hasCatTarget && hasAutofillMode && hasAutofillAvg && hasTxAccMinorIdx && hasPriceFetchers && hasMatchedTxID && hasMatchedTxIdx && hasParserSortOrder && hasHookSortOrder && hasPriceFetcherSortOrder && hasSubTxFlag && hasAssetsTable && hasPositionsTable && hasAssetPricesTable && hasTxPosID && hasCatAllocClass && hasTxPosIdx && hasTxPosDateIdx && hasTxPosDateBudgetIdx && hasCatIsSavings && nonCentMB == 0 {
 			return nil
 		}
 	}
@@ -1209,6 +1210,7 @@ func (v *Vault) migrateToSchemaV14(currentSchema string) error {
 		{"categories", "autofill_mode", "TEXT NOT NULL DEFAULT ''"},
 		{"categories", "autofill_avg_months", "INTEGER NOT NULL DEFAULT 0"},
 		{"categories", "allocation_asset_class_id", "TEXT NOT NULL DEFAULT ''"},
+		{"categories", "is_savings", "INTEGER NOT NULL DEFAULT 0"},
 		{"import_parsers", "sort_order", "INTEGER NOT NULL DEFAULT 0"},
 		{"automation_hooks", "sort_order", "INTEGER NOT NULL DEFAULT 0"},
 		{"price_fetchers", "sort_order", "INTEGER NOT NULL DEFAULT 0"},
@@ -1612,7 +1614,8 @@ CREATE TABLE IF NOT EXISTS categories (
 	target_amount_minor INTEGER DEFAULT NULL,
 	autofill_mode TEXT NOT NULL DEFAULT '',
 	autofill_avg_months INTEGER NOT NULL DEFAULT 0,
-	allocation_asset_class_id TEXT NOT NULL DEFAULT ''
+	allocation_asset_class_id TEXT NOT NULL DEFAULT '',
+	is_savings INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_cats_budget ON categories(budget_id);
 

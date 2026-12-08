@@ -807,7 +807,7 @@ func listCategoryGroupsDB(q sqlQuerier, budgetID string) ([]MasterCategory, erro
 	}
 
 	cRows, err := q.Query(`
-		SELECT id, budget_id, master_category_id, name, hidden, sortable_index, note, target_amount_minor, autofill_mode, autofill_avg_months
+		SELECT id, budget_id, master_category_id, name, hidden, sortable_index, note, target_amount_minor, autofill_mode, autofill_avg_months, is_savings
 		FROM categories
 		WHERE budget_id = ?
 		ORDER BY hidden ASC, sortable_index ASC, name ASC
@@ -820,9 +820,11 @@ func listCategoryGroupsDB(q sqlQuerier, budgetID string) ([]MasterCategory, erro
 	for cRows.Next() {
 		var c Category
 		var targetMinor sql.NullInt64
-		if err := cRows.Scan(&c.ID, &c.BudgetID, &c.MasterCategoryID, &c.Name, &c.Hidden, &c.SortableIndex, &c.Note, &targetMinor, &c.AutofillMode, &c.AutofillAvgMonths); err != nil {
+		var isSavingsInt int
+		if err := cRows.Scan(&c.ID, &c.BudgetID, &c.MasterCategoryID, &c.Name, &c.Hidden, &c.SortableIndex, &c.Note, &targetMinor, &c.AutofillMode, &c.AutofillAvgMonths, &isSavingsInt); err != nil {
 			return nil, err
 		}
+		c.IsSavings = isSavingsInt != 0
 		if targetMinor.Valid {
 			milli := MinorToMilli(targetMinor.Int64, baseDP)
 			c.TargetAmount = &milli
@@ -2423,6 +2425,7 @@ func (v *Vault) getBudgetMonthLocked(budgetID, targetMonth string) (*BudgetMonth
 				TargetAmount:         c.TargetAmount,
 				AutofillMode:         c.AutofillMode,
 				AutofillAvgMonths:    c.AutofillAvgMonths,
+				IsSavings:            c.IsSavings,
 			})
 		}
 		mg.Budgeted = MinorToMilli(gBud, baseDP)
@@ -4385,6 +4388,36 @@ func (v *Vault) DeleteTransaction(budgetID, txID string) error {
 	return tx.Commit()
 }
 
+// SetCategorySavings marks or unmarks a category as Savings / Investing.
+// Categories marked as savings still function identically as budget envelopes,
+// but their outflows are excluded from Total Expense and Spending charts in Analytics
+// so Net Savings and Savings Rate accurately reflect wealth-building contributions.
+func (v *Vault) SetCategorySavings(budgetID, categoryID string, isSavings bool) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.db == nil {
+		return ErrVaultLocked
+	}
+	if strings.TrimSpace(categoryID) == "" {
+		return fmt.Errorf("category ID is required")
+	}
+	flag := 0
+	if isSavings {
+		flag = 1
+	}
+	res, err := v.db.Exec(
+		`UPDATE categories SET is_savings = ? WHERE id = ? AND budget_id = ?`,
+		flag, categoryID, budgetID,
+	)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("category not found")
+	}
+	return nil
+}
+
 // GetReport computes analytics for a month range (YYYY-MM to YYYY-MM).
 // GetReport computes analytics and trends for a YYYY-MM month range.
 func (v *Vault) GetReport(budgetID, startMonth, endMonth string) (*ReportData, error) {
@@ -4496,14 +4529,15 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 		}
 	}
 
-	// Build category -> master category lookup map
+	// Build category -> master category lookup map and savings-category flag map
 	type mcRef struct {
 		id   string
 		name string
 	}
 	catToMC := make(map[string]mcRef)
+	catIsSavings := make(map[string]bool)
 	catRows, err := v.db.QueryContext(ctx, `
-		SELECT c.id, mc.id, mc.name
+		SELECT c.id, mc.id, mc.name, c.is_savings
 		FROM categories c
 		JOIN master_categories mc ON mc.id = c.master_category_id
 		WHERE c.budget_id = ?
@@ -4514,11 +4548,15 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 	defer catRows.Close()
 	for catRows.Next() {
 		var cid, mcid, mcname string
-		if err := catRows.Scan(&cid, &mcid, &mcname); err != nil {
+		var isSavInt int
+		if err := catRows.Scan(&cid, &mcid, &mcname, &isSavInt); err != nil {
 			catRows.Close()
 			return nil, err
 		}
 		catToMC[cid] = mcRef{id: mcid, name: mcname}
+		if isSavInt != 0 {
+			catIsSavings[cid] = true
+		}
 	}
 	if err := catRows.Err(); err != nil {
 		catRows.Close()
@@ -4727,8 +4765,9 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 		if subs := subsByTx[txID]; len(subs) > 0 {
 			for _, s := range subs {
 				sb := s.baseMinor
-				// Attribute non-transfer outflow split lines to sub-payee (falling back to parent payee).
-				if sb < 0 && s.transferAccID == "" {
+				isSav := catIsSavings[s.catID]
+				// Attribute non-transfer, non-savings outflow split lines to sub-payee (falling back to parent payee).
+				if sb < 0 && s.transferAccID == "" && !isSav {
 					pid, pname := s.payeeID, s.payeeName
 					if pid == "" || pname == "" {
 						pid, pname = payeeID, payeeName
@@ -4743,7 +4782,7 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 						}
 					}
 				}
-				if pt != nil && s.catID != "" {
+				if pt != nil && s.catID != "" && !isSav {
 					if s.catID == CatImmediateIncome || s.catID == CatDeferredIncome {
 						pt.Income += sb
 					} else if sb < 0 {
@@ -4752,15 +4791,19 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 						pt.Expense -= sb
 					}
 				}
-				if mc, ok := catToMC[s.catID]; ok {
-					addCatSpend(mc.id, mc.name, -sb)
+				if !isSav {
+					if mc, ok := catToMC[s.catID]; ok {
+						addCatSpend(mc.id, mc.name, -sb)
+					}
 				}
 			}
 			continue
 		}
 
-		// Non-split payee gross outflow (on-budget, non-transfer, negative amount)
-		if baseMinor < 0 && transferAccID == "" && payeeID != "" && payeeName != "" {
+		isSav := catIsSavings[cid]
+
+		// Non-split payee gross outflow (on-budget, non-transfer, non-savings, negative amount)
+		if baseMinor < 0 && transferAccID == "" && !isSav && payeeID != "" && payeeName != "" {
 			outflow := -baseMinor
 			totalPayeeOutflow += outflow
 			if existing, ok := payeeSpendMap[payeeID]; ok {
@@ -4771,7 +4814,7 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 		}
 
 		// Non-split transaction
-		if pt != nil && (cid != "" || transferAccID == "") && cid != CatSplit {
+		if pt != nil && (cid != "" || transferAccID == "") && cid != CatSplit && !isSav {
 			if cid == CatImmediateIncome || cid == CatDeferredIncome {
 				pt.Income += baseMinor
 			} else if baseMinor < 0 {
@@ -4782,8 +4825,10 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 		}
 
 		if cid != "" {
-			if mc, ok := catToMC[cid]; ok {
-				addCatSpend(mc.id, mc.name, -baseMinor)
+			if !isSav {
+				if mc, ok := catToMC[cid]; ok {
+					addCatSpend(mc.id, mc.name, -baseMinor)
+				}
 			}
 		} else if transferAccID == "" {
 			addCatSpend("__uncategorized__", "Uncategorized", -baseMinor)

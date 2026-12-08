@@ -572,6 +572,24 @@ func dispatchRPC(app *App, method string, args []json.RawMessage) (any, int, err
 		}
 		return nil, http.StatusBadRequest, app.SetCategoryAutofill(bid, cid, mode, target, avgMonths)
 
+	case "SetCategorySavings":
+		if len(args) != 3 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 3, len(args))
+		}
+		bid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		cid, err := decodeArg[string](args, 1)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		isSav, err := decodeArg[bool](args, 2)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		return nil, http.StatusBadRequest, app.SetCategorySavings(bid, cid, isSav)
+
 	case "AutoBudgetMonth":
 		if len(args) != 2 {
 			return nil, http.StatusBadRequest, errInvalidArgs(method, 2, len(args))

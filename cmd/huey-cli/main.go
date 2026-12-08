@@ -178,7 +178,7 @@ Commands:
   positions                 list | create | update | delete | reconcile | revalue
   transactions (tx)         list | add | update | delete | trade | bulk-update | bulk-delete | matches | approve-match | reject-match | clear | set-fx | import-json
   payee (payees)            list | duplicates | similar | rename | merge | delete
-  categories                list | create | merge | move | reorder-master | hide
+  categories                list | create | merge | move | reorder-master | hide | set-savings
   budget                    show | set | set-autofill | auto | zero-out | rename
   report (reports)          Analytics report (--period 6m|12m|24m|all|YYYY-MM..YYYY-MM)
   allocation                show | link-category | set-holding | delete-holding | set-targets | set-account-mode | refresh-prices
@@ -300,6 +300,7 @@ Supported types:
   huey-cli categories move --category <id|name> --master <masterId|masterName> [--index <n>]
   huey-cli categories reorder-master --master <masterId|masterName> --index <n>
   huey-cli categories hide (--category <id|name> | --id <id> | --master <masterId|masterName>) [--hidden=true|false] [--unhide]
+  huey-cli categories set-savings --category <id|name> [--savings=true|false]   (alias: savings)
 `)
 	case "budget":
 		_, _ = fmt.Fprint(w, `Usage:
@@ -1930,7 +1931,7 @@ func findTransactionByID(v *vault.Vault, budgetID, txID string) (*vault.Transact
 
 func cmdCategories(v *vault.Vault, bud *vault.Budget, args []string) (any, error) {
 	if len(args) == 0 {
-		return nil, errUsage("categories requires a subcommand: list | create | merge | move | hide")
+		return nil, errUsage("categories requires a subcommand: list | create | merge | move | reorder-master | hide | set-savings")
 	}
 	sub := strings.ToLower(args[0])
 	subArgs := args[1:]
@@ -2110,6 +2111,34 @@ func cmdCategories(v *vault.Vault, bud *vault.Budget, args []string) (any, error
 			return nil, err
 		}
 		return map[string]any{"id": catID, "name": curName, "hidden": hidden}, nil
+
+	case "set-savings", "savings":
+		fs := newFlagSet("categories set-savings")
+		catRef := fs.String("category", "", "Category ID or name (required)")
+		idRef := fs.String("id", "", "Alias for --category")
+		savingsFlag := fs.Bool("savings", true, "Mark category as Savings / Investing (excluded from Expenses in Analytics)")
+		if err := parseFlags(fs, subArgs); err != nil {
+			return nil, err
+		}
+		ref := strings.TrimSpace(*catRef)
+		if ref == "" {
+			ref = strings.TrimSpace(*idRef)
+		}
+		catID, catLabel, err := resolveCategoryID(v, bud.ID, ref)
+		if err != nil || catID == "" {
+			if err != nil {
+				return nil, err
+			}
+			return nil, errUsage("categories set-savings requires valid --category")
+		}
+		if err := v.SetCategorySavings(bud.ID, catID, *savingsFlag); err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"categoryId":   catID,
+			"categoryName": catLabel,
+			"isSavings":    *savingsFlag,
+		}, nil
 
 	default:
 		return nil, errUsage("unknown categories subcommand %q", sub)

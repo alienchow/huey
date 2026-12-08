@@ -2848,4 +2848,221 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
     const unexpectedConsoleErrors = consoleErrors.filter((e) => !/status of 400 \(Bad Request\)/.test(e));
     expect(unexpectedConsoleErrors).toEqual([]);
   });
+
+  test('Mark Category as Savings / Investing: Budget toggle, reload persistence, and live Analytics recalculation (including split tx)', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(msg.text());
+    });
+
+    const vaultPath = path.join(tmpDir, 'savings-cat-e2e.huey.db');
+    await rpc(baseUrl, 'CreateVault', vaultPath, 'e2e-pass-2026');
+    const budget = await rpc(baseUrl, 'CreateBudget', 'Savings Analytics E2E', 'USD', false);
+    const checking = await rpc(baseUrl, 'CreateAccount', budget.id, 'Main Checking', 'Checking', 'USD', true, 0);
+
+    const mcLiving = await rpc(baseUrl, 'CreateMasterCategory', budget.id, 'Living Expenses');
+    const mcWealth = await rpc(baseUrl, 'CreateMasterCategory', budget.id, 'Wealth Building');
+    const groceries = await rpc(baseUrl, 'CreateCategory', budget.id, mcLiving.id, 'Groceries');
+    const investments = await rpc(baseUrl, 'CreateCategory', budget.id, mcWealth.id, 'Investments / SRS');
+
+    // Seed income ($10,000), consumption ($1,500), direct savings ($2,000), and a split tx ($500 groceries + $500 savings)
+    await rpc(baseUrl, 'SaveTransaction', {
+      budgetId: budget.id,
+      accountId: checking.id,
+      date: '2026-05-01',
+      amount: 10000_000,
+      payeeName: 'Employer Payroll',
+      categoryId: 'Category/__ImmediateIncome__',
+      memo: 'Monthly salary',
+      cleared: 'Cleared',
+      flag: '',
+    });
+    await rpc(baseUrl, 'SaveTransaction', {
+      budgetId: budget.id,
+      accountId: checking.id,
+      date: '2026-05-05',
+      amount: -1500_000,
+      payeeName: 'Whole Foods',
+      categoryId: groceries.id,
+      memo: 'Groceries',
+      cleared: 'Cleared',
+      flag: '',
+    });
+    await rpc(baseUrl, 'SaveTransaction', {
+      budgetId: budget.id,
+      accountId: checking.id,
+      date: '2026-05-10',
+      amount: -2000_000,
+      payeeName: 'Vanguard ETF',
+      categoryId: investments.id,
+      memo: 'Monthly ETF contribution',
+      cleared: 'Cleared',
+      flag: '',
+    });
+    await rpc(baseUrl, 'SaveTransaction', {
+      budgetId: budget.id,
+      accountId: checking.id,
+      date: '2026-05-15',
+      amount: -1000_000,
+      payeeName: 'Mixed Allocation',
+      categoryId: 'Category/__Split__',
+      memo: 'Split groceries + SRS',
+      cleared: 'Cleared',
+      flag: '',
+      subTransactions: [
+        { categoryId: groceries.id, amount: -500_000, memo: 'Groceries split' },
+        { categoryId: investments.id, amount: -500_000, memo: 'SRS top-up split' },
+      ],
+    });
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    await expect(page.getByTestId('app-shell')).toBeVisible();
+
+    // Ensure Analytics opens on Cash Flow & All Dates
+    await page.evaluate(() => {
+      localStorage.removeItem('huey_reports_period');
+      localStorage.removeItem('huey_reports_tab');
+    });
+
+    // 1. Open Analytics -> Cash Flow & Net Worth: verify baseline includes both Groceries ($2,000) and Investments ($2,500)
+    await page.getByTestId('nav-reports').click();
+    await expect(page.getByTestId('reports-kpi-strip')).toBeVisible();
+    await expect(page.getByTestId('report-total-income')).toContainText('10,000.00');
+    await expect(page.getByTestId('report-total-expense')).toContainText('4,500.00');
+    await expect(page.getByTestId('report-net-savings')).toContainText('5,500.00');
+    await expect(page.getByTestId('report-savings-rate')).toContainText('55.0%');
+
+    const spendingCard = page.getByTestId('category-spending-card');
+    await expect(spendingCard).toContainText('2 GROUPS');
+    await expect(spendingCard).toContainText('Living Expenses');
+    await expect(spendingCard).toContainText('Wealth Building');
+
+    // 2. Switch to Budget, mark "Investments / SRS" as Savings, verify badge appears and persists across reload
+    await page.getByTestId('nav-budget').click();
+    await expect(page.getByTestId('budget-view')).toBeVisible();
+    await page.getByTestId(`category-row-${investments.id}`).hover();
+    await page.getByTestId(`cat-savings-toggle-${investments.id}`).click();
+    await expect(page.getByTestId(`cat-savings-badge-${investments.id}`)).toBeVisible();
+    await expect(page.getByTestId(`cat-savings-badge-${investments.id}`)).toHaveText('SAVINGS');
+    await expect(page.getByTestId(`cat-savings-toggle-${investments.id}`)).toHaveCount(0);
+
+    await page.reload({ waitUntil: 'networkidle' });
+    await expect(page.getByTestId('budget-view')).toBeVisible();
+    await expect(page.getByTestId(`cat-savings-badge-${investments.id}`)).toBeVisible();
+
+    // 3. Switch back to Analytics: Total Expense drops by exact $2,500 (direct $2,000 + split $500), Savings Rate jumps to 80.0%,
+    //    and Spending by Master Category excludes Wealth Building
+    await page.getByTestId('nav-reports').click();
+    await expect(page.getByTestId('reports-kpi-strip')).toBeVisible();
+    await expect(page.getByTestId('report-total-income')).toContainText('10,000.00');
+    await expect(page.getByTestId('report-total-expense')).toContainText('2,000.00');
+    await expect(page.getByTestId('report-net-savings')).toContainText('8,000.00');
+    await expect(page.getByTestId('report-savings-rate')).toContainText('80.0%');
+    await expect(spendingCard).toContainText('1 GROUPS');
+    await expect(spendingCard).toContainText('Living Expenses');
+    await expect(spendingCard).not.toContainText('Wealth Building');
+
+    // 4. Return to Budget, click SAVINGS badge to unmark, and verify Analytics restores baseline numbers
+    await page.getByTestId('nav-budget').click();
+    await expect(page.getByTestId('budget-view')).toBeVisible();
+    await page.getByTestId(`cat-savings-badge-${investments.id}`).click();
+    await expect(page.getByTestId(`cat-savings-badge-${investments.id}`)).toHaveCount(0);
+
+    await page.getByTestId('nav-reports').click();
+    await expect(page.getByTestId('reports-kpi-strip')).toBeVisible();
+    await expect(page.getByTestId('report-total-expense')).toContainText('4,500.00');
+    await expect(page.getByTestId('report-net-savings')).toContainText('5,500.00');
+    await expect(page.getByTestId('report-savings-rate')).toContainText('55.0%');
+    await expect(spendingCard).toContainText('2 GROUPS');
+    await expect(spendingCard).toContainText('Living Expenses');
+    await expect(spendingCard).toContainText('Wealth Building');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('Per-Vault Sidebar Expand/Hide Persistence: scope sections and multi-asset account survive page reload', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(msg.text());
+    });
+
+    const vaultPath = path.join(tmpDir, 'sidebar-persist-e2e.huey.db');
+    await rpc(baseUrl, 'CreateVault', vaultPath, 'e2e-pass-2026');
+    const budget = await rpc(baseUrl, 'CreateBudget', 'Sidebar Persist E2E', 'USD', true);
+    const brokerage = await rpc(baseUrl, 'CreateAccount', budget.id, 'Global Brokerage', 'InvestmentAccount', 'USD', false, 0);
+    const initAlloc = await rpc(baseUrl, 'GetAssetAllocation', budget.id, 0);
+    const eqClass = initAlloc.classes.find((c) => c.name === 'Global Equities') || initAlloc.classes[0];
+    await rpc(baseUrl, 'SaveInvestmentHolding', budget.id, '', brokerage.id, 'VT ETF', 'VT', eqClass.id, 'USD', 15000_00, false, '', 0, 0);
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    await expect(page.getByTestId('app-shell')).toBeVisible();
+
+    const budgetScopeBtn = page.getByTestId('sidebar-scope-budget');
+    const offBudgetScopeBtn = page.getByTestId('sidebar-scope-offbudget');
+    const budgetScopeBody = page.locator('[data-testid="sidebar-scope-section-budget"] .sidebar-scope-body');
+    const offBudgetScopeBody = page.locator('[data-testid="sidebar-scope-section-offbudget"] .sidebar-scope-body');
+    const multiAccGroup = page.getByTestId(`sidebar-multi-account-${brokerage.id}`);
+    const multiAccChev = multiAccGroup.locator('[data-toggle-acc-group]');
+    const multiAccChildren = multiAccGroup.locator('.sidebar-pos-children');
+
+    // Initial state: Budgeted, Off-Budget, and multi-asset Brokerage are all expanded
+    await expect(budgetScopeBtn).toHaveAttribute('aria-expanded', 'true');
+    await expect(offBudgetScopeBtn).toHaveAttribute('aria-expanded', 'true');
+    await expect(budgetScopeBody).toBeVisible();
+    await expect(offBudgetScopeBody).toBeVisible();
+    await expect(multiAccChev).toHaveAttribute('aria-expanded', 'true');
+    await expect(multiAccChildren).toBeVisible();
+
+    // 1. Collapse multi-asset Brokerage and Budgeted scope section
+    await multiAccChev.click();
+    await expect(multiAccChev).toHaveAttribute('aria-expanded', 'false');
+    await expect(multiAccChildren).toHaveCount(0);
+
+    await budgetScopeBtn.click();
+    await expect(budgetScopeBtn).toHaveAttribute('aria-expanded', 'false');
+    await expect(budgetScopeBody).toHaveCount(0);
+
+    // 2. Reload and verify exact collapsed/expanded state persisted
+    await page.reload({ waitUntil: 'networkidle' });
+    await expect(page.getByTestId('app-shell')).toBeVisible();
+    await expect(budgetScopeBtn).toHaveAttribute('aria-expanded', 'false');
+    await expect(budgetScopeBody).toHaveCount(0);
+    await expect(offBudgetScopeBtn).toHaveAttribute('aria-expanded', 'true');
+    await expect(offBudgetScopeBody).toBeVisible();
+    await expect(multiAccChev).toHaveAttribute('aria-expanded', 'false');
+    await expect(multiAccChildren).toHaveCount(0);
+
+    // 3. Flip state: expand Budgeted, collapse Off-Budget, reload and verify
+    await budgetScopeBtn.click();
+    await expect(budgetScopeBtn).toHaveAttribute('aria-expanded', 'true');
+    await offBudgetScopeBtn.click();
+    await expect(offBudgetScopeBtn).toHaveAttribute('aria-expanded', 'false');
+    await expect(offBudgetScopeBody).toHaveCount(0);
+
+    await page.reload({ waitUntil: 'networkidle' });
+    await expect(budgetScopeBtn).toHaveAttribute('aria-expanded', 'true');
+    await expect(budgetScopeBody).toBeVisible();
+    await expect(offBudgetScopeBtn).toHaveAttribute('aria-expanded', 'false');
+    await expect(offBudgetScopeBody).toHaveCount(0);
+
+    // 4. Re-expand Off-Budget and Brokerage, reload and verify restored
+    await offBudgetScopeBtn.click();
+    await expect(offBudgetScopeBtn).toHaveAttribute('aria-expanded', 'true');
+    await expect(multiAccChev).toHaveAttribute('aria-expanded', 'false');
+    await multiAccChev.click();
+    await expect(multiAccChev).toHaveAttribute('aria-expanded', 'true');
+    await expect(multiAccChildren).toBeVisible();
+
+    await page.reload({ waitUntil: 'networkidle' });
+    await expect(budgetScopeBtn).toHaveAttribute('aria-expanded', 'true');
+    await expect(offBudgetScopeBtn).toHaveAttribute('aria-expanded', 'true');
+    await expect(multiAccChev).toHaveAttribute('aria-expanded', 'true');
+    await expect(multiAccChildren).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
 });

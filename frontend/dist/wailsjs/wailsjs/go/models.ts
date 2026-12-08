@@ -674,6 +674,7 @@ export namespace vault {
 	    targetAmount?: number;
 	    autofillMode: string;
 	    autofillAvgMonths: number;
+	    isSavings: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new CategoryBudgetRow(source);
@@ -693,6 +694,7 @@ export namespace vault {
 	        this.targetAmount = source["targetAmount"];
 	        this.autofillMode = source["autofillMode"];
 	        this.autofillAvgMonths = source["autofillAvgMonths"];
+	        this.isSavings = source["isSavings"];
 	    }
 	}
 	export class MasterCategoryBudgetGroup {
@@ -831,6 +833,7 @@ export namespace vault {
 	    autofillMode: string;
 	    autofillAvgMonths: number;
 	    allocationAssetClassId?: string;
+	    isSavings: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Category(source);
@@ -849,6 +852,7 @@ export namespace vault {
 	        this.autofillMode = source["autofillMode"];
 	        this.autofillAvgMonths = source["autofillAvgMonths"];
 	        this.allocationAssetClassId = source["allocationAssetClassId"];
+	        this.isSavings = source["isSavings"];
 	    }
 	}
 	
