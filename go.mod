@@ -5,12 +5,12 @@ go 1.27.4
 require (
 	github.com/dslipak/pdf v0.0.2
 	github.com/google/uuid v1.6.0
-	github.com/ncruces/go-sqlite3 v0.38.1
+	github.com/ncruces/go-sqlite3 v0.38.2
 	github.com/shakinm/xlsReader v0.9.12
 	github.com/wailsapp/wails/v2 v2.17.1
 	go.starlark.net v0.0.0-20261204002516-d911e04ae551
-	golang.org/x/crypto v0.59.0
-	golang.org/x/net v0.62.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/net v0.63.0
 )
 
 require (

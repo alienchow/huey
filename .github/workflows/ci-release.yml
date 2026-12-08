@@ -107,7 +107,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 26
           cache: pnpm
           cache-dependency-path: tests/e2e/pnpm-lock.yaml
 
@@ -115,6 +115,7 @@ jobs:
         working-directory: tests/e2e
         run: |
           pnpm install --frozen-lockfile
+          pnpm audit --audit-level=moderate
           pnpm exec playwright install --with-deps chromium
 
       - name: Run Playwright E2E tests
