@@ -128,32 +128,9 @@ jobs:
         working-directory: tests/e2e
         run: pnpm exec playwright test
 
-  release-please:
-    name: Conventional Commit Versioning (Release PR)
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-      pull-requests: write
-    outputs:
-      release_created: ${{ steps.release.outputs.release_created }}
-      tag_name: ${{ steps.release.outputs.tag_name }}
-    steps:
-      - name: Run release-please
-        id: release
-        uses: googleapis/release-please-action@v4
-        with:
-          config-file: release-please-config.json
-          manifest-file: .release-please-manifest.json
-
   build:
     name: Build (${{ matrix.os_name }})
-    needs: [lint-and-security, test, release-please]
-    if: |
-      always() &&
-      needs.lint-and-security.result == 'success' &&
-      needs.test.result == 'success' &&
-      (needs.release-please.result == 'success' || needs.release-please.result == 'skipped')
+    needs: [lint-and-security, test]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -222,6 +199,25 @@ jobs:
         with:
           name: huey-finance-${{ matrix.os_name }}
           path: dist/*
+
+  release-please:
+    name: Conventional Commit Versioning (Release PR / Tag)
+    needs: [lint-and-security, test, build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - name: Run release-please
+        id: release
+        uses: googleapis/release-please-action@v4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
 
   release:
     name: Attach Binaries to GitHub Release
