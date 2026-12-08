@@ -1,16 +1,12 @@
 <div align="center">
 
+<img src="docs/media/huey-mascot.gif" alt="Huey Finance" width="128" height="128" />
+
 # Huey Finance
 
 ### Encrypted, Local-First Personal Finance, Zero-Based Budgeting & Multi-Asset Portfolio Suite
 
 **Your financial life in a single encrypted file — desktop precision meets full agentic CLI parity.**
-
-[![Go 1.27+](https://img.shields.io/badge/Go-1.27+-00ADD8?style=flat-square&logo=go&logoColor=white)](#quick-start--installation)
-[![Wails v2](https://img.shields.io/badge/Desktop-Wails%20v2-DF0000?style=flat-square)](#architecture)
-[![Adiantum + Argon2id](https://img.shields.io/badge/Vault-Adiantum%20%2B%20Argon2id-0F766E?style=flat-square)](#1-vault-setup-unlock--privacy-mascot)
-[![Standalone CLI](https://img.shields.io/badge/CLI-Standalone%20JSON-18181B?style=flat-square)](#full-huey-cli-command-reference)
-[![5 Themes](https://img.shields.io/badge/Themes-5%20Handcrafted-2563EB?style=flat-square)](#5-theme-showcase)
 
 <br/>
 
@@ -40,7 +36,7 @@ Most personal finance tools force a trade-off: cloud apps harvest your banking h
 
 ## 5-Theme Showcase
 
-Huey Finance ships with **5 structurally distinct themes** — each with its own palette tokens, typography, border radii, elevation model, and matching dressed **Snowfox mascot** whose eyes follow your cursor and politely close (`˘ ˘`) whenever a password field is focused.
+Huey Finance ships with **5 structurally distinct themes** — each with its own palette tokens, typography, border radii, and elevation model.
 
 ![Live switching across all 5 Huey Finance themes: Zürich, Nostalgia, Midnight, Forest, and Silicon Valley](docs/media/flow-09-theme-switcher.gif)
 
@@ -128,7 +124,7 @@ flowchart LR
 
 Every walkthrough below covers both the **Desktop UI** (with real screenshots and animated GIFs) and **Headless CLI Parity (`huey-cli`)** with verified commands and JSON responses.
 
-1. [Vault Setup, Unlock & Privacy Mascot](#1-vault-setup-unlock--privacy-mascot)
+1. [Vault Setup & Unlock](#1-vault-setup--unlock)
 2. [Multi-Currency Accounts, Sidebar Hierarchy & Cross-Currency Transfers](#2-multi-currency-accounts-sidebar-hierarchy--cross-currency-transfers)
 3. [Zero-Based Envelope Budgeting, Mini-Calculator, Autofill & Outflow Drill-Down](#3-zero-based-envelope-budgeting-mini-calculator-autofill--outflow-drill-down)
 4. [Transactions, Quick Add, Receipt Splits, Reconciliation & Scheduled Transactions](#4-transactions-quick-add-receipt-splits-reconciliation--scheduled-transactions)
@@ -148,16 +144,16 @@ Every walkthrough below covers both the **Desktop UI** (with real screenshots an
 
 ---
 
-## 1. Vault Setup, Unlock & Privacy Mascot
+## 1. Vault Setup & Unlock
 
 Huey stores your entire financial history in a single encrypted `.huey.db` file paired with a 32-byte random `.salt` file (`0600`). On launch, the **Splash Screen** scans your recent paths, app data directory, and workspace for existing encrypted vaults.
 
 ### Desktop UI Walkthrough
 
-1. **Create a New Vault**: Click **Create New Vault**, pick a destination path (e.g., `~/Documents/Huey/global-household.huey.db`), and enter a passphrase (minimum 4 characters). The 4-segment strength meter updates live while Huey politely closes his eyes (`˘ ˘`) whenever a password field has focus.
-2. **Unlock an Existing Vault**: Select any card under **Detected Vaults** (or click **Open Other File…**), type your passphrase, optionally click **SHOW** to inspect it (Huey peeks open when visible), and click **Unlock Vault**. Huey gives a celebratory hop as the workspace opens.
+1. **Create a New Vault**: Click **Create New Vault**, pick a destination path (e.g., `~/Documents/Huey/global-household.huey.db`), and enter a passphrase (minimum 4 characters). The 4-segment strength meter updates live as you type.
+2. **Unlock an Existing Vault**: Select any card under **Detected Vaults** (or click **Open Other File…**), type your passphrase, optionally click **SHOW** to inspect it, and click **Unlock Vault**.
 
-![Splash screen Create New Vault branch with 4-segment strength meter and privacy-eyes Snowfox mascot](docs/media/02-splash-create.png)
+![Splash screen Create New Vault branch with 4-segment passphrase strength meter](docs/media/02-splash-create.png)
 
 ![Splash screen Unlock Vault branch showing detected encrypted vault and live storage scan](docs/media/01-splash-unlock.png)
 
@@ -279,7 +275,7 @@ ToBeBudgeted + TotalAvailable == OnBudgetCash
    - **Target**: allocates `target - prev_carryover` (sweeping excess back to *To Be Budgeted* if overfunded).
    - **Recurring**: copies last month's budgeted amount.
    - **Avg (1–120 months)**: matches trailing `N`-month average outflow minus carryover.
-   - Click **Auto** in any month header to fill every configured envelope in one click. When *To Be Budgeted* reaches `0.00`, Huey hops in celebration.
+   - Click **Auto** in any month header to fill every configured envelope in one click.
 4. **Rollover, Red Arrow & Organization**: Positive balances roll forward automatically; overspent categories deduct from next month's *To Be Budgeted* unless toggled to **Confined (`→`)** carryover. Reorder categories within or across master groups via pointer drag-and-drop, click any name to rename in place, hide unused rows into the collapsed **HIDDEN CATEGORIES** drawer, or use the inline **Merge** bar to consolidate categories atomically.
 5. **Outflow Breakdown Drill-Down**: Click any non-zero **Outflows** cell to open a popover listing every contributing on-budget transaction (including split lines), then click a row or **Open in Register →** to jump straight to the filtered register.
 
@@ -884,12 +880,12 @@ HUEY_PASSPHRASE='***' huey-cli --vault ~/Documents/Huey/global-household.huey.db
 
 ### Desktop UI Walkthrough
 
-1. **Appearance**: Open **Settings → General & Vault** and click any of the 5 theme cards (**Zürich**, **Nostalgia**, **Midnight**, **Forest**, **Silicon Valley**) for an instant CSS token and Snowfox mascot swap (persisted across restarts).
+1. **Appearance**: Open **Settings → General & Vault** and click any of the 5 theme cards (**Zürich**, **Nostalgia**, **Midnight**, **Forest**, **Silicon Valley**) for an instant CSS token swap (persisted across restarts).
 2. **Point-in-Time Encrypted Backups**: Enter a label (e.g., `Pre-Q4 Rebalance`) and click **Create Snapshot**. Each snapshot is a consistent, independently salted Adiantum copy stored alongside your vault. Destructive operations (`pre-rekey`, `pre-bulk-delete`, `pre-payee-merge`, `pre-restore`) automatically create safety snapshots (auto-pruned to 30; manual snapshots are never pruned). Click **Restore** to roll back atomically, or `Shift+Click` to bulk-delete old snapshots.
-3. **Dynamic Atomic Vault Rekey (`Change Passphrase`)**: Enter your current and new passphrases (Huey closes his eyes for privacy). Huey verifies your current passphrase in constant time, creates a `pre-rekey` snapshot, dynamically enumerates every table from `sqlite_master` into a freshly encrypted file with a new 32-byte salt, runs `PRAGMA integrity_check`, and swaps atomically.
+3. **Dynamic Atomic Vault Rekey (`Change Passphrase`)**: Enter your current and new passphrases. Huey verifies your current passphrase in constant time, creates a `pre-rekey` snapshot, dynamically enumerates every table from `sqlite_master` into a freshly encrypted file with a new 32-byte salt, runs `PRAGMA integrity_check`, and swaps atomically.
 4. **Real-Time Live Sync**: Leave the desktop app open while running `huey-cli` scripts against the same `.huey.db` file. Huey's background watcher detects `PRAGMA data_version` and inode changes every `750ms`, pulses the sidebar `LIVE SYNC` badge, and refreshes the active view without interrupting open forms or modals.
 
-![Settings & Vault view featuring Appearance (5 theme cards with live Snowfox mascots), Vault Spec, Change Passphrase, Base Currency, and Legacy Budget Import](docs/media/13-settings-general-backups.png)
+![Settings & Vault view featuring Appearance (5 theme cards), Vault Spec, Change Passphrase, Base Currency, and Legacy Budget Import](docs/media/13-settings-general-backups.png)
 
 ### Headless CLI Walkthrough (`huey-cli`)
 
@@ -972,7 +968,6 @@ HUEY_PASSPHRASE='***' huey-cli --vault ~/Documents/Huey/global-household.huey.db
 | **Power Search** | `↑` / `↓` / `Enter` / `Backspace` | Navigate grouped suggestions, commit filter chip, or remove last chip. |
 | **Custom Select & Date** | `↑` / `↓` / `Enter` / type letters | Fuzzy-filter options or step date by ±1 day (`YYYY-MM-DD`). |
 | **Starlark Editors** | `Tab` | Inserts 4 spaces at cursor without leaving the editor. |
-| **Snowfox Mascot** | Click mascot · Focus password | Happy pat with floating `♥`; password focus closes Huey's eyes (`˘ ˘`) for privacy. |
 
 ---
 
