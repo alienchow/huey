@@ -23,6 +23,8 @@ export function createVaultViewController() {
   let creatingBackup = false;
   let busyBackupId = null;
   let bulkDeletingBackups = false;
+  let renamingVault = false;
+  let renamingLedger = false;
   let backupLabelDraft = '';
   const selectedBackupIds = new Set();
   let lastBackupAnchorIdx = null;
@@ -115,6 +117,7 @@ export function createVaultViewController() {
     const baseSelectOpts = allBaseOpts
       .map((c) => `<option value="${escapeAttr(c)}" ${c === baseCcy ? 'selected' : ''}>${escapeHtml(c)}</option>`)
       .join('');
+    const vaultBaseName = String(vaultInfo?.name || 'huey.huey.db').replace(/\.huey\.db$/i, '');
 
     container.innerHTML = `
       <div class="view-page" data-testid="vault-view">
@@ -226,6 +229,61 @@ export function createVaultViewController() {
                   </dd>
                 </div>
               </dl>
+
+              <div class="vault-rename-section">
+                <form id="vault-rename-form" class="vault-rename-group" novalidate>
+                  <label class="field-label" for="vault-rename-input">RENAME VAULT FILE</label>
+                  <div class="vault-rename-row">
+                    <div class="vault-rename-input-wrap">
+                      <input
+                        id="vault-rename-input"
+                        type="text"
+                        class="input input-sm"
+                        value="${escapeAttr(vaultBaseName)}"
+                        maxlength="100"
+                        placeholder="Vault name"
+                        data-testid="vault-rename-input"
+                        ${renamingVault ? 'disabled' : ''}
+                      />
+                      <span class="vault-rename-suffix mono-text">.huey.db</span>
+                    </div>
+                    <button
+                      type="submit"
+                      class="btn btn-secondary btn-sm"
+                      id="vault-rename-btn"
+                      data-testid="vault-rename-btn"
+                      ${renamingVault ? 'disabled' : ''}
+                    >${renamingVault ? 'Renaming…' : 'Rename'}</button>
+                  </div>
+                  <div class="inline-error hidden" id="vault-rename-error" data-testid="vault-rename-error"></div>
+                </form>
+
+                ${budget ? `
+                  <form id="ledger-rename-form" class="vault-rename-group" novalidate>
+                    <label class="field-label" for="ledger-rename-input">LEDGER NAME</label>
+                    <div class="vault-rename-row">
+                      <input
+                        id="ledger-rename-input"
+                        type="text"
+                        class="input input-sm"
+                        value="${escapeAttr(budget.name || '')}"
+                        maxlength="100"
+                        placeholder="Ledger name"
+                        data-testid="ledger-rename-input"
+                        ${renamingLedger ? 'disabled' : ''}
+                      />
+                      <button
+                        type="submit"
+                        class="btn btn-secondary btn-sm"
+                        id="ledger-rename-btn"
+                        data-testid="ledger-rename-btn"
+                        ${renamingLedger ? 'disabled' : ''}
+                      >${renamingLedger ? 'Saving…' : 'Rename'}</button>
+                    </div>
+                    <div class="inline-error hidden" id="ledger-rename-error" data-testid="ledger-rename-error"></div>
+                  </form>
+                ` : ''}
+              </div>
             </div>
           </section>
 
@@ -578,6 +636,90 @@ export function createVaultViewController() {
           render(container, ctx);
         }
       });
+    });
+
+    // Rename Vault File
+    const vaultRenameForm = container.querySelector('#vault-rename-form');
+    vaultRenameForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (renamingVault) return;
+      const inp = container.querySelector('#vault-rename-input');
+      const errEl = container.querySelector('#vault-rename-error');
+      const nextName = (inp?.value || '').trim();
+      if (!nextName) {
+        if (errEl) {
+          errEl.textContent = 'Vault name is required.';
+          errEl.classList.remove('hidden');
+        }
+        return;
+      }
+      errEl?.classList.add('hidden');
+      renamingVault = true;
+      const btn = container.querySelector('#vault-rename-btn');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Renaming…';
+      }
+      try {
+        const updated = await api.renameVault(nextName);
+        renamingVault = false;
+        showToast(`Renamed vault to "${updated?.name || nextName}"`, 'success');
+        if (typeof ctx.onVaultRenamed === 'function') {
+          ctx.onVaultRenamed(updated);
+        } else {
+          render(container, { ...ctx, vaultInfo: updated || ctx.vaultInfo });
+        }
+      } catch (err) {
+        renamingVault = false;
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Rename';
+        }
+        if (errEl) {
+          errEl.textContent = err.message || 'Failed to rename vault';
+          errEl.classList.remove('hidden');
+        }
+      }
+    });
+
+    // Rename Active Ledger / Budget
+    const ledgerRenameForm = container.querySelector('#ledger-rename-form');
+    ledgerRenameForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (renamingLedger || !ctx.budget?.id) return;
+      const inp = container.querySelector('#ledger-rename-input');
+      const errEl = container.querySelector('#ledger-rename-error');
+      const nextName = (inp?.value || '').trim();
+      if (!nextName) {
+        if (errEl) {
+          errEl.textContent = 'Ledger name is required.';
+          errEl.classList.remove('hidden');
+        }
+        return;
+      }
+      errEl?.classList.add('hidden');
+      renamingLedger = true;
+      const btn = container.querySelector('#ledger-rename-btn');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Saving…';
+      }
+      try {
+        const updated = await api.renameBudget(ctx.budget.id, nextName);
+        renamingLedger = false;
+        showToast(`Renamed ledger to "${updated?.name || nextName}"`, 'success');
+        await ctx.onDataMutated?.();
+      } catch (err) {
+        renamingLedger = false;
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Rename';
+        }
+        if (errEl) {
+          errEl.textContent = err.message || 'Failed to rename ledger';
+          errEl.classList.remove('hidden');
+        }
+      }
     });
 
     // Backup Snapshots: Create, Restore, Delete

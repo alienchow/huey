@@ -1571,6 +1571,7 @@ func (v *Vault) ExecuteImportParserRows(budgetID, parserID, scriptOverride, acco
 	if err != nil {
 		return nil, err
 	}
+	v.runAutomationHooksForBatch(EventTransactionImported, res.Transactions, nil)
 	v.runAutomationHooksForBatch(EventTransactionAdded, res.Transactions, nil)
 	return res, nil
 }

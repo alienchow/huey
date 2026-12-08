@@ -359,8 +359,9 @@ const (
 	CatDeferredIncome  = "Category/__DeferredIncome__"
 	CatSplit           = "Category/__Split__"
 
-	EventTransactionAdded   = "on_transaction_added"
-	EventTransactionUpdated = "on_transaction_updated"
+	EventTransactionAdded    = "on_transaction_added"
+	EventTransactionUpdated  = "on_transaction_updated"
+	EventTransactionImported = "on_transaction_imported"
 )
 
 // BulkTransactionPatch specifies optional field updates for BulkUpdateTransactions.
@@ -408,6 +409,7 @@ type AutomationHook struct {
 // AutomationTxEvent is the transaction payload exposed to Starlark automation hooks as `tx`.
 type AutomationTxEvent struct {
 	ID              string  `json:"id"`
+	Event           string  `json:"event,omitempty"`
 	Date            string  `json:"date"`
 	Payee           string  `json:"payee"`
 	Account         string  `json:"account"`

@@ -300,7 +300,7 @@ func cmdHooks(v *vault.Vault, bud *vault.Budget, args []string, stdin io.Reader)
 		fs := newFlagSet("hook save")
 		id := fs.String("id", "", "Existing hook ID to update (optional)")
 		name := fs.String("name", "", "Hook name (required)")
-		event := fs.String("event", vault.EventTransactionAdded, "Event type: on_transaction_added | on_transaction_updated")
+		event := fs.String("event", vault.EventTransactionAdded, "Event type: on_transaction_added | on_transaction_updated | on_transaction_imported")
 		scriptInline := fs.String("script", "", "Inline Starlark script")
 		scriptFile := fs.String("script-file", "", "Path to Starlark script file (or '-' for stdin)")
 		priority := fs.Int("priority", 100, "Execution priority (lower runs first)")
@@ -379,6 +379,7 @@ func cmdHooks(v *vault.Vault, bud *vault.Budget, args []string, stdin io.Reader)
 		memo := fs.String("memo", "", "Sample memo")
 		date := fs.String("date", time.Now().Format("2006-01-02"), "Sample YYYY-MM-DD date")
 		cleared := fs.String("cleared", "Uncleared", "Sample cleared status")
+		event := fs.String("event", vault.EventTransactionAdded, "Sample event type (on_transaction_added | on_transaction_updated | on_transaction_imported)")
 		if err := parseFlags(fs, subArgs); err != nil {
 			return nil, err
 		}
@@ -391,6 +392,7 @@ func cmdHooks(v *vault.Vault, bud *vault.Budget, args []string, stdin io.Reader)
 			return nil, errUsage("invalid --amount %q: must be a finite number", *amountStr)
 		}
 		return v.TestAutomationHook(bud.ID, script, vault.AutomationTxEvent{
+			Event:    strings.TrimSpace(*event),
 			Date:     strings.TrimSpace(*date),
 			Payee:    *payee,
 			Account:  *account,

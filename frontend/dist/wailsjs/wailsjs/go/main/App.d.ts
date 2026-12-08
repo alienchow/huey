@@ -162,7 +162,11 @@ export function RejectImportMatch(arg1:string,arg2:string):Promise<void>;
 
 export function RemoveCurrency(arg1:string,arg2:string):Promise<void>;
 
+export function RenameBudget(arg1:string,arg2:string):Promise<vault.Budget>;
+
 export function RenamePayee(arg1:string,arg2:string,arg3:string):Promise<void>;
+
+export function RenameVault(arg1:string):Promise<vault.VaultInfo>;
 
 export function ReorderMasterCategory(arg1:string,arg2:string,arg3:number):Promise<void>;
 

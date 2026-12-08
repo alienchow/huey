@@ -404,6 +404,45 @@ func (a *App) ChangeVaultPassword(currentPassword, newPassword string) error {
 	return nil
 }
 
+// RenameVault safely renames the active encrypted .huey.db vault file, its .salt sidecar,
+// and its backup directory on disk, updates recent-vault config, and refreshes the live watcher.
+func (a *App) RenameVault(newName string) (*vault.VaultInfo, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	oldPath := v.Path()
+
+	// Pause the live-sync watcher while the file handle is closed/reopened so it never observes a transient missing path.
+	a.stopVaultWatcher()
+	defer func() {
+		a.mu.RLock()
+		cur := a.vault
+		a.mu.RUnlock()
+		if cur == v {
+			a.startVaultWatcher(v)
+		}
+	}()
+
+	info, err := v.Rename(newName)
+	if err != nil {
+		return nil, err
+	}
+
+	a.mu.Lock()
+	if a.cfg == nil {
+		a.cfg, _ = config.Load()
+		if a.cfg == nil {
+			a.cfg = &config.AppConfig{}
+		}
+	}
+	a.cfg.ReplaceVaultPath(oldPath, info.Path)
+	_ = a.cfg.Save()
+	a.mu.Unlock()
+
+	return &info, nil
+}
+
 // BrowseVaultFile opens a native file dialog to select an existing encrypted Huey vault.
 func (a *App) BrowseVaultFile() (string, error) {
 	a.mu.RLock()
@@ -499,6 +538,19 @@ func (a *App) CreateBudget(name, currencyCode string, withDefaults bool) (*vault
 		return nil, err
 	}
 	return v.CreateBudget(name, currencyCode, withDefaults)
+}
+
+// RenameBudget updates the display name of an existing budget inside the unlocked vault.
+func (a *App) RenameBudget(budgetID, newName string) (*vault.Budget, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	bud, err := v.RenameBudget(budgetID, newName)
+	if err != nil {
+		return nil, err
+	}
+	return &bud, nil
 }
 
 // DeleteBudget removes a budget and all of its data from the unlocked vault.

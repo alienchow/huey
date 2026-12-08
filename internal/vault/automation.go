@@ -30,10 +30,10 @@ type hookExecContext struct {
 func validateAutomationEventType(ev string) (string, error) {
 	norm := strings.ToLower(strings.TrimSpace(ev))
 	switch norm {
-	case EventTransactionAdded, EventTransactionUpdated:
+	case EventTransactionAdded, EventTransactionUpdated, EventTransactionImported:
 		return norm, nil
 	default:
-		return "", fmt.Errorf("invalid eventType %q (expected %q or %q)", ev, EventTransactionAdded, EventTransactionUpdated)
+		return "", fmt.Errorf("invalid eventType %q (expected %q, %q, or %q)", ev, EventTransactionAdded, EventTransactionUpdated, EventTransactionImported)
 	}
 }
 
@@ -275,6 +275,7 @@ func (v *Vault) TestAutomationHook(budgetID, script string, sampleTx AutomationT
 
 	patch, err := parser.RunAutomationHook(script, parser.AutomationTxInput{
 		ID:              sampleTx.ID,
+		Event:           sampleTx.Event,
 		Date:            sampleTx.Date,
 		Payee:           sampleTx.Payee,
 		Account:         sampleTx.Account,
@@ -416,6 +417,7 @@ func (v *Vault) runAutomationHooksForTx(eventType string, saved *Transaction, hc
 	isTransfer := saved.TransferAccountID != "" || saved.TransferPositionID != ""
 	current := parser.AutomationTxInput{
 		ID:              saved.ID,
+		Event:           eventType,
 		Date:            saved.Date,
 		Payee:           saved.PayeeName,
 		Account:         saved.AccountName,
@@ -697,6 +699,7 @@ func (v *Vault) runAutomationHooksForBatch(eventType string, txs []Transaction, 
 		isTransfer := saved.TransferAccountID != "" || saved.TransferPositionID != ""
 		current := parser.AutomationTxInput{
 			ID:              saved.ID,
+			Event:           eventType,
 			Date:            saved.Date,
 			Payee:           saved.PayeeName,
 			Account:         saved.AccountName,

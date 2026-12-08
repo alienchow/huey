@@ -318,8 +318,16 @@ export function RemoveCurrency(arg1, arg2) {
   return window['go']['main']['App']['RemoveCurrency'](arg1, arg2);
 }
 
+export function RenameBudget(arg1, arg2) {
+  return window['go']['main']['App']['RenameBudget'](arg1, arg2);
+}
+
 export function RenamePayee(arg1, arg2, arg3) {
   return window['go']['main']['App']['RenamePayee'](arg1, arg2, arg3);
+}
+
+export function RenameVault(arg1) {
+  return window['go']['main']['App']['RenameVault'](arg1);
 }
 
 export function ReorderMasterCategory(arg1, arg2, arg3) {

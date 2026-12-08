@@ -528,6 +528,7 @@ export namespace vault {
 	}
 	export class AutomationTxEvent {
 	    id: string;
+	    event?: string;
 	    date: string;
 	    payee: string;
 	    account: string;
@@ -549,6 +550,7 @@ export namespace vault {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
+	        this.event = source["event"];
 	        this.date = source["date"];
 	        this.payee = source["payee"];
 	        this.account = source["account"];

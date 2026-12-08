@@ -11,6 +11,7 @@ import { createAutomationsPanelController } from './automations_panel.js';
 import { createPriceFetchersPanelController } from './price_fetchers_panel.js';
 import { formatScaledUnits } from './assets_view.js';
 import { getMascotSrc } from './theme.js';
+import { mountStarlarkEditor } from './starlark_editor.js';
 
 const STARTER_TEMPLATES = {
   csv: {
@@ -244,6 +245,14 @@ export function createParsersViewController() {
   };
   let lastBudgetId = '';
   let localSeq = 0;
+  let codeEditor = null;
+
+  function destroyCodeEditor() {
+    if (codeEditor) {
+      codeEditor.destroy();
+      codeEditor = null;
+    }
+  }
 
   function loadDraftFromParser(p, accounts, positions = []) {
     if (p) {
@@ -313,6 +322,9 @@ export function createParsersViewController() {
     `;
 
     if (activeTab === 'automations' || activeTab === 'price-fetchers') {
+      destroyCodeEditor();
+      automationsPanel.destroy?.();
+      priceFetchersPanel.destroy?.();
       const isAuto = activeTab === 'automations';
       const slotId = isAuto ? 'plugins-automations-slot' : 'plugins-price-fetchers-slot';
       container.innerHTML = `
@@ -419,6 +431,9 @@ export function createParsersViewController() {
   }
 
   function draw(container, ctx) {
+    destroyCodeEditor();
+    automationsPanel.destroy?.();
+    priceFetchersPanel.destroy?.();
     const prevScrollTop = container.scrollTop;
     const accounts = Array.isArray(ctx.accounts) ? ctx.accounts : [];
     const openAccounts = accounts.filter((a) => !a.hidden);
@@ -1078,18 +1093,9 @@ export function createParsersViewController() {
       draft.script = e.target.value;
       invalidatePreviewInPlace();
     });
-    scriptEl?.addEventListener('keydown', (e) => {
-      if (e.key === 'Tab') {
-        e.preventDefault();
-        const start = scriptEl.selectionStart;
-        const end = scriptEl.selectionEnd;
-        const val = scriptEl.value;
-        scriptEl.value = val.slice(0, start) + '    ' + val.slice(end);
-        scriptEl.selectionStart = scriptEl.selectionEnd = start + 4;
-        draft.script = scriptEl.value;
-        invalidatePreviewInPlace();
-      }
-    });
+    if (scriptEl) {
+      codeEditor = mountStarlarkEditor(scriptEl, { minHeight: 240 });
+    }
 
     container.querySelector('#parser-export-btn')?.addEventListener('click', () => {
       downloadStarlarkScript(draft.name, draft.script, 'import_parser');
@@ -1366,5 +1372,11 @@ export function createParsersViewController() {
     });
   }
 
-  return { render };
+  function destroy() {
+    destroyCodeEditor();
+    automationsPanel.destroy?.();
+    priceFetchersPanel.destroy?.();
+  }
+
+  return { render, destroy };
 }

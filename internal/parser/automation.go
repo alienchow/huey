@@ -27,6 +27,7 @@ var (
 // AutomationTxInput is the transaction snapshot passed to Starlark automation hooks as `tx`.
 type AutomationTxInput struct {
 	ID              string
+	Event           string
 	Date            string
 	Payee           string
 	Account         string
@@ -236,8 +237,9 @@ func (c *CompiledAutomationHook) Run(input AutomationTxInput, opts RunOptions) (
 		return nil, fmt.Errorf("hook entry point must be a callable function")
 	}
 
-	txDict := starlark.NewDict(14)
+	txDict := starlark.NewDict(15)
 	_ = txDict.SetKey(starlark.String("id"), starlark.String(input.ID))
+	_ = txDict.SetKey(starlark.String("event"), starlark.String(input.Event))
 	_ = txDict.SetKey(starlark.String("date"), starlark.String(input.Date))
 	_ = txDict.SetKey(starlark.String("payee"), starlark.String(input.Payee))
 	_ = txDict.SetKey(starlark.String("account"), starlark.String(input.Account))

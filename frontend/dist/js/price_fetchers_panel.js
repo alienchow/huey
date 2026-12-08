@@ -11,6 +11,7 @@ import { api } from './api.js';
 import { escapeHtml, escapeAttr } from './format.js';
 import { confirmDialog, showToast, downloadStarlarkScript, bindPluginListOrderControls } from './ui.js';
 import { getMascotSrc } from './theme.js';
+import { mountStarlarkEditor } from './starlark_editor.js';
 
 const FETCHER_TEMPLATES = {
   jsonApi: {
@@ -88,6 +89,14 @@ export function createPriceFetchersPanelController() {
   let testResult = null;
   let testError = '';
   let localSeq = 0;
+  let codeEditor = null;
+
+  function destroyCodeEditor() {
+    if (codeEditor) {
+      codeEditor.destroy();
+      codeEditor = null;
+    }
+  }
 
   function loadDraftFromSelection() {
     const hit = fetchers.find((f) => f.id === selectedId);
@@ -143,6 +152,7 @@ export function createPriceFetchersPanelController() {
   }
 
   function draw(container, ctx) {
+    destroyCodeEditor();
     const { budget } = ctx;
 
     const listHtml = fetchers.length > 0
@@ -385,17 +395,9 @@ export function createPriceFetchersPanelController() {
     scriptInput?.addEventListener('input', () => {
       draft.script = scriptInput.value;
     });
-    scriptInput?.addEventListener('keydown', (e) => {
-      if (e.key === 'Tab') {
-        e.preventDefault();
-        const start = scriptInput.selectionStart;
-        const end = scriptInput.selectionEnd;
-        scriptInput.value = `${scriptInput.value.slice(0, start)}    ${scriptInput.value.slice(end)}`;
-        scriptInput.selectionStart = start + 4;
-        scriptInput.selectionEnd = start + 4;
-        draft.script = scriptInput.value;
-      }
-    });
+    if (scriptInput) {
+      codeEditor = mountStarlarkEditor(scriptInput, { minHeight: 220 });
+    }
 
     container.querySelector('#pf-export-btn')?.addEventListener('click', () => {
       downloadStarlarkScript(nameInput?.value || draft.name, scriptInput?.value || draft.script, 'price_fetcher');
@@ -493,5 +495,5 @@ export function createPriceFetchersPanelController() {
     });
   }
 
-  return { render };
+  return { render, destroy: destroyCodeEditor };
 }

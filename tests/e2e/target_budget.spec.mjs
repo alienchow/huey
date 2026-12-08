@@ -441,12 +441,20 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
     await saveTx('2026-03-05', -45_000, 'Uber Rides', dining.id, 'Airport trip');
     await saveTx('2026-06-20', -280_000, 'Whole Foods Market', groceries.id, 'Weekly haul');
 
+    const analyticsErrors = [];
+    page.on('pageerror', (err) => analyticsErrors.push(err.message));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') analyticsErrors.push(msg.text());
+    });
+
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
 
-    // 1. Analytics: anchored far-right toggle never jumps horizontally when switching tabs
+    // 1. Analytics: defaults to All Dates, anchored far-right toggle never jumps horizontally when switching tabs
+    await page.evaluate(() => localStorage.removeItem('huey_reports_period'));
     await page.getByTestId('nav-reports').click();
     await expect(page.getByTestId('reports-kpi-strip')).toBeVisible();
     await expect(page.getByTestId('reports-timeframe-trigger')).toBeVisible();
+    await expect(page.getByTestId('reports-timeframe-trigger')).toContainText('All Dates');
     const tabBar = page.getByTestId('reports-tab-bar');
     const cashflowTabBox = await tabBar.boundingBox();
     const tfBox = await page.getByTestId('reports-timeframe-trigger').boundingBox();
@@ -458,9 +466,23 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
     const allocTabBox = await tabBar.boundingBox();
     expect(Math.abs(allocTabBox.x - cashflowTabBox.x)).toBeLessThanOrEqual(1.5);
 
-    // Switch back to Cash Flow & test Timeframe Picker custom range (Feb 2026 – Mar 2026)
+    // Switch back to Cash Flow & verify preset (Latest 6 Months) persists across view switch & reload
     await page.getByTestId('reports-tab-cashflow').click();
     await expect(page.getByTestId('reports-timeframe-trigger')).toBeVisible();
+    await page.getByTestId('reports-timeframe-trigger').click();
+    await expect(page.getByTestId('reports-tf-popover')).toBeVisible();
+    await page.getByTestId('reports-tf-preset-last_6m').click();
+    await page.getByTestId('reports-tf-done').click();
+    await expect(page.getByTestId('reports-timeframe-trigger')).toContainText('Jan 2026 – Jun 2026');
+    expect(await page.evaluate(() => localStorage.getItem('huey_reports_period'))).toBe('last_6m');
+
+    // View switch (Budget -> Analytics) preserves chosen interval
+    await page.getByTestId('nav-budget').click();
+    await expect(page.getByTestId('budget-view')).toBeVisible();
+    await page.getByTestId('nav-reports').click();
+    await expect(page.getByTestId('reports-timeframe-trigger')).toContainText('Jan 2026 – Jun 2026');
+
+    // Test Timeframe Picker custom range (Feb 2026 – Mar 2026) + persistence across view switch & full page reload
     await page.getByTestId('reports-timeframe-trigger').click();
     await expect(page.getByTestId('reports-tf-popover')).toBeVisible();
     await page.getByTestId('reports-tf-from-month').selectOption('02');
@@ -470,6 +492,13 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
     await page.getByTestId('reports-tf-done').click();
     await expect(page.getByTestId('reports-timeframe-trigger')).toContainText('Feb 2026 – Mar 2026');
     await expect(page.getByTestId('reports-base-tag')).toContainText('USD BASE');
+
+    // Reload and verify chosen Analytics timeframe persisted via huey_reports_period
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByTestId('nav-reports').click();
+    await expect(page.getByTestId('reports-timeframe-trigger')).toContainText('Feb 2026 – Mar 2026');
+    expect(analyticsErrors).toEqual([]);
+    await page.evaluate(() => localStorage.removeItem('huey_reports_period'));
 
     // 2. Transactions: Timeframe Picker + Supercharged Search autocomplete, chips, negation & fuzzy search
     await page.getByTestId('nav-accounts').click();
@@ -2364,5 +2393,459 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
 
     // Restore default sidebar grouping for clean state
     await page.getByTestId('sidebar-group-select').selectOption('account');
+  });
+
+  test('Starlark CodeMirror 6 coding pad: syntax highlighting, relative line numbers, default & Vim modes, full-screen, and persistence across Plugins', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(msg.text());
+    });
+
+    const budget = await rpc(baseUrl, 'CreateBudget', 'Coding Pad Ledger', 'USD', true);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    await expect(page.getByTestId('app-shell')).toBeVisible();
+
+    // Reset editor preferences to clean defaults before testing
+    await page.evaluate(() => {
+      localStorage.removeItem('huey_editor_vim');
+      localStorage.removeItem('huey_editor_relnum');
+    });
+
+    // 1. Navigate to Plugins -> Import Parsers and verify CodeMirror coding pad + syntax highlighting
+    await page.getByTestId('nav-parsers').click();
+    await expect(page.getByTestId('parsers-view')).toBeVisible();
+    await expect(page.getByTestId('starlark-coding-pad')).toBeVisible();
+    await expect(page.locator('.cm-starlark-pad .cm-editor')).toBeVisible();
+
+    // Verify syntax highlighting tokens exist (keywords def/return, strings, comments, numbers, functions)
+    const kwTexts = await page.locator('.cm-starlark-pad .cm-tok-kw').allTextContents();
+    expect(kwTexts).toContain('def');
+    expect(kwTexts).toContain('return');
+    expect(await page.locator('.cm-starlark-pad .cm-tok-str').count()).toBeGreaterThan(0);
+    expect(await page.locator('.cm-starlark-pad .cm-tok-fn').count()).toBeGreaterThan(0);
+
+    // Verify Template chip sync on Import Parsers updates both CodeMirror DOM & hidden textarea
+    await page.getByTestId('parser-tpl-pdf').click();
+    await expect(page.getByTestId('parser-script-input')).toHaveValue(/PDF/i);
+    await expect(page.locator('.cm-starlark-pad .cm-content')).toContainText(/PDF/i);
+    await page.getByTestId('parser-tpl-csv').click();
+    await expect(page.locator('.cm-starlark-pad .cm-content')).toContainText('def parse');
+
+    // Verify absolute line numbers visible by default (1, 2, 3, ...)
+    const readGutterNums = async () =>
+      page.locator('.cm-starlark-pad .cm-lineNumbers .cm-gutterElement').evaluateAll((els) =>
+        els
+          .filter((el) => el.style.visibility !== 'hidden' && el.getBoundingClientRect().height > 0)
+          .map((el) => el.textContent.trim())
+          .filter((t) => /^\d+$/.test(t))
+      );
+    const absNums = await readGutterNums();
+    expect(absNums.slice(0, 5)).toEqual(['1', '2', '3', '4', '5']);
+
+    // Verify Event Automations & Price Fetchers tabs mount the same coding pad, syntax tokens & template chip sync
+    await page.getByTestId('plugins-type-select').selectOption('automations');
+    await expect(page.getByTestId('automations-view')).toBeVisible();
+    await expect(page.getByTestId('starlark-coding-pad')).toBeVisible();
+    const hookKws = await page.locator('.cm-starlark-pad .cm-tok-kw').allTextContents();
+    expect(hookKws).toContain('def');
+    expect(hookKws).toContain('return');
+    expect(await page.locator('.cm-starlark-pad .cm-tok-comment').count()).toBeGreaterThan(0);
+    await page.getByTestId('hook-template-memo').click();
+    await expect(page.getByTestId('hook-script-input')).toHaveValue(/amount/i);
+    await expect(page.locator('.cm-starlark-pad .cm-content')).toContainText(/amount/i);
+
+    await page.getByTestId('plugins-type-select').selectOption('price-fetchers');
+    await expect(page.getByTestId('price-fetchers-view')).toBeVisible();
+    await expect(page.getByTestId('starlark-coding-pad')).toBeVisible();
+    const pfKws = await page.locator('.cm-starlark-pad .cm-tok-kw').allTextContents();
+    expect(pfKws).toContain('def');
+    expect(pfKws).toContain('return');
+    expect(await page.locator('.cm-starlark-pad .cm-tok-str').count()).toBeGreaterThan(0);
+    await page.getByTestId('pf-template-static').click();
+    await expect(page.getByTestId('pf-script-input')).toHaveValue(/def fetch\(/);
+    await expect(page.locator('.cm-starlark-pad .cm-content')).toContainText('def fetch(');
+    expect(await page.locator('.cm-starlark-pad .cm-tok-comment').count()).toBeGreaterThan(0);
+
+    // Switch back to Import Parsers
+    await page.getByTestId('plugins-type-select').selectOption('parsers');
+    await expect(page.getByTestId('starlark-coding-pad')).toBeVisible();
+
+    // 2. Default Mode: fill a clean 5-line script via hidden textarea sync, then test normal typing, Tab (4 spaces), Enter, Backspace
+    const baseScript = [
+      'def parse(content, meta):',
+      '    # sample comment 42',
+      '    rows = []',
+      '    total = 100',
+      '    return rows',
+    ].join('\n');
+    await page.getByTestId('parser-script-input').fill(baseScript);
+    await expect(page.locator('.cm-starlark-pad .cm-tok-comment')).toContainText('# sample comment 42');
+    expect(await page.locator('.cm-starlark-pad .cm-tok-num').count()).toBeGreaterThan(0);
+
+    // Click end of line 5 in Default mode, press Enter + Tab + type + Backspace
+    await page.locator('.cm-starlark-pad .cm-line').nth(4).click();
+    await page.keyboard.press('End');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Tab');
+    await page.keyboard.type('# indX');
+    await page.keyboard.press('Backspace');
+    await expect(page.getByTestId('parser-script-input')).toHaveValue(/    # ind$/);
+
+    // Reset to clean 5-line script for deterministic gutter & Vim assertions
+    await page.getByTestId('parser-script-input').fill(baseScript);
+
+    // 3. Relative Line Numbers toggle + dynamic recalculation on ArrowDown/ArrowUp + persistence across reload + toggle back
+    const relBtn = page.getByTestId('editor-relnum-toggle');
+    await expect(relBtn).toHaveAttribute('aria-pressed', 'false');
+    await page.locator('.cm-starlark-pad .cm-line').nth(0).click();
+    await relBtn.click();
+    await expect(relBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(async () => {
+      const nums = await readGutterNums();
+      // Active line 1 shows '1', lines 2..5 show '1', '2', '3', '4'
+      expect(nums.slice(0, 5)).toEqual(['1', '1', '2', '3', '4']);
+    }).toPass();
+
+    // Move cursor down in Default mode -> active line becomes 2: ['1', '2', '1', '2', '3']
+    await page.keyboard.press('ArrowDown');
+    await expect(async () => {
+      const nums = await readGutterNums();
+      expect(nums.slice(0, 5)).toEqual(['1', '2', '1', '2', '3']);
+    }).toPass();
+
+    // Move cursor back up -> active line becomes 1: ['1', '1', '2', '3', '4']
+    await page.keyboard.press('ArrowUp');
+    await expect(async () => {
+      const nums = await readGutterNums();
+      expect(nums.slice(0, 5)).toEqual(['1', '1', '2', '3', '4']);
+    }).toPass();
+
+    // Reload and confirm Rel # persisted
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByTestId('nav-parsers').click();
+    await expect(page.getByTestId('editor-relnum-toggle')).toHaveAttribute('aria-pressed', 'true');
+
+    // Toggle Rel # back off -> absolute 1, 2, 3, 4, 5
+    await page.getByTestId('editor-relnum-toggle').click();
+    await expect(page.getByTestId('editor-relnum-toggle')).toHaveAttribute('aria-pressed', 'false');
+    await expect(async () => {
+      const nums = await readGutterNums();
+      expect(nums.slice(0, 5)).toEqual(['1', '2', '3', '4', '5']);
+    }).toPass();
+
+    // 4. Full-Screen Mode (Default mode: Expand -> >80% viewport -> Escape exits when Vim is OFF)
+    const fsBtn = page.getByTestId('editor-fullscreen-toggle');
+    await expect(fsBtn).toHaveText('Expand');
+    await fsBtn.click();
+    await expect(fsBtn).toHaveText('Exit');
+    await expect(page.getByTestId('starlark-coding-pad')).toHaveClass(/starlark-editor-fullscreen/);
+    const fsBox = await page.getByTestId('starlark-coding-pad').boundingBox();
+    expect(fsBox.width).toBeGreaterThan(1440 * 0.8);
+    expect(fsBox.height).toBeGreaterThan(900 * 0.8);
+
+    // Escape exits full-screen when Vim is OFF
+    await page.keyboard.press('Escape');
+    await expect(fsBtn).toHaveText('Expand');
+    await expect(page.getByTestId('starlark-coding-pad')).not.toHaveClass(/starlark-editor-fullscreen/);
+
+    // 5. Vim Mode: toggle ON, persists across reload, real Vim motions (j/k/h/l/w/0/$) + dynamic Rel #, i/a/o/Escape, x, dd/u, yy/p
+    const vimBtn = page.getByTestId('editor-vim-toggle');
+    await expect(vimBtn).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.getByTestId('editor-vim-mode')).toBeHidden();
+    await vimBtn.click();
+    await expect(vimBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('editor-vim-mode')).toBeVisible();
+    await expect(page.getByTestId('editor-vim-mode')).toHaveText('NORMAL');
+
+    // Reload and verify Vim mode persisted
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByTestId('nav-parsers').click();
+    await expect(page.getByTestId('editor-vim-toggle')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('editor-vim-mode')).toHaveText('NORMAL');
+
+    // Load deterministic 5-line script & enable Rel # to test j/k dynamic relative line numbers
+    await page.getByTestId('parser-script-input').fill(baseScript);
+    await page.getByTestId('editor-relnum-toggle').click();
+    await page.locator('.cm-starlark-pad .cm-line').nth(0).click();
+
+    // Move down twice with 'j', 'j' -> active line becomes 3: gutter should be ['2', '1', '3', '1', '2']
+    await page.keyboard.press('j');
+    await page.keyboard.press('j');
+    await expect(async () => {
+      const nums = await readGutterNums();
+      expect(nums.slice(0, 5)).toEqual(['2', '1', '3', '1', '2']);
+    }).toPass();
+
+    // Move down once more to line 4 ('    total = 100') to test 0, w, l, h, x, u, $, a, i
+    await page.keyboard.press('j');
+    await expect(async () => {
+      const nums = await readGutterNums();
+      expect(nums.slice(0, 5)).toEqual(['3', '2', '1', '4', '1']);
+    }).toPass();
+
+    // '0' -> start of line, 'w' -> 'total', 'l' -> 'o', 'h' -> back to 't', 'x' deletes 't', 'u' restores it
+    await page.keyboard.press('0');
+    await page.keyboard.press('w');
+    await page.keyboard.press('l');
+    await page.keyboard.press('h');
+    await page.keyboard.press('x');
+    await expect(page.getByTestId('parser-script-input')).toHaveValue(/    otal = 100/);
+    await page.keyboard.press('u');
+    await expect(page.getByTestId('parser-script-input')).toHaveValue(/    total = 100/);
+
+    // '$' -> end of line, 'a' -> append in INSERT mode -> type '9' -> Escape -> NORMAL
+    await page.keyboard.press('$');
+    await page.keyboard.press('a');
+    await expect(page.getByTestId('editor-vim-mode')).toHaveText('INSERT');
+    await page.keyboard.type('9');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('editor-vim-mode')).toHaveText('NORMAL');
+    await expect(page.getByTestId('parser-script-input')).toHaveValue(/    total = 1009/);
+
+    // '0' -> 'w' -> 'i' -> insert before 'total' -> type 'my_' -> Escape -> NORMAL
+    await page.keyboard.press('0');
+    await page.keyboard.press('w');
+    await page.keyboard.press('i');
+    await expect(page.getByTestId('editor-vim-mode')).toHaveText('INSERT');
+    await page.keyboard.type('my_');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('editor-vim-mode')).toHaveText('NORMAL');
+    await expect(page.getByTestId('parser-script-input')).toHaveValue(/    my_total = 1009/);
+
+    // Move up twice with 'k', 'k' -> active line becomes 2: gutter should be ['1', '2', '1', '2', '3']
+    await page.keyboard.press('k');
+    await page.keyboard.press('k');
+    await expect(async () => {
+      const nums = await readGutterNums();
+      expect(nums.slice(0, 5)).toEqual(['1', '2', '1', '2', '3']);
+    }).toPass();
+
+    // 'o' opens line below in INSERT mode -> type text -> Escape returns to NORMAL
+    await page.keyboard.press('o');
+    await expect(page.getByTestId('editor-vim-mode')).toHaveText('INSERT');
+    await page.keyboard.type('# vim-added-line');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('editor-vim-mode')).toHaveText('NORMAL');
+    await expect(page.getByTestId('parser-script-input')).toHaveValue(/# vim-added-line/);
+
+    // 'dd' deletes current line, 'u' undoes it
+    await page.keyboard.press('d');
+    await page.keyboard.press('d');
+    await expect(page.getByTestId('parser-script-input')).not.toHaveValue(/# vim-added-line/);
+    await page.keyboard.press('u');
+    await expect(page.getByTestId('parser-script-input')).toHaveValue(/# vim-added-line/);
+
+    // 'yy' + 'p' duplicates the line
+    await page.keyboard.press('y');
+    await page.keyboard.press('y');
+    await page.keyboard.press('p');
+    await expect(async () => {
+      const val = await page.getByTestId('parser-script-input').inputValue();
+      const matches = val.match(/# vim-added-line/g) || [];
+      expect(matches.length).toBe(2);
+    }).toPass();
+
+    // 6. Full-Screen Mode with Vim ON: Escape exits INSERT to NORMAL and does NOT exit full-screen!
+    await page.getByTestId('editor-fullscreen-toggle').click();
+    await expect(page.getByTestId('starlark-coding-pad')).toHaveClass(/starlark-editor-fullscreen/);
+    await page.keyboard.press('o');
+    await expect(page.getByTestId('editor-vim-mode')).toHaveText('INSERT');
+    await page.keyboard.type('# fs-edit');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('editor-vim-mode')).toHaveText('NORMAL');
+    // Still in full-screen!
+    await expect(page.getByTestId('starlark-coding-pad')).toHaveClass(/starlark-editor-fullscreen/);
+    // :set rnu turns relative line numbers ON; :set nu turns them OFF (syncing toolbar button + gutter)
+    await page.keyboard.type(':set rnu');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('editor-relnum-toggle')).toHaveAttribute('aria-pressed', 'true');
+    await page.keyboard.type(':set nu');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('editor-relnum-toggle')).toHaveAttribute('aria-pressed', 'false');
+
+    // :q exits full-screen in Vim mode
+    await page.keyboard.type(':q');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('starlark-coding-pad')).not.toHaveClass(/starlark-editor-fullscreen/);
+
+    // 7. Re-enter Full-Screen: :w saves while STAYING in full-screen, then :x saves AND exits!
+    await page.getByTestId('parser-name-input').fill('Vim Edited Parser');
+    await page.getByTestId('editor-fullscreen-toggle').click();
+    await expect(page.getByTestId('starlark-coding-pad')).toHaveClass(/starlark-editor-fullscreen/);
+    await page.keyboard.type(':w');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('toast-root')).toContainText(/Saved Starlark parser/i);
+    await expect(page.getByTestId('starlark-coding-pad')).toHaveClass(/starlark-editor-fullscreen/);
+
+    await page.keyboard.type(':x');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('starlark-coding-pad')).not.toHaveClass(/starlark-editor-fullscreen/);
+
+    const savedParsers = await rpc(baseUrl, 'ListImportParsers', budget.id);
+    const saved = savedParsers.find((p) => p.name === 'Vim Edited Parser');
+    expect(saved).toBeTruthy();
+    expect(saved.script).toContain('# vim-added-line');
+    expect(saved.script).toContain('my_total = 1009');
+    expect(saved.script).toContain('# fs-edit');
+
+    expect(errors).toEqual([]);
+
+    // Clean up localStorage prefs so subsequent tests start cleanly
+    await page.evaluate(() => {
+      localStorage.removeItem('huey_editor_vim');
+      localStorage.removeItem('huey_editor_relnum');
+    });
+  });
+
+  test('Asset Allocation 5-Theme Harmonization updates --alloc-palette-0 and bar colors with zero console/page errors', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(msg.text());
+    });
+
+    const vaultPath = path.join(tmpDir, 'alloc-5theme-e2e.huey.db');
+    await rpc(baseUrl, 'CreateVault', vaultPath, 'e2e-pass-2026');
+    const budget = await rpc(baseUrl, 'CreateBudget', 'Alloc 5-Theme E2E', 'USD', true);
+    const acc = await rpc(baseUrl, 'CreateAccount', budget.id, 'Brokerage', 'InvestmentAccount', 'USD', false, 0);
+    const initAlloc = await rpc(baseUrl, 'GetAssetAllocation', budget.id, 0);
+    const eqClass = initAlloc.classes.find((c) => c.name === 'Global Equities') || initAlloc.classes[0];
+    await rpc(baseUrl, 'SaveInvestmentHolding', budget.id, '', acc.id, 'VT ETF', 'VT', eqClass.id, 'USD', 25000_00, false, '', 0, 0);
+
+    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    await expect(page.getByTestId('app-shell')).toBeVisible();
+
+    const expectedThemes = [
+      { id: 'swiss', palette0: '#18181b' },
+      { id: 'classic', palette0: '#1f5f8b' },
+      { id: 'midnight', palette0: '#60a5fa' },
+      { id: 'forest', palette0: '#1d4d38' },
+      { id: 'silicon_valley', palette0: '#1a73e8' },
+    ];
+
+    const seenBarFills = new Set();
+
+    for (const theme of expectedThemes) {
+      await page.getByTestId('nav-vault').click();
+      await expect(page.getByTestId('vault-view')).toBeVisible();
+      await page.getByTestId(`theme-card-${theme.id}`).click();
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme.id);
+
+      await page.getByTestId('nav-reports').click();
+      await page.getByTestId('reports-tab-allocation').click();
+      await expect(page.getByTestId('allocation-view')).toBeVisible();
+      await expect(page.getByTestId('alloc-stacked-svg')).toBeVisible();
+
+      const palette0 = await page.evaluate(() =>
+        getComputedStyle(document.documentElement).getPropertyValue('--alloc-palette-0').trim().toLowerCase()
+      );
+      expect(palette0).toBe(theme.palette0);
+
+      // Verify rendered SVG composition bar segment resolves to the harmonized theme color
+      const firstSegFill = await page
+        .locator('[data-testid="alloc-stacked-svg"] rect[fill]')
+        .evaluateAll((rects) => {
+          const fills = rects
+            .filter((r) => {
+              const raw = (r.getAttribute('fill') || '').trim().toLowerCase();
+              return raw && raw !== 'none' && !raw.startsWith('url(') && !raw.startsWith('var(--alloc-bar-bg');
+            })
+            .map((r) => getComputedStyle(r).fill.trim().toLowerCase())
+            .filter((f) => f && f !== 'none');
+          return fills[0] || '';
+        });
+      expect(firstSegFill).toBeTruthy();
+      seenBarFills.add(firstSegFill);
+    }
+
+    // All 5 themes must produce distinct primary bar colors
+    expect(seenBarFills.size).toBe(expectedThemes.length);
+    expect(errors).toEqual([]);
+
+    // Restore default swiss theme
+    await page.getByTestId('nav-vault').click();
+    await page.getByTestId('theme-card-swiss').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'swiss');
+  });
+
+  test('Settings Vault & Ledger Rename: updates sidebar, rejects path traversal, persists across reload, and keeps vault unlocked', async ({ page }) => {
+    const pageErrors = [];
+    const consoleErrors = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+
+    const origVaultPath = path.join(tmpDir, 'vault-rename-e2e.huey.db');
+    await rpc(baseUrl, 'CreateVault', origVaultPath, 'e2e-pass-2026');
+    const budget = await rpc(baseUrl, 'CreateBudget', 'Original Rename Ledger', 'USD', true);
+    const accounts = await rpc(baseUrl, 'ListAccounts', budget.id);
+    await rpc(baseUrl, 'SaveTransaction', {
+      budgetId: budget.id,
+      accountId: accounts[0].id,
+      date: '2026-04-10',
+      amount: -42_500,
+      payeeName: 'Post-Rename Coffee',
+      categoryId: '',
+      memo: 'Verify readable after rename',
+      cleared: 'Cleared',
+      flag: '',
+    });
+
+    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    await expect(page.getByTestId('app-shell')).toBeVisible();
+    await expect(page.locator('.sidebar-ledger-name')).toContainText('Original Rename Ledger');
+
+    // 1. Navigate to Settings -> Rename Ledger
+    await page.getByTestId('nav-vault').click();
+    await expect(page.getByTestId('vault-spec-card')).toBeVisible();
+    await expect(page.getByTestId('vault-info-name')).toHaveText('vault-rename-e2e.huey.db');
+
+    await page.getByTestId('ledger-rename-input').fill('Renamed Wealth Ledger');
+    await page.getByTestId('ledger-rename-btn').click();
+    await expect(page.locator('.sidebar-ledger-name')).toContainText('Renamed Wealth Ledger');
+
+    // Reload and verify renamed ledger persisted (Settings view is restored automatically)
+    await page.reload({ waitUntil: 'networkidle' });
+    await expect(page.locator('.sidebar-ledger-name')).toContainText('Renamed Wealth Ledger');
+    await expect(page.getByTestId('vault-spec-card')).toBeVisible();
+    await expect(page.getByTestId('ledger-rename-input')).toHaveValue('Renamed Wealth Ledger');
+
+    // 2. Rename Vault File: reject path traversal ('../evil') with inline error
+    await page.getByTestId('vault-rename-input').fill('../evil');
+    await page.getByTestId('vault-rename-btn').click();
+    await expect(page.getByTestId('vault-rename-error')).toBeVisible();
+    await expect(page.getByTestId('vault-rename-error')).not.toHaveText('');
+    await expect(page.getByTestId('vault-info-name')).toHaveText('vault-rename-e2e.huey.db');
+
+    // 3. Rename Vault File: valid new name updates vault-info-name, vault-info-path, and disk files
+    await page.getByTestId('vault-rename-input').fill('my-renamed-vault');
+    await page.getByTestId('vault-rename-btn').click();
+    await expect(page.getByTestId('vault-rename-error')).toBeHidden();
+    await expect(page.getByTestId('vault-info-name')).toHaveText('my-renamed-vault.huey.db');
+    await expect(page.getByTestId('vault-info-path')).toContainText('my-renamed-vault.huey.db');
+
+    const newVaultPath = path.join(tmpDir, 'my-renamed-vault.huey.db');
+    expect(fs.existsSync(newVaultPath)).toBe(true);
+    expect(fs.existsSync(`${newVaultPath}.salt`)).toBe(true);
+    expect(fs.existsSync(origVaultPath)).toBe(false);
+
+    // 4. Reload and verify renamed vault persists, stays unlocked, and data remains readable
+    await page.reload({ waitUntil: 'networkidle' });
+    await expect(page.getByTestId('app-shell')).toBeVisible();
+    await expect(page.getByTestId('vault-spec-card')).toBeVisible();
+    await expect(page.getByTestId('vault-info-name')).toHaveText('my-renamed-vault.huey.db');
+    await expect(page.getByTestId('vault-info-path')).toContainText('my-renamed-vault.huey.db');
+
+    await page.getByTestId('nav-accounts').click();
+    await expect(page.getByTestId('accounts-view')).toBeVisible();
+    await expect(page.locator('[data-testid^="tx-row-"]').first()).toContainText('Post-Rename Coffee');
+
+    expect(pageErrors).toEqual([]);
+    // Only the intentional '../evil' HTTP 400 rejection may log a network error
+    const unexpectedConsoleErrors = consoleErrors.filter((e) => !/status of 400 \(Bad Request\)/.test(e));
+    expect(unexpectedConsoleErrors).toEqual([]);
   });
 });

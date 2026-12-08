@@ -166,7 +166,7 @@ Global Flags:
   --pretty                  Pretty-print JSON output (default: compact JSON)
 
 Commands:
-  vault                     create
+  vault                     create | rename
   backup (backups)          list | create | restore | delete (point-in-time encrypted snapshots)
   import                    Import financial data (--type legacy|starlark --files a,b | -f a -f b)
   parsers                   list | save | delete | export (Starlark import parser plugins)
@@ -179,7 +179,7 @@ Commands:
   transactions (tx)         list | add | update | delete | trade | bulk-update | bulk-delete | matches | approve-match | reject-match | clear | set-fx | import-json
   payee (payees)            list | duplicates | similar | rename | merge | delete
   categories                list | create | merge | move | reorder-master | hide
-  budget                    show | set | set-autofill | auto | zero-out
+  budget                    show | set | set-autofill | auto | zero-out | rename
   report (reports)          Analytics report (--period 6m|12m|24m|all|YYYY-MM..YYYY-MM)
   allocation                show | link-category | set-holding | delete-holding | set-targets | set-account-mode | refresh-prices
   fx                        list | refresh | set | set-base | add | remove
@@ -194,6 +194,7 @@ func printCommandUsage(w io.Writer, cmd string, subArgs []string) {
 	case "vault":
 		_, _ = fmt.Fprint(w, `Usage:
   huey-cli [--vault <path>] vault create [--path <path>] [--budget-name <name>] [--currency <CCY>] [--defaults]
+  huey-cli [--vault <path>] vault rename --name <new-name>
 `)
 	case "import":
 		_, _ = fmt.Fprint(w, `Usage:
@@ -266,7 +267,7 @@ Supported types:
 	case "hook", "hooks":
 		_, _ = fmt.Fprint(w, `Usage:
   huey-cli hook list
-  huey-cli hook save [--id <id>] --name <name> [--event on_transaction_added|on_transaction_updated] (--script <starlark> | --script-file <path|->) [--priority 100] [--enabled=true]
+  huey-cli hook save [--id <id>] --name <name> [--event on_transaction_added|on_transaction_updated|on_transaction_imported] (--script <starlark> | --script-file <path|->) [--priority 100] [--enabled=true]
   huey-cli hook toggle --id <hookID> --enabled=true|false
   huey-cli hook delete --id <hookID>
   huey-cli hook export --id <id|name> [--out <path>]
@@ -307,6 +308,7 @@ Supported types:
   huey-cli budget set-autofill --category <id|name> --mode none|target|recurring|avg [--target <decimal>] [--avg-months 3]
   huey-cli budget auto --month YYYY-MM
   huey-cli budget zero-out --month YYYY-MM [--mode budgeted|available] [--dry-run]
+  huey-cli budget rename --name <new-name>
 `)
 	case "allocation":
 		_, _ = fmt.Fprint(w, `Usage:
@@ -498,7 +500,7 @@ func containsStdinScriptFlag(args []string) bool {
 
 func cmdVault(opts globalOpts, args []string, stdin io.Reader) (any, error) {
 	if len(args) == 0 {
-		return nil, errUsage("vault requires a subcommand: create")
+		return nil, errUsage("vault requires a subcommand: create | rename")
 	}
 	sub := strings.ToLower(args[0])
 	subArgs := args[1:]
@@ -546,8 +548,40 @@ func cmdVault(opts globalOpts, args []string, stdin io.Reader) (any, error) {
 			"vault":  info,
 			"budget": createdBud,
 		}, nil
+	case "rename":
+		fs := newFlagSet("vault rename")
+		newName := fs.String("name", "", "New vault name (required; .huey.db suffix optional)")
+		if err := parseFlags(fs, subArgs); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(*newName) == "" {
+			return nil, errUsage("vault rename requires --name <new-name>")
+		}
+		vaultPath, err := resolveVaultPath(opts.vaultPath)
+		if err != nil {
+			return nil, err
+		}
+		pass, err := resolvePassphrase(opts, stdin)
+		if err != nil {
+			return nil, err
+		}
+		v, err := vault.Open(vaultPath, pass)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = v.Close() }()
+		oldPath := v.Path()
+		info, err := v.Rename(*newName)
+		if err != nil {
+			return nil, err
+		}
+		if cfg, cerr := config.Load(); cerr == nil && cfg != nil {
+			cfg.ReplaceVaultPath(oldPath, info.Path)
+			_ = cfg.Save()
+		}
+		return info, nil
 	default:
-		return nil, errUsage("unknown vault subcommand %q (expected: create)", sub)
+		return nil, errUsage("unknown vault subcommand %q (expected: create | rename)", sub)
 	}
 }
 
@@ -2242,6 +2276,17 @@ func cmdBudget(v *vault.Vault, bud *vault.Budget, args []string) (any, error) {
 
 	case "auto":
 		return cmdBudgetAuto(v, bud, subArgs)
+
+	case "rename":
+		fs := newFlagSet("budget rename")
+		newName := fs.String("name", "", "New budget name (required)")
+		if err := parseFlags(fs, subArgs); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(*newName) == "" {
+			return nil, errUsage("budget rename requires --name <new-name>")
+		}
+		return v.RenameBudget(bud.ID, *newName)
 
 	default:
 		return nil, errUsage("unknown budget subcommand %q", sub)

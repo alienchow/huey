@@ -407,6 +407,69 @@ def parse(content, meta):
 		t.Fatalf("expected on_transaction_added hook on imported tx, got %+v", impRes.Transactions[0])
 	}
 
+	// 5. on_transaction_imported fires ONLY on statement imports, NEVER on manual SaveTransaction (add or update)
+	impOnlyScript := `
+def handle(tx):
+    if tx.get("event") != "on_transaction_imported":
+        return None
+    if re_search("(?i)imp-only-merchant", tx["payee"]):
+        return {"payee": "Normalized Imported Merchant"}
+    return None
+`
+	hImp, err := v.SaveAutomationHook(bud.ID, "", "Import-Only Normalizer", EventTransactionImported, impOnlyScript, true, 5)
+	if err != nil {
+		t.Fatalf("SaveAutomationHook(on_transaction_imported): %v", err)
+	}
+	manualTx, err := v.SaveTransaction(SaveTransactionRequest{
+		BudgetID:  bud.ID,
+		AccountID: accCiti.ID,
+		Date:      "2026-04-15",
+		Amount:    -9_000,
+		PayeeName: "IMP-ONLY-MERCHANT",
+		Memo:      "manual entry",
+		Cleared:   "Cleared",
+	})
+	if err != nil {
+		t.Fatalf("manual SaveTransaction: %v", err)
+	}
+	if manualTx.PayeeName != "IMP-ONLY-MERCHANT" {
+		t.Fatalf("on_transaction_imported MUST NOT fire on manual add, got payee=%q", manualTx.PayeeName)
+	}
+	manualUpdated, err := v.SaveTransaction(SaveTransactionRequest{
+		ID:        manualTx.ID,
+		BudgetID:  bud.ID,
+		AccountID: accCiti.ID,
+		Date:      "2026-04-15",
+		Amount:    -9_000,
+		PayeeName: "IMP-ONLY-MERCHANT",
+		Memo:      "manual edit",
+		Cleared:   "Cleared",
+	})
+	if err != nil {
+		t.Fatalf("manual SaveTransaction update: %v", err)
+	}
+	if manualUpdated.PayeeName != "IMP-ONLY-MERCHANT" {
+		t.Fatalf("on_transaction_imported MUST NOT fire on manual update, got payee=%q", manualUpdated.PayeeName)
+	}
+	impOnlyParser := `
+def parse(content, meta):
+    return [{"date": "2026-04-16", "amount": -12.00, "payee": "IMP-ONLY-MERCHANT", "memo": "from bank csv"}]
+`
+	pImp, err := v.SaveImportParser(bud.ID, "", "ImpOnlyCSV", "", accCiti.ID, "csv", impOnlyParser)
+	if err != nil {
+		t.Fatalf("SaveImportParser(impOnly): %v", err)
+	}
+	impOnlyRes, err := v.ExecuteImportParser(bud.ID, pImp.ID, accCiti.ID, "b.csv", base64.StdEncoding.EncodeToString([]byte("x")), true)
+	if err != nil || impOnlyRes.ImportedCount != 1 {
+		t.Fatalf("ExecuteImportParser(impOnly): res=%+v err=%v", impOnlyRes, err)
+	}
+	if impOnlyRes.Transactions[0].PayeeName != "Normalized Imported Merchant" {
+		t.Fatalf("expected on_transaction_imported hook to normalize imported tx, got %q", impOnlyRes.Transactions[0].PayeeName)
+	}
+	if err := v.DeleteAutomationHook(bud.ID, hImp.ID); err != nil {
+		t.Fatalf("DeleteAutomationHook(hImp): %v", err)
+	}
+
 	// NaN/Inf sample amount rejected cleanly
 	if _, err := v.TestAutomationHook(bud.ID, script711, AutomationTxEvent{Payee: "7-11", Amount: math.NaN()}); err == nil {
 		t.Fatalf("expected error for NaN sample amount")

@@ -138,6 +138,37 @@ func (c *AppConfig) RecordVault(vaultPath string) {
 	}
 }
 
+// ReplaceVaultPath replaces oldPath with newPath in LastVaultPath and RecentVaultPaths,
+// preserving order and removing any stale references to oldPath.
+func (c *AppConfig) ReplaceVaultPath(oldPath, newPath string) {
+	oldClean := filepath.Clean(oldPath)
+	newClean := filepath.Clean(newPath)
+	if c.LastVaultPath == "" || filepath.Clean(c.LastVaultPath) == oldClean {
+		c.LastVaultPath = newClean
+	}
+	out := make([]string, 0, len(c.RecentVaultPaths)+1)
+	seen := make(map[string]bool, len(c.RecentVaultPaths)+1)
+	replaced := false
+	for _, p := range c.RecentVaultPaths {
+		cp := filepath.Clean(p)
+		if cp == oldClean {
+			cp = newClean
+			replaced = true
+		}
+		if !seen[cp] {
+			seen[cp] = true
+			out = append(out, cp)
+		}
+	}
+	if !replaced && !seen[newClean] {
+		out = append([]string{newClean}, out...)
+	}
+	if len(out) > 8 {
+		out = out[:8]
+	}
+	c.RecentVaultPaths = out
+}
+
 // RecordYNABDir remembers a user-selected YNAB4 directory across restarts.
 func (c *AppConfig) RecordYNABDir(dir string) {
 	clean := filepath.Clean(strings.TrimSpace(dir))

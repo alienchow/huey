@@ -13,6 +13,7 @@ import { escapeHtml, escapeAttr, formatMoney, formatMonthLabel, currentYearMonth
 import { getMascotSrc } from './theme.js';
 import { createAllocationViewController } from './allocation_view.js';
 import {
+  isValidYM,
   resolveTimeframePreset,
   renderTimeframeTriggerHtml,
   openTimeframePopover,
@@ -20,6 +21,59 @@ import {
 } from './timeframe_picker.js';
 
 const STORAGE_KEY_REPORTS_TAB = 'huey_reports_active_tab';
+const STORAGE_KEY_REPORTS_PERIOD = 'huey_reports_period';
+const SAVED_PRESET_IDS = new Set([
+  'all',
+  'this_month',
+  'last_3m',
+  'last_6m',
+  'last_12m',
+  'this_year',
+  'last_year',
+]);
+
+function loadSavedReportsPeriod(anchorMonth) {
+  try {
+    const raw = (localStorage.getItem(STORAGE_KEY_REPORTS_PERIOD) || '').trim();
+    if (!raw || raw === 'all') {
+      return resolveTimeframePreset('all', anchorMonth);
+    }
+    if (SAVED_PRESET_IDS.has(raw)) {
+      return resolveTimeframePreset(raw, anchorMonth);
+    }
+    if (raw === '6m') return resolveTimeframePreset('last_6m', anchorMonth);
+    if (raw === '12m') return resolveTimeframePreset('last_12m', anchorMonth);
+    const rangeMatch = raw.match(/^(\d{4}-\d{2})\.\.(\d{4}-\d{2})$/);
+    if (rangeMatch && isValidYM(rangeMatch[1]) && isValidYM(rangeMatch[2])) {
+      const from = rangeMatch[1] <= rangeMatch[2] ? rangeMatch[1] : rangeMatch[2];
+      const through = rangeMatch[1] <= rangeMatch[2] ? rangeMatch[2] : rangeMatch[1];
+      return { mode: 'range', from, through, preset: 'custom' };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return resolveTimeframePreset('all', anchorMonth);
+}
+
+function saveReportsPeriod(tf) {
+  try {
+    if (!tf || tf.mode === 'all' || tf.preset === 'all') {
+      localStorage.setItem(STORAGE_KEY_REPORTS_PERIOD, 'all');
+      return;
+    }
+    if (tf.preset && SAVED_PRESET_IDS.has(tf.preset)) {
+      localStorage.setItem(STORAGE_KEY_REPORTS_PERIOD, tf.preset);
+      return;
+    }
+    if (isValidYM(tf.from) && isValidYM(tf.through)) {
+      localStorage.setItem(STORAGE_KEY_REPORTS_PERIOD, `${tf.from}..${tf.through}`);
+      return;
+    }
+    localStorage.setItem(STORAGE_KEY_REPORTS_PERIOD, 'all');
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function loadSavedReportsTab() {
   try {
@@ -41,7 +95,7 @@ function saveReportsTab(tab) {
 
 export function createReportsViewController() {
   let activeTab = loadSavedReportsTab(); // 'cashflow' | 'allocation'
-  let timeframe = null; // initialized on first render using budget.latestMonth -> Latest 12 Months
+  let timeframe = null; // initialized on first render from saved preference or All Dates default
   let lastBudgetId = '';
   let availableMonths = [];
   let localSeq = 0;
@@ -55,7 +109,7 @@ export function createReportsViewController() {
     if (!timeframe || lastBudgetId !== (budget?.id || '')) {
       lastBudgetId = budget?.id || '';
       availableMonths = [];
-      timeframe = resolveTimeframePreset('last_12m', getAnchorMonth(budget));
+      timeframe = loadSavedReportsPeriod(getAnchorMonth(budget));
     }
     return timeframe;
   }
@@ -113,6 +167,7 @@ export function createReportsViewController() {
         testIdPrefix: 'reports-tf',
         onApply: (nextTf) => {
           timeframe = nextTf;
+          saveReportsPeriod(nextTf);
           render(container, latestCtx || activeCtx);
         },
       });

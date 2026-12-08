@@ -67,6 +67,7 @@ export const api = {
   unlockVault: (filePath, password) => callRPC('UnlockVault', filePath, password),
   lockVault: () => callRPC('LockVault'),
   getVaultInfo: () => callRPC('GetVaultInfo'),
+  renameVault: (newName) => callRPC('RenameVault', newName),
   changeVaultPassword: (currentPassword, newPassword) =>
     callRPC('ChangeVaultPassword', currentPassword, newPassword),
 
@@ -94,6 +95,7 @@ export const api = {
   listBudgets: () => callRPC('ListBudgets'),
   createBudget: (name, currencyCode, withDefaults = true) =>
     callRPC('CreateBudget', name, currencyCode, withDefaults),
+  renameBudget: (budgetID, newName) => callRPC('RenameBudget', budgetID, newName),
   deleteBudget: (budgetID) => callRPC('DeleteBudget', budgetID),
   setBaseCurrency: (currencyCode) => callRPC('SetBaseCurrency', currencyCode),
   listFXRates: () => callRPC('ListFXRates'),

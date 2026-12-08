@@ -175,6 +175,10 @@ function bpsToSignedPctStr(bps) {
   return `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}%`;
 }
 
+const ALLOC_PALETTE_INDEX = new Map(
+  CLASS_COLORS.map((hex, idx) => [hex.toLowerCase(), idx])
+);
+
 function safeHexColor(c) {
   const s = String(c || '').trim();
   return /^#[0-9A-Fa-f]{6}$/.test(s) ? s : '#52525B';
@@ -182,7 +186,11 @@ function safeHexColor(c) {
 
 function themeChartColor(c) {
   const hex = safeHexColor(c);
-  return hex.toLowerCase() === '#18181b' ? 'var(--chart-obsidian, #18181B)' : hex;
+  const idx = ALLOC_PALETTE_INDEX.get(hex.toLowerCase());
+  if (idx !== undefined) {
+    return `var(--alloc-palette-${idx}, ${hex})`;
+  }
+  return hex;
 }
 
 function normalizeAssetKind(k) {
@@ -692,7 +700,7 @@ export function createAllocationViewController() {
     ).join('');
 
     const targetRowsHtml = classes.map((cls) => {
-      const color = safeHexColor(cls.color);
+      const color = themeChartColor(cls.color);
       const kind = normalizeAssetKind(cls.assetKind);
       const formulaVal = String(draftFormulas?.get(cls.id) ?? cls.targetFormula ?? '');
       const evalEntry = draftEval.resolved.get(cls.id) || { bps: Number(cls.targetPctBps || 0), isAutoSplit: false, error: '' };
@@ -2315,7 +2323,7 @@ function buildAllocationVisualHtml(classes, totalBaseMinor, baseCcy, baseDP, kin
     });
     stackedSvg = `
       <svg class="swiss-svg-chart alloc-stacked-svg" viewBox="0 0 ${svgW} ${barH}" preserveAspectRatio="none" width="100%" height="${barH}" role="img" aria-label="Portfolio asset allocation stacked bar" data-testid="alloc-stacked-svg">
-        <rect x="0" y="0" width="${svgW}" height="${barH}" fill="#F2F2EF" />
+        <rect x="0" y="0" width="${svgW}" height="${barH}" fill="var(--alloc-bar-bg, var(--surface-subtle))" />
         ${barParts.join('')}
       </svg>
     `;
@@ -2353,7 +2361,7 @@ function buildAllocationVisualHtml(classes, totalBaseMinor, baseCcy, baseDP, kin
     stackedCaptionHtml = `<div class="alloc-stacked-empty-caption" data-testid="alloc-stacked-empty-label">Target Preview · Assign holdings below to track current composition</div>`;
     stackedSvg = `
       <svg class="swiss-svg-chart alloc-stacked-svg" viewBox="0 0 ${svgW} ${barH}" preserveAspectRatio="none" width="100%" height="${barH}" role="img" aria-label="Target portfolio allocation preview" data-testid="alloc-stacked-svg">
-        <rect x="0" y="0" width="${svgW}" height="${barH}" fill="#F4F4F2" />
+        <rect x="0" y="0" width="${svgW}" height="${barH}" fill="var(--alloc-bar-bg, var(--surface-subtle))" />
         ${previewParts.join('')}
       </svg>
     `;
@@ -2451,7 +2459,7 @@ function openAssetClassModal({ budgetId, cls, nextSortOrder, usedColors = [], on
   const initFormula = String(cls?.targetFormula || '');
 
   const swatchHtml = CLASS_COLORS.map(
-    (c) => `<button type="button" class="color-swatch-btn ${c.toLowerCase() === initColor.toLowerCase() ? 'active' : ''}" data-pick-color="${c}" style="background: ${c};" aria-label="Color ${c}"></button>`
+    (c) => `<button type="button" class="color-swatch-btn ${c.toLowerCase() === initColor.toLowerCase() ? 'active' : ''}" data-pick-color="${c}" style="background: ${themeChartColor(c)};" aria-label="Color ${c}"></button>`
   ).join('');
 
   openModal({

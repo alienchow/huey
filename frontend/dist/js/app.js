@@ -371,6 +371,7 @@ async function boot() {
 
 function showSplash() {
   stopLiveSync();
+  parsersView.destroy?.();
   viewRenderSeq += 1;
   dom.shellRoot.classList.add('hidden');
   dom.splashRoot.classList.remove('hidden');
@@ -1418,6 +1419,10 @@ function renderActiveView() {
       return f;
     },
     onDataMutated: handleDataMutated,
+    onVaultRenamed: (nextInfo) => {
+      if (nextInfo) state.vaultInfo = nextInfo;
+      renderShell();
+    },
     onFXChanged: async () => {
       await loadBudgetsAndActiveData({ preferSaved: true });
       renderShell();
@@ -1446,6 +1451,10 @@ function renderActiveView() {
       renderShell();
     },
   };
+
+  if (state.activeView !== 'parsers') {
+    parsersView.destroy?.();
+  }
 
   if (state.activeView === 'budget') {
     return budgetView.render(dom.viewRoot, ctx);

@@ -11,6 +11,7 @@ import { api } from './api.js';
 import { escapeHtml, escapeAttr, todayISO, parseMoneyToMilliunits, formatMoney } from './format.js';
 import { confirmDialog, showToast, downloadStarlarkScript, bindPluginListOrderControls } from './ui.js';
 import { getMascotSrc } from './theme.js';
+import { mountStarlarkEditor } from './starlark_editor.js';
 
 const HOOK_TEMPLATES = {
   payeeCleanup: {
@@ -72,6 +73,7 @@ def handle(tx):
 const EVENT_LABELS = {
   on_transaction_added: 'Transaction Added',
   on_transaction_updated: 'Transaction Updated',
+  on_transaction_imported: 'Transaction Imported',
 };
 
 export function createAutomationsPanelController() {
@@ -90,6 +92,14 @@ export function createAutomationsPanelController() {
   let testResult = null;
   let testError = '';
   let localSeq = 0;
+  let codeEditor = null;
+
+  function destroyCodeEditor() {
+    if (codeEditor) {
+      codeEditor.destroy();
+      codeEditor = null;
+    }
+  }
 
   function loadDraftFromSelection() {
     const hit = hooks.find((h) => h.id === selectedHookId);
@@ -151,13 +161,16 @@ export function createAutomationsPanelController() {
   }
 
   function draw(container, ctx) {
+    destroyCodeEditor();
     const { budget } = ctx;
     const baseCcy = (budget?.currencyCode || 'USD').toUpperCase();
 
     const listHtml = hooks.length > 0
       ? hooks.map((h) => {
           const isActive = h.id === selectedHookId;
-          const evShort = h.eventType === 'on_transaction_updated' ? 'UPDATED' : 'ADDED';
+          const evShort = h.eventType === 'on_transaction_updated'
+            ? 'UPDATED'
+            : (h.eventType === 'on_transaction_imported' ? 'IMPORTED' : 'ADDED');
           return `
             <div class="hook-list-row ${isActive ? 'active' : ''}" data-hook-select="${escapeAttr(h.id)}" data-testid="hook-list-item-${escapeAttr(h.id)}">
               <div class="hook-list-main">
@@ -288,6 +301,7 @@ export function createAutomationsPanelController() {
                   <select id="hook-event-select" class="select select-sm" data-testid="hook-event-select">
                     <option value="on_transaction_added" ${draft.eventType === 'on_transaction_added' ? 'selected' : ''}>${EVENT_LABELS.on_transaction_added}</option>
                     <option value="on_transaction_updated" ${draft.eventType === 'on_transaction_updated' ? 'selected' : ''}>${EVENT_LABELS.on_transaction_updated}</option>
+                    <option value="on_transaction_imported" ${draft.eventType === 'on_transaction_imported' ? 'selected' : ''}>${EVENT_LABELS.on_transaction_imported}</option>
                   </select>
                 </div>
                 <div class="field">
@@ -451,7 +465,11 @@ export function createAutomationsPanelController() {
     container.querySelector('#hook-event-select')?.addEventListener('change', (e) => { draft.eventType = e.target.value; });
     container.querySelector('#hook-priority-input')?.addEventListener('input', (e) => { draft.priority = Number.parseInt(e.target.value, 10) || 100; });
     container.querySelector('#hook-enabled-cb')?.addEventListener('change', (e) => { draft.enabled = Boolean(e.target.checked); });
-    container.querySelector('#hook-script-input')?.addEventListener('input', (e) => { draft.script = e.target.value; });
+    const hookScriptEl = container.querySelector('#hook-script-input');
+    hookScriptEl?.addEventListener('input', (e) => { draft.script = e.target.value; });
+    if (hookScriptEl) {
+      codeEditor = mountStarlarkEditor(hookScriptEl, { minHeight: 210 });
+    }
 
     container.querySelector('#hook-test-payee')?.addEventListener('input', (e) => { sample.payee = e.target.value; });
     container.querySelector('#hook-test-account')?.addEventListener('input', (e) => { sample.account = e.target.value; });
@@ -538,6 +556,7 @@ export function createAutomationsPanelController() {
       testError = '';
       try {
         const res = await api.testAutomationHook(budget.id, draft.script, {
+          event: draft.eventType || 'on_transaction_added',
           date: todayISO(),
           payee: sample.payee || '',
           account: sample.account || '',
@@ -556,5 +575,5 @@ export function createAutomationsPanelController() {
     });
   }
 
-  return { render };
+  return { render, destroy: destroyCodeEditor };
 }

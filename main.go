@@ -325,6 +325,17 @@ func dispatchRPC(app *App, method string, args []json.RawMessage) (any, int, err
 		}
 		return nil, http.StatusBadRequest, app.ChangeVaultPassword(cur, nw)
 
+	case "RenameVault":
+		if len(args) != 1 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 1, len(args))
+		}
+		newName, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		res, err := app.RenameVault(newName)
+		return res, http.StatusBadRequest, err
+
 	case "BrowseVaultFile":
 		res, err := app.BrowseVaultFile()
 		return res, http.StatusInternalServerError, err
@@ -409,6 +420,21 @@ func dispatchRPC(app *App, method string, args []json.RawMessage) (any, int, err
 			return nil, http.StatusBadRequest, err
 		}
 		return nil, http.StatusBadRequest, app.DeleteBudget(id)
+
+	case "RenameBudget":
+		if len(args) != 2 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 2, len(args))
+		}
+		id, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		newName, err := decodeArg[string](args, 1)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		res, err := app.RenameBudget(id, newName)
+		return res, http.StatusBadRequest, err
 
 	case "SetBaseCurrency":
 		if len(args) != 1 {
