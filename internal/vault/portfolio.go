@@ -675,11 +675,11 @@ func (v *Vault) TestPriceFetcher(ctx context.Context, script, ticker, paramsJSON
 func (v *Vault) TestPriceFetcherWith(ctx context.Context, client *http.Client, script, ticker, paramsJSON, currency string) (*PriceFetchTestResult, error) {
 	params, err := parsePriceParams(paramsJSON)
 	if err != nil {
-		return &PriceFetchTestResult{Error: err.Error()}, nil
+		return &PriceFetchTestResult{Error: err.Error()}, nil //nolint:nilerr // structured RPC result carries validation error
 	}
 	q, err := parser.RunPriceFetcher(ctx, script, strings.TrimSpace(ticker), params, strings.TrimSpace(currency), parser.PriceFetchOptions{Client: client})
 	if err != nil {
-		return &PriceFetchTestResult{Error: err.Error()}, nil
+		return &PriceFetchTestResult{Error: err.Error()}, nil //nolint:nilerr // structured RPC result carries fetch error
 	}
 	return &PriceFetchTestResult{OK: true, Price: q.Price, Currency: q.Currency}, nil
 }

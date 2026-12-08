@@ -1896,7 +1896,7 @@ func TestV18TradeAndFXConversionEditPreservation(t *testing.T) {
 // - UpsertAssetPrice upper bounds
 // - Reserved "Transfer :" rejection on SaveTransaction, SaveScheduledTransaction, ExecuteImportParserRows
 // - SaveScheduledTransaction position ownership + amount bounds + enterScheduledTxOnceTx PositionID
-// - GetPositionBalancesByBudget uncleared identity for cleared='' rows
+// - GetPositionBalancesByBudget uncleared identity for cleared=” rows
 func TestV18HardeningGuardsAndInvariants(t *testing.T) {
 	v, err := Create(filepath.Join(t.TempDir(), "hardening.huey.db"), "hardening-pass")
 	if err != nil {

@@ -29,12 +29,12 @@ func ImportBundle(v *vault.Vault, bundlePath, customName string) (*vault.Budget,
 
 // ImportParsed merges an already-parsed YNAB4 budget into the vault's single unified
 // multi-currency budget inside one atomic SQLite transaction.
-// - If no budget exists in the vault yet, creates the unified budget with Base Currency = parsed.CurrencyCode.
-// - Tags every imported account with parsed.CurrencyCode (e.g. CHF, SGD, USD).
-// - Merges master categories and subcategories by case-insensitive name to avoid duplicate envelopes.
-// - Converts imported monthly budgeted amounts from parsed.CurrencyCode into the unified Base Currency
-//   via fx_rates and adds them into existing monthly_budgets rows on conflict.
-// - Records source_path in imported_ynab_sources so multi-currency imports all report AlreadyImported=true.
+//   - If no budget exists in the vault yet, creates the unified budget with Base Currency = parsed.CurrencyCode.
+//   - Tags every imported account with parsed.CurrencyCode (e.g. CHF, SGD, USD).
+//   - Merges master categories and subcategories by case-insensitive name to avoid duplicate envelopes.
+//   - Converts imported monthly budgeted amounts from parsed.CurrencyCode into the unified Base Currency
+//     via fx_rates and adds them into existing monthly_budgets rows on conflict.
+//   - Records source_path in imported_ynab_sources so multi-currency imports all report AlreadyImported=true.
 func ImportParsed(v *vault.Vault, parsed *ParsedBudget, customName string) (*vault.Budget, error) {
 	if v == nil {
 		return nil, vault.ErrVaultLocked
@@ -147,8 +147,7 @@ func ImportParsed(v *vault.Vault, parsed *ParsedBudget, customName string) (*vau
 		}
 
 		// 2. Accounts + Primary Cash Positions (tagged with the bundle's native currencyCode).
-		var cashClassID string
-		cashClassID = vault.FindCashClassID(tx, budgetID)
+		cashClassID := vault.FindCashClassID(tx, budgetID)
 		cashAssetID, err := vault.EnsureCashAssetTx(tx, budgetID, bundleCurrency, cashClassID)
 		if err != nil {
 			return fmt.Errorf("ensure cash asset %s: %w", bundleCurrency, err)
@@ -212,6 +211,7 @@ func ImportParsed(v *vault.Vault, parsed *ParsedBudget, customName string) (*vau
 		if err != nil {
 			return err
 		}
+		defer mcRows.Close()
 		for mcRows.Next() {
 			var id, nm string
 			if err := mcRows.Scan(&id, &nm); err != nil {
@@ -256,6 +256,7 @@ func ImportParsed(v *vault.Vault, parsed *ParsedBudget, customName string) (*vau
 		if err != nil {
 			return err
 		}
+		defer catRows.Close()
 		for catRows.Next() {
 			var id, mcid, nm string
 			if err := catRows.Scan(&id, &mcid, &nm); err != nil {

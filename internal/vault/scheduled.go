@@ -575,6 +575,7 @@ func (v *Vault) ProcessDueScheduledTransactions(budgetID, asOfDate string) (int,
 	if err != nil {
 		return 0, err
 	}
+	defer rows.Close()
 	type dueItem struct {
 		id   string
 		date string

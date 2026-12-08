@@ -93,16 +93,16 @@ const (
 
 // Category represents a budget envelope.
 type Category struct {
-	ID                string `json:"id"`
-	BudgetID          string `json:"budgetId"`
-	MasterCategoryID  string `json:"masterCategoryId"`
-	Name              string `json:"name"`
-	Hidden            bool   `json:"hidden"`
-	SortableIndex     int64  `json:"sortableIndex"`
-	Note              string `json:"note,omitempty"`
-	TargetAmount           *int64 `json:"targetAmount"`               // optional fixed monthly target in base currency milliunits (nil = no target)
-	AutofillMode           string `json:"autofillMode"`               // "", "target", "recurring", "avg"
-	AutofillAvgMonths      int    `json:"autofillAvgMonths"`          // lookback N months when autofillMode == "avg"
+	ID                     string `json:"id"`
+	BudgetID               string `json:"budgetId"`
+	MasterCategoryID       string `json:"masterCategoryId"`
+	Name                   string `json:"name"`
+	Hidden                 bool   `json:"hidden"`
+	SortableIndex          int64  `json:"sortableIndex"`
+	Note                   string `json:"note,omitempty"`
+	TargetAmount           *int64 `json:"targetAmount"`      // optional fixed monthly target in base currency milliunits (nil = no target)
+	AutofillMode           string `json:"autofillMode"`      // "", "target", "recurring", "avg"
+	AutofillAvgMonths      int    `json:"autofillAvgMonths"` // lookback N months when autofillMode == "avg"
 	AllocationAssetClassID string `json:"allocationAssetClassId,omitempty"`
 }
 

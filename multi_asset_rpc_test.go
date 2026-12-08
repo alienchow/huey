@@ -148,7 +148,7 @@ func TestMultiAssetRPCsAndHTTPUATBridge(t *testing.T) {
 		BudgetID:           bud.ID,
 		Date:               "2026-12-05",
 		FromPositionID:     ibkrUSDPosID,
-		FromQuantityScaled: 142500,     // $1,425.00
+		FromQuantityScaled: 142500, // $1,425.00
 		ToPositionID:       vwraPos.ID,
 		ToQuantityScaled:   10_000_000, // 10.000000 shares
 		FeeQuantityScaled:  250,        // $2.50 fee

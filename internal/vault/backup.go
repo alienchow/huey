@@ -141,7 +141,7 @@ func copyFileAtomic(srcPath, dstPath string, perm os.FileMode) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer src.Close()
+	defer func() { _ = src.Close() }()
 
 	dir := filepath.Dir(dstPath)
 	tmp, err := os.CreateTemp(dir, ".huey-snap-*.tmp")

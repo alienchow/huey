@@ -424,12 +424,14 @@ func (v *Vault) loadParserRunContext(budgetID, parserID, scriptOverride, account
 		SELECT id, code, kind, quote_currency, precision, unit_price_micros
 		FROM assets WHERE budget_id = ?
 	`, budgetID); astErr == nil {
+		defer astRows.Close()
 		for astRows.Next() {
 			var ai parserAssetInfo
 			if astRows.Scan(&ai.id, &ai.code, &ai.kind, &ai.quoteCurrency, &ai.precision, &ai.unitPriceMicros) == nil {
 				ctx.assetsByUpperCode[strings.ToUpper(strings.TrimSpace(ai.code))] = ai
 			}
 		}
+		_ = astRows.Err()
 		astRows.Close()
 	}
 
@@ -442,6 +444,7 @@ func (v *Vault) loadParserRunContext(budgetID, parserID, scriptOverride, account
 		WHERE a.budget_id = ? AND a.hidden = 0
 		ORDER BY a.sortable_index ASC, a.name ASC
 	`, budgetID); aErr == nil {
+		defer aRows.Close()
 		for aRows.Next() {
 			var aid, aname, acur string
 			var onBud int
@@ -464,6 +467,7 @@ func (v *Vault) loadParserRunContext(budgetID, parserID, scriptOverride, account
 				ctx.openAccountsByLower[strings.ToLower(strings.TrimSpace(aname))] = info
 			}
 		}
+		_ = aRows.Err()
 		aRows.Close()
 	}
 
@@ -503,12 +507,14 @@ func (v *Vault) loadParserRunContext(budgetID, parserID, scriptOverride, account
 			FROM positions p JOIN assets ast ON ast.id = p.asset_id
 			WHERE p.budget_id = ? AND p.account_id = ?
 		`, budgetID, accountID); posErr == nil {
+			defer posRows.Close()
 			for posRows.Next() {
 				var pid, code string
 				if posRows.Scan(&pid, &code) == nil {
 					ctx.accountPosByUpperCode[strings.ToUpper(strings.TrimSpace(code))] = pid
 				}
 			}
+			_ = posRows.Err()
 			posRows.Close()
 		}
 	}
@@ -523,11 +529,11 @@ func (v *Vault) loadParserRunContext(budgetID, parserID, scriptOverride, account
 	if err != nil {
 		return nil, err
 	}
+	defer cRows.Close()
 	ambiguous := make(map[string]bool)
 	for cRows.Next() {
 		var cid, cname, mcname string
 		if err := cRows.Scan(&cid, &cname, &mcname); err != nil {
-			cRows.Close()
 			return nil, err
 		}
 		ctx.catByID[cid] = cname
@@ -541,6 +547,9 @@ func (v *Vault) loadParserRunContext(budgetID, parserID, scriptOverride, account
 			full := strings.ToLower(strings.TrimSpace(mcname) + " : " + strings.TrimSpace(cname))
 			ctx.catByLowerName[full] = cid
 		}
+	}
+	if err := cRows.Err(); err != nil {
+		return nil, err
 	}
 	cRows.Close()
 	for k := range ambiguous {
@@ -562,6 +571,7 @@ func (v *Vault) loadParserRunContext(budgetID, parserID, scriptOverride, account
 		if err != nil {
 			return nil, err
 		}
+		defer tRows.Close()
 		type rawCand struct {
 			id, posID, dt, payee, extID, transferTxID string
 			amtMinor                                  int64
@@ -693,6 +703,7 @@ func loadPayeeCatHistoryDB(q sqlQuerier, budgetID, accountID string) *payeeCatHi
 		hist.exactByNorm[norm] = entry
 		hist.unique = append(hist.unique, entry)
 	}
+	_ = rows.Err()
 	return hist
 }
 
@@ -746,6 +757,7 @@ func loadTransferHistoryDB(q sqlQuerier, budgetID, accountID string, openByID ma
 		seen[nm] = true
 		out = append(out, transferHistoryEntry{normMemo: nm, targetAccID: tgtID})
 	}
+	_ = rows.Err()
 	return out
 }
 
@@ -903,6 +915,7 @@ func (v *Vault) evaluateImportParser(budgetID, parserID, scriptOverride, account
 		AccountCurrency: ctx.accountCurrency,
 	}, parser.RunOptions{})
 	if err != nil {
+		//nolint:nilerr // structured preview result carries parser error
 		return &ImportPreviewResult{
 			Transactions: make([]ParsedTransactionPreview, 0),
 			Errors:       []string{err.Error()},
@@ -926,7 +939,6 @@ func (v *Vault) evaluateImportParser(budgetID, parserID, scriptOverride, account
 	for _, r := range runRes.Rows {
 		rowAssetCode := strings.ToUpper(strings.TrimSpace(r.AssetCode))
 		rowDP := dp
-		rowScale := scale
 		rowCurrency := ctx.accountCurrency
 		rowAssetKind := AssetKindCash
 		rowPosID := ctx.primaryPositionID
@@ -962,7 +974,7 @@ func (v *Vault) evaluateImportParser(budgetID, parserID, scriptOverride, account
 				if hasExistingAsset && existingAsset.precision >= 0 {
 					rowDP = existingAsset.precision
 				}
-				rowScale = assetScaleFactor(rowDP)
+				rowScale := assetScaleFactor(rowDP)
 				unitsVal := r.Amount
 				if r.Units != nil {
 					unitsVal = *r.Units
@@ -986,7 +998,7 @@ func (v *Vault) evaluateImportParser(budgetID, parserID, scriptOverride, account
 				rowAssetKind = AssetKindCash
 				rowCurrency = rowAssetCode
 				rowDP = CurrencyDecimalPlaces(rowAssetCode)
-				rowScale = math.Pow10(rowDP)
+				rowScale := math.Pow10(rowDP)
 				amtMinor = int64(math.Round(r.Amount * rowScale))
 				amtMilli = MinorToMilli(amtMinor, rowDP)
 				qtyScaled = amtMinor
@@ -1402,8 +1414,7 @@ func (v *Vault) ExecuteImportParserRows(budgetID, parserID, scriptOverride, acco
 					tgtDP := CurrencyDecimalPlaces(tgtCur)
 					tgtFXToBase := LookupRateToBaseTx(tx, tgtCur, baseCur)
 
-					srcCatID := row.CategoryID
-					counterCatID := ""
+					var srcCatID, counterCatID string
 					switch {
 					case rowPos.onBudget && tgtOnBudget:
 						srcCatID = ""

@@ -13,24 +13,24 @@ import (
 )
 
 const (
-	MasterCatHidden       = "MasterCategory/__Hidden__"
-	MasterCatIncome       = "MasterCategory/__Income__"
-	MasterCatInternal     = "MasterCategory/__Internal__"
-	MasterCatPreYNABDebt  = "MasterCategory/__PreYNABDebtMaster__"
-	CatImmediateIncome    = "Category/__ImmediateIncome__"
-	CatDeferredIncome     = "Category/__DeferredIncome__"
-	CatSplit              = "Category/__Split__"
-	PreYNABDebtCatPrefix  = "Category/PreYNABDebt/"
-	maxJSONFileSizeBytes  = 256 * 1024 * 1024 // 256 MiB safety cap
+	MasterCatHidden      = "MasterCategory/__Hidden__"
+	MasterCatIncome      = "MasterCategory/__Income__"
+	MasterCatInternal    = "MasterCategory/__Internal__"
+	MasterCatPreYNABDebt = "MasterCategory/__PreYNABDebtMaster__"
+	CatImmediateIncome   = "Category/__ImmediateIncome__"
+	CatDeferredIncome    = "Category/__DeferredIncome__"
+	CatSplit             = "Category/__Split__"
+	PreYNABDebtCatPrefix = "Category/PreYNABDebt/"
+	maxJSONFileSizeBytes = 256 * 1024 * 1024 // 256 MiB safety cap
 )
 
 var (
-	ErrMissingYMeta   = errors.New("missing or unreadable Budget.ymeta")
-	ErrInvalidYMeta   = errors.New("invalid Budget.ymeta")
-	ErrMissingYFull   = errors.New("no Budget.yfull found in YNAB4 bundle")
-	ErrCorruptYFull   = errors.New("corrupt Budget.yfull")
-	ErrCorruptYDiff   = errors.New("corrupt .ydiff file")
-	ErrUnsafeBundle   = errors.New("unsafe path inside YNAB4 bundle")
+	ErrMissingYMeta = errors.New("missing or unreadable Budget.ymeta")
+	ErrInvalidYMeta = errors.New("invalid Budget.ymeta")
+	ErrMissingYFull = errors.New("no Budget.yfull found in YNAB4 bundle")
+	ErrCorruptYFull = errors.New("corrupt Budget.yfull")
+	ErrCorruptYDiff = errors.New("corrupt .ydiff file")
+	ErrUnsafeBundle = errors.New("unsafe path inside YNAB4 bundle")
 )
 
 // VectorClock maps short device IDs (e.g., "A", "B") to monotonically increasing sequence numbers.
@@ -70,7 +70,7 @@ func ParseEntityVersion(s string) (device string, seq int64, ok bool) {
 	}
 	for i := 0; i < len(dev); i++ {
 		c := dev[i]
-		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+		if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') {
 			return "", 0, false
 		}
 	}
@@ -559,8 +559,8 @@ type ParsedBudget struct {
 type budgetState struct {
 	knowledge VectorClock
 
-	metaVer  string
-	meta     rawBudgetMetaData
+	metaVer string
+	meta    rawBudgetMetaData
 
 	accounts   map[string]rawAccount
 	masterCats map[string]rawMasterCategory
@@ -728,13 +728,13 @@ func (s *budgetState) applyYDiff(yd *rawYDiff) error {
 	for _, rawItem := range yd.Items {
 		var hdr rawEntityHeader
 		if err := json.Unmarshal(rawItem, &hdr); err != nil {
-			return fmt.Errorf("%w: invalid item header: %v", ErrCorruptYDiff, err)
+			return fmt.Errorf("%w: invalid item header: %w", ErrCorruptYDiff, err)
 		}
 		switch hdr.EntityType {
 		case "budgetMetaData":
 			var m rawBudgetMetaData
 			if err := json.Unmarshal(rawItem, &m); err != nil {
-				return fmt.Errorf("%w: budgetMetaData: %v", ErrCorruptYDiff, err)
+				return fmt.Errorf("%w: budgetMetaData: %w", ErrCorruptYDiff, err)
 			}
 			if shouldReplace(s.metaVer, m.EntityVersion, endClock) {
 				s.meta = m
@@ -744,7 +744,7 @@ func (s *budgetState) applyYDiff(yd *rawYDiff) error {
 		case "account":
 			var a rawAccount
 			if err := json.Unmarshal(rawItem, &a); err != nil {
-				return fmt.Errorf("%w: account: %v", ErrCorruptYDiff, err)
+				return fmt.Errorf("%w: account: %w", ErrCorruptYDiff, err)
 			}
 			if a.EntityID == "" {
 				continue
@@ -756,7 +756,7 @@ func (s *budgetState) applyYDiff(yd *rawYDiff) error {
 		case "masterCategory":
 			var mc rawMasterCategory
 			if err := json.Unmarshal(rawItem, &mc); err != nil {
-				return fmt.Errorf("%w: masterCategory: %v", ErrCorruptYDiff, err)
+				return fmt.Errorf("%w: masterCategory: %w", ErrCorruptYDiff, err)
 			}
 			if mc.EntityID == "" {
 				continue
@@ -781,7 +781,7 @@ func (s *budgetState) applyYDiff(yd *rawYDiff) error {
 		case "category":
 			var c rawCategory
 			if err := json.Unmarshal(rawItem, &c); err != nil {
-				return fmt.Errorf("%w: category: %v", ErrCorruptYDiff, err)
+				return fmt.Errorf("%w: category: %w", ErrCorruptYDiff, err)
 			}
 			if c.EntityID == "" {
 				continue
@@ -793,7 +793,7 @@ func (s *budgetState) applyYDiff(yd *rawYDiff) error {
 		case "payee":
 			var p rawPayee
 			if err := json.Unmarshal(rawItem, &p); err != nil {
-				return fmt.Errorf("%w: payee: %v", ErrCorruptYDiff, err)
+				return fmt.Errorf("%w: payee: %w", ErrCorruptYDiff, err)
 			}
 			if p.EntityID == "" {
 				continue
@@ -805,7 +805,7 @@ func (s *budgetState) applyYDiff(yd *rawYDiff) error {
 		case "monthlyBudget":
 			var mb rawMonthlyBudget
 			if err := json.Unmarshal(rawItem, &mb); err != nil {
-				return fmt.Errorf("%w: monthlyBudget: %v", ErrCorruptYDiff, err)
+				return fmt.Errorf("%w: monthlyBudget: %w", ErrCorruptYDiff, err)
 			}
 			if mb.EntityID != "" {
 				if ym := NormalizeMonth(mb.Month); ym != "" {
@@ -829,7 +829,7 @@ func (s *budgetState) applyYDiff(yd *rawYDiff) error {
 		case "monthlyCategoryBudget":
 			var sub rawMonthlySubCatBudget
 			if err := json.Unmarshal(rawItem, &sub); err != nil {
-				return fmt.Errorf("%w: monthlyCategoryBudget: %v", ErrCorruptYDiff, err)
+				return fmt.Errorf("%w: monthlyCategoryBudget: %w", ErrCorruptYDiff, err)
 			}
 			if sub.EntityID == "" {
 				continue
@@ -841,7 +841,7 @@ func (s *budgetState) applyYDiff(yd *rawYDiff) error {
 		case "transaction":
 			var t rawTransaction
 			if err := json.Unmarshal(rawItem, &t); err != nil {
-				return fmt.Errorf("%w: transaction: %v", ErrCorruptYDiff, err)
+				return fmt.Errorf("%w: transaction: %w", ErrCorruptYDiff, err)
 			}
 			if t.EntityID == "" {
 				continue
@@ -866,7 +866,7 @@ func (s *budgetState) applyYDiff(yd *rawYDiff) error {
 		case "subTransaction":
 			var st rawSubTransaction
 			if err := json.Unmarshal(rawItem, &st); err != nil {
-				return fmt.Errorf("%w: subTransaction: %v", ErrCorruptYDiff, err)
+				return fmt.Errorf("%w: subTransaction: %w", ErrCorruptYDiff, err)
 			}
 			if st.EntityID == "" {
 				continue
@@ -878,7 +878,7 @@ func (s *budgetState) applyYDiff(yd *rawYDiff) error {
 		case "scheduledTransaction":
 			var st rawScheduledTransaction
 			if err := json.Unmarshal(rawItem, &st); err != nil {
-				return fmt.Errorf("%w: scheduledTransaction: %v", ErrCorruptYDiff, err)
+				return fmt.Errorf("%w: scheduledTransaction: %w", ErrCorruptYDiff, err)
 			}
 			if st.EntityID == "" {
 				continue
@@ -1180,7 +1180,7 @@ func normalizeCleared(c string) string {
 func ParseYFullJSON(data []byte, name string) (*ParsedBudget, error) {
 	var yf rawBudgetYFull
 	if err := json.Unmarshal(data, &yf); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrCorruptYFull, err)
+		return nil, fmt.Errorf("%w: %w", ErrCorruptYFull, err)
 	}
 	state := newBudgetState()
 	state.loadYFull(&yf)
@@ -1191,7 +1191,7 @@ func ParseYFullJSON(data []byte, name string) (*ParsedBudget, error) {
 func ParseYFullWithDiffsJSON(yfullData []byte, ydiffPayloads [][]byte, name string) (*ParsedBudget, error) {
 	var yf rawBudgetYFull
 	if err := json.Unmarshal(yfullData, &yf); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrCorruptYFull, err)
+		return nil, fmt.Errorf("%w: %w", ErrCorruptYFull, err)
 	}
 	state := newBudgetState()
 	state.loadYFull(&yf)
@@ -1206,7 +1206,7 @@ func ParseYFullWithDiffsJSON(yfullData []byte, ydiffPayloads [][]byte, name stri
 	for i, payload := range ydiffPayloads {
 		var yd rawYDiff
 		if err := json.Unmarshal(payload, &yd); err != nil {
-			return nil, fmt.Errorf("%w: payload #%d: %v", ErrCorruptYDiff, i, err)
+			return nil, fmt.Errorf("%w: payload #%d: %w", ErrCorruptYDiff, i, err)
 		}
 		endClock := ParseVectorClock(yd.EndVersion)
 		if !endClock.HasNewerThan(state.knowledge) {
@@ -1273,7 +1273,7 @@ func ParseBundle(bundlePath string) (*ParsedBudget, error) {
 	ymetaPath := filepath.Join(cleanBundle, "Budget.ymeta")
 	ymetaBytes, err := readBoundedFile(ymetaPath)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrMissingYMeta, err)
+		return nil, fmt.Errorf("%w: %w", ErrMissingYMeta, err)
 	}
 	var ym rawYMeta
 	if err := json.Unmarshal(ymetaBytes, &ym); err != nil || strings.TrimSpace(ym.RelativeDataFolderName) == "" {
@@ -1292,11 +1292,11 @@ func ParseBundle(bundlePath string) (*ParsedBudget, error) {
 
 	yfullBytes, err := readBoundedFile(yfullPath)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrMissingYFull, err)
+		return nil, fmt.Errorf("%w: %w", ErrMissingYFull, err)
 	}
 	var yf rawBudgetYFull
 	if err := json.Unmarshal(yfullBytes, &yf); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrCorruptYFull, err)
+		return nil, fmt.Errorf("%w: %w", ErrCorruptYFull, err)
 	}
 
 	state := newBudgetState()
@@ -1361,7 +1361,7 @@ func selectBestYFull(dataDir string) (string, error) {
 	if len(candidates) == 0 {
 		entries, err := os.ReadDir(dataDir)
 		if err != nil {
-			return "", fmt.Errorf("%w: cannot read data dir: %v", ErrMissingYFull, err)
+			return "", fmt.Errorf("%w: cannot read data dir: %w", ErrMissingYFull, err)
 		}
 		for _, e := range entries {
 			if !e.IsDir() || e.Name() == "devices" {
@@ -1445,7 +1445,7 @@ func replayNewerYDiffs(dataDir string, state *budgetState) error {
 
 	entries, err := os.ReadDir(dataDir)
 	if err != nil {
-		return nil
+		return nil //nolint:nilerr // no diff dirs to replay if dataDir unreadable
 	}
 
 	var newer []diffEntry
@@ -1468,11 +1468,11 @@ func replayNewerYDiffs(dataDir string, state *budgetState) error {
 			fullPath := filepath.Join(subPath, f.Name())
 			rawBytes, err := readBoundedFile(fullPath)
 			if err != nil {
-				return fmt.Errorf("%w: %s: %v", ErrCorruptYDiff, f.Name(), err)
+				return fmt.Errorf("%w: %s: %w", ErrCorruptYDiff, f.Name(), err)
 			}
 			var yd rawYDiff
 			if err := json.Unmarshal(rawBytes, &yd); err != nil {
-				return fmt.Errorf("%w: %s: %v", ErrCorruptYDiff, f.Name(), err)
+				return fmt.Errorf("%w: %s: %w", ErrCorruptYDiff, f.Name(), err)
 			}
 			endClock := ParseVectorClock(yd.EndVersion)
 			if !endClock.HasNewerThan(baseKnowledge) {

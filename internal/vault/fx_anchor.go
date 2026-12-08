@@ -84,11 +84,12 @@ func loadOrInitCanonicalFX(q sqlQuerier, currentBase string, currentRates map[st
 			if u == "" || ValidateFXRate(r) != nil {
 				continue
 			}
-			if u == "USD" {
+			switch u {
+			case "USD":
 				canon["USD"] = 1.0
-			} else if u == base {
+			case base:
 				canon[u] = baseInUSD
-			} else {
+			default:
 				canon[u] = r * baseInUSD
 			}
 		}
@@ -133,7 +134,7 @@ func syncCanonicalFXRate(q sqlQuerier, ex sqlExecer, baseCurrency, cc string, ra
 	}
 	code := strings.ToUpper(strings.TrimSpace(cc))
 	if code == "" || ValidateFXRate(rateToBase) != nil {
-		return nil
+		return nil //nolint:nilerr // intentional no-op on invalid input
 	}
 	currentRates, err := LoadFXRatesMap(q, base)
 	if err != nil {
@@ -411,6 +412,9 @@ func reanchorCategoryBudgetsTx(tx *sql.Tx, budgetID, catID, baseCurrency string,
 				DP:       baseDP,
 			}
 		}
+	}
+	if rows.Err() != nil {
+		return
 	}
 	_ = saveMetaJSON(tx, metaKeyFXBudgetAnchor, a)
 }

@@ -2,6 +2,7 @@ package vault
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -283,7 +284,7 @@ func approveImportMatchTx(tx *sql.Tx, budgetID, importedTxID string) (string, er
 		FROM transactions
 		WHERE id = ? AND budget_id = ?
 	`, importedTxID, budgetID).Scan(&impAccID, &impPayeeID, &impMemo, &impCleared, &impExtID, &impTransferTxID, &matchedID)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("imported transaction %q not found", importedTxID)
 	}
 	if err != nil {
@@ -302,7 +303,7 @@ func approveImportMatchTx(tx *sql.Tx, budgetID, importedTxID string) (string, er
 		FROM transactions
 		WHERE id = ? AND budget_id = ?
 	`, matchedID, budgetID).Scan(&tgtAccID, &tgtPayeeID, &tgtMemo, &tgtCleared, &tgtExtID)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("matched target transaction %q not found", matchedID)
 	}
 	if err != nil {
@@ -320,6 +321,7 @@ func approveImportMatchTx(tx *sql.Tx, budgetID, importedTxID string) (string, er
 	if err != nil {
 		return "", err
 	}
+	defer subRows.Close()
 	var subCounterIDs []string
 	for subRows.Next() {
 		var cid string
@@ -426,7 +428,7 @@ func resolvePendingImportMatchIDsTx(tx *sql.Tx, budgetID string, txIDs []string)
 
 		var matchedID string
 		err := tx.QueryRow(`SELECT matched_tx_id FROM transactions WHERE id = ? AND budget_id = ?`, id, budgetID).Scan(&matchedID)
-		if err != nil && err != sql.ErrNoRows {
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
 		if err == nil && matchedID != "" {
@@ -438,6 +440,7 @@ func resolvePendingImportMatchIDsTx(tx *sql.Tx, budgetID string, txIDs []string)
 		if err != nil {
 			return nil, err
 		}
+		defer rows.Close()
 		var linked []string
 		for rows.Next() {
 			var impID string

@@ -47,12 +47,13 @@ func (v *Vault) ReorderPlugin(budgetID, pluginType, pluginID string, targetIndex
 	defer tx.Rollback()
 
 	rows, err := tx.Query(
-		"SELECT id FROM "+table+" WHERE budget_id = ? ORDER BY sort_order ASC, lower(name) ASC, id ASC",
+		"SELECT id FROM "+table+" WHERE budget_id = ? ORDER BY sort_order ASC, lower(name) ASC, id ASC", //nolint:gosec // allowlisted table name and parameterized placeholders only
 		budgetID,
 	)
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	var ordered []string
 	for rows.Next() {
 		var id string
@@ -93,7 +94,7 @@ func (v *Vault) ReorderPlugin(budgetID, pluginType, pluginID string, targetIndex
 	reordered = append(reordered, pluginID)
 	reordered = append(reordered, siblings[targetIndex:]...)
 
-	updateSQL := "UPDATE " + table + " SET sort_order = ? WHERE id = ? AND budget_id = ?"
+	updateSQL := "UPDATE " + table + " SET sort_order = ? WHERE id = ? AND budget_id = ?" //nolint:gosec // allowlisted table name and parameterized placeholders only
 	for i, id := range reordered {
 		if _, err := tx.Exec(updateSQL, i, id, budgetID); err != nil {
 			return err
@@ -140,6 +141,7 @@ func (v *Vault) SortPlugins(budgetID, pluginType, direction string) error {
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	var ordered []string
 	for rows.Next() {
 		var id string
@@ -155,7 +157,7 @@ func (v *Vault) SortPlugins(budgetID, pluginType, direction string) error {
 	}
 	rows.Close()
 
-	updateSQL := "UPDATE " + table + " SET sort_order = ? WHERE id = ? AND budget_id = ?"
+	updateSQL := "UPDATE " + table + " SET sort_order = ? WHERE id = ? AND budget_id = ?" //nolint:gosec // allowlisted table name and parameterized placeholders only
 	for i, id := range ordered {
 		if _, err := tx.Exec(updateSQL, i, id, budgetID); err != nil {
 			return err

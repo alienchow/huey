@@ -2,6 +2,7 @@ package vault
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -107,6 +108,7 @@ func (v *Vault) migrateToSchemaV18(currentSchema string) error {
 	if err != nil {
 		return err
 	}
+	defer bRows.Close()
 	var budgets []budRow
 	for bRows.Next() {
 		var br budRow
@@ -129,11 +131,15 @@ func (v *Vault) migrateToSchemaV18(currentSchema string) error {
 	var fxCurrencies []string
 	fxRows, err := tx.Query(`SELECT currency_code FROM fx_rates`)
 	if err == nil {
+		defer fxRows.Close()
 		for fxRows.Next() {
 			var cc string
 			if fxRows.Scan(&cc) == nil && strings.TrimSpace(cc) != "" {
 				fxCurrencies = append(fxCurrencies, strings.ToUpper(strings.TrimSpace(cc)))
 			}
+		}
+		if err := fxRows.Err(); err != nil {
+			return err
 		}
 		fxRows.Close()
 	}
@@ -150,8 +156,7 @@ func (v *Vault) migrateToSchemaV18(currentSchema string) error {
 		}
 
 		// Find the budget's Cash asset class (if any).
-		var cashClassID string
-		cashClassID = findCashClassID(tx, bud.id)
+		cashClassID := findCashClassID(tx, bud.id)
 
 		// Seed cash assets for baseCurrency + all tracked fx_rates currencies, plus initial daily asset_prices FX snapshots.
 		if baseAssetID, err := ensureCashAssetTx(tx, bud.id, baseCurrency, cashClassID); err != nil {
@@ -203,6 +208,7 @@ func (v *Vault) migrateToSchemaV18(currentSchema string) error {
 		if err != nil {
 			return err
 		}
+		defer aRows.Close()
 		var accounts []legacyAcc
 		for aRows.Next() {
 			var a legacyAcc
@@ -252,6 +258,7 @@ func (v *Vault) migrateToSchemaV18(currentSchema string) error {
 			if err != nil {
 				return err
 			}
+			defer hRows.Close()
 			var allHoldings []legacyHolding
 			for hRows.Next() {
 				var h legacyHolding
@@ -510,7 +517,7 @@ func (v *Vault) migrateToSchemaV18(currentSchema string) error {
 					// If two legacy holdings in the same account deduplicated to the same asset, reuse its position.
 					var secPosID string
 					err = tx.QueryRow(`SELECT id FROM positions WHERE account_id = ? AND asset_id = ?`, acc.id, secAssetID).Scan(&secPosID)
-					if err == sql.ErrNoRows {
+					if errors.Is(err, sql.ErrNoRows) {
 						secPosID = uuid.NewString()
 						var assetDefClass string
 						_ = tx.QueryRow(`SELECT asset_class_id FROM assets WHERE id = ?`, secAssetID).Scan(&assetDefClass)
@@ -682,7 +689,7 @@ func (v *Vault) migrateToSchemaV18(currentSchema string) error {
 				}
 				var secPosID string
 				err = tx.QueryRow(`SELECT id FROM positions WHERE account_id = ? AND asset_id = ?`, unassignedAccID, secAssetID).Scan(&secPosID)
-				if err == sql.ErrNoRows {
+				if errors.Is(err, sql.ErrNoRows) {
 					secPosID = uuid.NewString()
 					if _, err := tx.Exec(`
 						INSERT INTO positions (

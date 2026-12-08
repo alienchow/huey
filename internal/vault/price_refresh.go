@@ -132,6 +132,7 @@ func (v *Vault) RefreshHoldingPricesWith(ctx context.Context, budgetID, holdingI
 		v.mu.RUnlock()
 		return nil, err
 	}
+	defer rows.Close()
 	var jobs []refreshJob
 	for rows.Next() {
 		var j refreshJob
@@ -141,6 +142,11 @@ func (v *Vault) RefreshHoldingPricesWith(ctx context.Context, budgetID, holdingI
 			return nil, err
 		}
 		jobs = append(jobs, j)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		v.mu.RUnlock()
+		return nil, err
 	}
 	rows.Close()
 	v.mu.RUnlock()

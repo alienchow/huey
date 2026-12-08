@@ -477,7 +477,7 @@ func TestRefreshHoldingPrices(t *testing.T) {
 	}
 	release := make(chan struct{})
 	started := make(chan struct{}, 1)
-	var f2 *portfolioFixture = f
+	f2 := f
 	var unitsHolding, tocHolding string
 	var mutateInFlight atomic.Bool
 

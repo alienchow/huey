@@ -432,8 +432,8 @@ func parseDecimalToMicros(raw string) (int64, error) {
 		s = s[1:]
 	}
 	whole, frac := s, ""
-	if i := strings.Index(s, "."); i >= 0 {
-		whole, frac = s[:i], s[i+1:]
+	if w, f, ok := strings.Cut(s, "."); ok {
+		whole, frac = w, f
 	}
 	if whole == "" {
 		whole = "0"

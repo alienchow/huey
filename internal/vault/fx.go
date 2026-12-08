@@ -779,6 +779,7 @@ func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {
 		if err != nil {
 			return nil, err
 		}
+		defer mbRows.Close()
 		type mbUpdate struct {
 			month    string
 			catID    string
@@ -824,6 +825,7 @@ func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {
 		if err != nil {
 			return nil, err
 		}
+		defer catRows.Close()
 		type catTargetUpdate struct {
 			catID       string
 			targetMinor int64
@@ -881,6 +883,7 @@ func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {
 		if err != nil {
 			return nil, err
 		}
+		defer txRows.Close()
 		type txRescale struct {
 			id        string
 			amtMinor  int64
@@ -968,6 +971,7 @@ func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {
 		if err != nil {
 			return nil, err
 		}
+		defer txUpdStmt.Close()
 		for _, r := range txUpdates {
 			if _, err := txUpdStmt.Exec(r.newFX, r.baseMinor, newDP, r.id, bud.ID); err != nil {
 				txUpdStmt.Close()
@@ -992,6 +996,7 @@ func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {
 		if err != nil {
 			return nil, err
 		}
+		defer sRows.Close()
 		for sRows.Next() {
 			var pid, sid string
 			var am int64
@@ -1012,6 +1017,7 @@ func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {
 			if err != nil {
 				return nil, err
 			}
+			defer subUpdStmt.Close()
 			for _, r := range txUpdates {
 				subs := subByParent[r.id]
 				if len(subs) == 0 {
@@ -1088,6 +1094,9 @@ func (v *Vault) ListImportedYNABSources() ([]string, error) {
 				add(p)
 			}
 		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
 	}
 	bRows, err := v.db.Query(`SELECT source_path FROM budgets WHERE source_path != ''`)
 	if err == nil {
@@ -1097,6 +1106,9 @@ func (v *Vault) ListImportedYNABSources() ([]string, error) {
 			if err := bRows.Scan(&p); err == nil {
 				add(p)
 			}
+		}
+		if err := bRows.Err(); err != nil {
+			return nil, err
 		}
 	}
 	return paths, nil

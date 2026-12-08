@@ -1,0 +1,113 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: none
+  enable:
+    # Core correctness & bug detection
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+    - errorlint
+    - nilerr
+    - copyloopvar
+    - durationcheck
+    - makezero
+
+    # SQL & HTTP resource safety
+    - bodyclose
+    - sqlclosecheck
+    - rowserrcheck
+    - fatcontext
+
+    # Security (CWE / OWASP)
+    - gosec
+
+    # Code quality & hygiene
+    - gocritic
+    - unconvert
+    - misspell
+
+  settings:
+    errcheck:
+      check-type-assertions: false
+      check-blank: false
+      exclude-functions:
+        - (io.Closer).Close
+        - (*database/sql.Rows).Close
+        - (*database/sql.Stmt).Close
+        - (*database/sql.Tx).Rollback
+        - (net/http.ResponseWriter).Write
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+    govet:
+      enable-all: false
+      enable:
+        - assign
+        - atomic
+        - bools
+        - buildtag
+        - copylocks
+        - errorsas
+        - httpresponse
+        - loopclosure
+        - lostcancel
+        - nilfunc
+        - printf
+        - shift
+        - stdmethods
+        - structtag
+        - tests
+        - unmarshal
+        - unreachable
+        - unsafeptr
+        - unusedresult
+    gosec:
+      excludes:
+        - G104 # Duplicated by errcheck
+        - G115 # Intentional minor-unit / integer conversions audited by tests
+        - G304 # Vault & statement file paths are user-selected desktop/CLI files
+        - G703 # Path taint analysis on user-selected desktop/CLI vault/import paths
+        - G301 # Standard directory permissions
+        - G306 # Standard file permissions
+    misspell:
+      ignore-rules:
+        - tast
+        - alltime
+    gocritic:
+      disabled-checks:
+        - ifElseChain
+        - singleCaseSwitch
+        - commentFormatting
+
+  exclusions:
+    generated: lax
+    rules:
+      - path: _test\.go
+        linters:
+          - errcheck
+          - gosec
+          - gocritic
+          - bodyclose
+          - sqlclosecheck
+          - rowserrcheck
+      - path: internal/vault/sqlcdb/
+        linters:
+          - errcheck
+          - gosec
+          - gocritic
+          - staticcheck
+          - unused
+
+formatters:
+  enable:
+    - gofmt
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

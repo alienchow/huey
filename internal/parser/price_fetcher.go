@@ -262,7 +262,7 @@ func NormalizeQuote(price float64, currency string) (*PriceQuote, error) {
 	cur := strings.TrimSpace(currency)
 	switch cur {
 	case "GBp", "GBX", "gbp.pence":
-		price = price / 100.0
+		price /= 100.0
 		cur = "GBP"
 	}
 	cur = strings.ToUpper(cur)
@@ -459,7 +459,7 @@ func RunPriceFetcher(parent context.Context, script, ticker string, params map[s
 	}
 	fnVal, ok := globals["fetch"]
 	if !ok {
-		return nil, fmt.Errorf("price fetcher must define: def fetch(ticker, params, currency):")
+		return nil, fmt.Errorf("price fetcher must define: def fetch(ticker, params, currency):") //nolint:staticcheck // Python def syntax
 	}
 	fn, ok := fnVal.(starlark.Callable)
 	if !ok {

@@ -2,6 +2,7 @@ package vault
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 	"runtime"
@@ -134,7 +135,7 @@ func (v *Vault) SaveAutomationHook(budgetID, id, name, eventType, script string,
 	var createdAt string
 	var sortOrder int
 	err = v.db.QueryRow(`SELECT created_at, sort_order FROM automation_hooks WHERE id = ? AND budget_id = ?`, id, budgetID).Scan(&createdAt, &sortOrder)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("automation hook not found")
 	}
 	if err != nil {
@@ -290,7 +291,7 @@ func (v *Vault) TestAutomationHook(budgetID, script string, sampleTx AutomationT
 	}, parser.RunOptions{})
 	if err != nil {
 		res.Error = err.Error()
-		return res, nil
+		return res, nil //nolint:nilerr // structured RPC result carries script error
 	}
 	if patch == nil || patch.IsEmpty() {
 		return res, nil
@@ -362,6 +363,7 @@ func (v *Vault) runAutomationHooksForTx(eventType string, saved *Transaction, hc
 		v.mu.RUnlock()
 		return
 	}
+	defer rows.Close()
 	type hookEntry struct {
 		id     string
 		name   string
@@ -374,6 +376,11 @@ func (v *Vault) runAutomationHooksForTx(eventType string, saved *Transaction, hc
 		if scanErr := rows.Scan(&h.id, &h.name, &h.script, &prio); scanErr == nil {
 			hooks = append(hooks, h)
 		}
+	}
+	if rows.Err() != nil {
+		rows.Close()
+		v.mu.RUnlock()
+		return
 	}
 	rows.Close()
 	if len(hooks) == 0 {
@@ -551,7 +558,7 @@ func (v *Vault) applyAutomationPatchDirect(saved *Transaction, patch *parser.Aut
 	}
 
 	args = append(args, saved.ID, saved.BudgetID)
-	if _, err := tx.Exec(`UPDATE transactions SET `+strings.Join(setCols, ", ")+` WHERE id = ? AND budget_id = ?`, args...); err != nil {
+	if _, err := tx.Exec(`UPDATE transactions SET `+strings.Join(setCols, ", ")+` WHERE id = ? AND budget_id = ?`, args...); err != nil { //nolint:gosec // parameterized placeholders only
 		return
 	}
 	if err := tx.Commit(); err != nil {
@@ -600,6 +607,7 @@ func (v *Vault) runAutomationHooksForBatch(eventType string, txs []Transaction, 
 		v.mu.RUnlock()
 		return
 	}
+	defer rows.Close()
 	type rawHook struct {
 		id     string
 		script string
@@ -610,6 +618,11 @@ func (v *Vault) runAutomationHooksForBatch(eventType string, txs []Transaction, 
 		if scanErr := rows.Scan(&h.id, &h.script); scanErr == nil {
 			rawHooks = append(rawHooks, h)
 		}
+	}
+	if rows.Err() != nil {
+		rows.Close()
+		v.mu.RUnlock()
+		return
 	}
 	rows.Close()
 	if len(rawHooks) == 0 {
@@ -628,12 +641,14 @@ func (v *Vault) runAutomationHooksForBatch(eventType string, txs []Transaction, 
 	}
 	if needCatMap {
 		if cRows, cErr := v.db.Query(`SELECT id, name FROM categories WHERE budget_id = ?`, budgetID); cErr == nil {
+			defer cRows.Close()
 			for cRows.Next() {
 				var cid, cname string
 				if cRows.Scan(&cid, &cname) == nil {
 					catNames[cid] = cname
 				}
 			}
+			_ = cRows.Err()
 			cRows.Close()
 		}
 	}
@@ -897,7 +912,7 @@ func (v *Vault) applyAutomationPatchesBatch(budgetID string, txs []Transaction, 
 			continue
 		}
 		args = append(args, saved.ID, budgetID)
-		if _, err := tx.Exec(`UPDATE transactions SET `+strings.Join(setCols, ", ")+` WHERE id = ? AND budget_id = ?`, args...); err != nil {
+		if _, err := tx.Exec(`UPDATE transactions SET `+strings.Join(setCols, ", ")+` WHERE id = ? AND budget_id = ?`, args...); err != nil { //nolint:gosec // parameterized placeholders only
 			return
 		}
 		applied = append(applied, appliedState{

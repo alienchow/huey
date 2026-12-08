@@ -78,7 +78,7 @@ func Load() (*AppConfig, error) {
 	}
 	var cfg AppConfig
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		return &AppConfig{}, nil
+		return &AppConfig{}, nil //nolint:nilerr // intentional fallback on corrupt config
 	}
 	return &cfg, nil
 }

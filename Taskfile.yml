@@ -122,13 +122,52 @@ tasks:
     cmds:
       - sqlc generate
 
-  test:
-    desc: Run all Go unit and CLI tests with race detector
+  fmt:check:
+    desc: Verify all Go files are formatted with gofmt
     cmds:
-      - go test -race ./...
+      - test -z "$(gofmt -l .)"
+
+  lint:
+    desc: Run golangci-lint across the entire repository
+    cmds:
+      - golangci-lint run ./...
+
+  vuln:
+    desc: Run govulncheck vulnerability scan
+    cmds:
+      - govulncheck ./...
+
+  test:
+    desc: Run all Go unit, race, and chaos tests with race detector
+    cmds:
+      - go test -race -count=1 ./...
+
+  test:fuzz:
+    desc: Run all 8 Go fuzz targets (3s each)
+    cmds:
+      - go test -run=^$ -fuzz=^FuzzCLIFlagAndArgParsing$ -fuzztime=3s ./cmd/huey-cli
+      - go test -run=^$ -fuzz=^FuzzLegacyVectorClock$ -fuzztime=3s ./internal/ynab4
+      - go test -run=^$ -fuzz=^FuzzLegacyParseJSON$ -fuzztime=3s ./internal/ynab4
+      - go test -run=^$ -fuzz=^FuzzAutomationHookRuntime$ -fuzztime=3s ./internal/parser
+      - go test -run=^$ -fuzz=^FuzzVaultPasswordValidationAndHelpers$ -fuzztime=3s ./internal/vault
+      - go test -run=^$ -fuzz=^FuzzBudgetMathAccountingIdentity$ -fuzztime=3s ./internal/vault
+      - go test -run=^$ -fuzz=^FuzzSimilarPayeesNormalization$ -fuzztime=3s ./internal/vault
+      - go test -run=^$ -fuzz=^FuzzSearchQueryParser$ -fuzztime=3s ./internal/vault
+
+  check:
+    desc: Run full Go quality, security, race, and fuzz verification gate
+    cmds:
+      - task: fmt:check
+      - go mod verify
+      - go vet ./...
+      - task: lint
+      - task: vuln
+      - task: test
+      - task: test:fuzz
 
   test:e2e:
     desc: Run full Playwright end-to-end test suite
+    dir: tests/e2e
     cmds:
       - pnpm exec playwright test
 

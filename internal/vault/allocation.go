@@ -322,6 +322,7 @@ func (v *Vault) GetAssetAllocation(budgetID string, newCashMinor int64) (*AssetA
 	if err != nil {
 		return nil, err
 	}
+	defer cRows.Close()
 	var targetSumBps int64
 	hasAnyFormula := ageRule == "formula"
 	for cRows.Next() {
@@ -411,6 +412,7 @@ func (v *Vault) GetAssetAllocation(budgetID string, newCashMinor int64) (*AssetA
 	if err != nil {
 		return nil, err
 	}
+	defer qRows.Close()
 	for qRows.Next() {
 		var pid string
 		var a posAgg
@@ -449,6 +451,7 @@ func (v *Vault) GetAssetAllocation(budgetID string, newCashMinor int64) (*AssetA
 	if err != nil {
 		return nil, err
 	}
+	defer aRows.Close()
 	for aRows.Next() {
 		rec := &accRec{}
 		var sortIdx int64
@@ -484,6 +487,7 @@ func (v *Vault) GetAssetAllocation(budgetID string, newCashMinor int64) (*AssetA
 	if err != nil {
 		return nil, err
 	}
+	defer pRows.Close()
 	unlinkedHoldings := make([]InvestmentHolding, 0)
 	var totalBaseMinor int64
 	var warnings []string
@@ -602,6 +606,7 @@ func (v *Vault) GetAssetAllocation(budgetID string, newCashMinor int64) (*AssetA
 	if err != nil {
 		return nil, err
 	}
+	defer lRows.Close()
 	for lRows.Next() {
 		var l catLink
 		if err := lRows.Scan(&l.catID, &l.classID, &l.name); err != nil {
@@ -1264,13 +1269,13 @@ func (v *Vault) SaveAllocationTargets(budgetID string, userAge int, ageRule stri
 		if err != nil {
 			return err
 		}
+		defer stmt.Close()
 		for classID, bps := range targets {
 			if _, err := stmt.Exec(bps, strings.TrimSpace(classID), budgetID); err != nil {
-				stmt.Close()
 				return err
 			}
 		}
-		stmt.Close()
+		_ = stmt.Close()
 	}
 
 	if len(cleanFormulas) > 0 {
@@ -1278,23 +1283,16 @@ func (v *Vault) SaveAllocationTargets(budgetID string, userAge int, ageRule stri
 		if err != nil {
 			return err
 		}
+		defer stmt.Close()
 		for cid, f := range cleanFormulas {
 			if _, err := stmt.Exec(f, cid, budgetID); err != nil {
-				stmt.Close()
 				return err
 			}
 		}
-		stmt.Close()
+		_ = stmt.Close()
 	}
 
 	return tx.Commit()
-}
-
-func normalizeAllocMode(m string) string {
-	if strings.TrimSpace(m) == AllocModeLedgerRemainder {
-		return AllocModeLedgerRemainder
-	}
-	return AllocModeHoldingsValued
 }
 
 // MinorToMilliInverse converts wire milliunits back to exact minor units (alias of MilliToMinor for readability).

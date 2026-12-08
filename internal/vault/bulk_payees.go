@@ -2,6 +2,7 @@ package vault
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -295,7 +296,7 @@ func (v *Vault) BulkUpdateTransactions(budgetID string, txIDs []string, patch Bu
 				setCols = append(setCols, "category_id = ''")
 			}
 		}
-		if patch.CategoryID != nil && !isTransfer && !isSplit && !(movingAccount && targetOnBudgetInt == 0) {
+		if patch.CategoryID != nil && !isTransfer && !isSplit && (!movingAccount || targetOnBudgetInt != 0) {
 			setCols = append(setCols, "category_id = ?")
 			args = append(args, catIDVal)
 		}
@@ -307,7 +308,7 @@ func (v *Vault) BulkUpdateTransactions(budgetID string, txIDs []string, patch Bu
 			continue
 		}
 		args = append(args, txID, budgetID)
-		if _, err := tx.Exec(`UPDATE transactions SET `+strings.Join(setCols, ", ")+` WHERE id = ? AND budget_id = ?`, args...); err != nil {
+		if _, err := tx.Exec(`UPDATE transactions SET `+strings.Join(setCols, ", ")+` WHERE id = ? AND budget_id = ?`, args...); err != nil { //nolint:gosec // parameterized placeholders only
 			return 0, err
 		}
 
@@ -327,6 +328,7 @@ func (v *Vault) BulkUpdateTransactions(budgetID string, txIDs []string, patch Bu
 				if err != nil {
 					return 0, err
 				}
+				defer sRows.Close()
 				var subs []subRow
 				for sRows.Next() {
 					var sr subRow
@@ -482,7 +484,7 @@ func (v *Vault) BulkDeleteTransactions(budgetID string, txIDs []string) (int, er
 	for _, txID := range ids {
 		var linkedID string
 		err := tx.QueryRow(`SELECT transfer_transaction_id FROM transactions WHERE id = ? AND budget_id = ?`, txID, budgetID).Scan(&linkedID)
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			// Already deleted (e.g. as a linked transfer peer of an earlier ID in this batch).
 			continue
 		}
@@ -497,6 +499,7 @@ func (v *Vault) BulkDeleteTransactions(budgetID string, txIDs []string) (int, er
 		if err != nil {
 			return 0, err
 		}
+		defer subRows.Close()
 		var subCounterIDs []string
 		for subRows.Next() {
 			var cid string
@@ -594,6 +597,7 @@ func (v *Vault) ListPayeesWithStats(budgetID string) ([]PayeeStats, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer txRows.Close()
 	for txRows.Next() {
 		var pid, maxDate string
 		var cnt int
@@ -621,6 +625,7 @@ func (v *Vault) ListPayeesWithStats(budgetID string) ([]PayeeStats, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer subRows.Close()
 	for subRows.Next() {
 		var pid, maxDate string
 		var cnt int
@@ -694,7 +699,7 @@ func (v *Vault) RenamePayee(budgetID, payeeID, newName string) error {
 
 	var curName, targetAccID string
 	err := v.db.QueryRow(`SELECT name, target_account_id FROM payees WHERE id = ? AND budget_id = ?`, payeeID, budgetID).Scan(&curName, &targetAccID)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("payee not found")
 	}
 	if err != nil {
@@ -857,6 +862,7 @@ func (v *Vault) MergePayeesIntoName(budgetID string, sourcePayeeIDs []string, ta
 	if err != nil {
 		return 0, err
 	}
+	defer matchRows.Close()
 	var targetID, existingName string
 	var fallbackID, fallbackName string
 	for matchRows.Next() {
@@ -962,7 +968,7 @@ func (v *Vault) DeleteUnusedPayee(budgetID, payeeID string) error {
 
 	var curName, targetAccID string
 	err := v.db.QueryRow(`SELECT name, target_account_id FROM payees WHERE id = ? AND budget_id = ?`, payeeID, budgetID).Scan(&curName, &targetAccID)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("payee not found")
 	}
 	if err != nil {

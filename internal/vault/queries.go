@@ -228,6 +228,7 @@ func (v *Vault) ListAccounts(budgetID string) ([]Account, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer tRows.Close()
 	for tRows.Next() {
 		var pid string
 		var pa posAgg
@@ -261,6 +262,7 @@ func (v *Vault) ListAccounts(budgetID string) ([]Account, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer pRows.Close()
 	for pRows.Next() {
 		var ps posSummary
 		var onB, hid int
@@ -416,8 +418,7 @@ func (v *Vault) CreateAccount(budgetID, name, accountType, currencyCode string, 
 		return nil, err
 	}
 
-	var cashClassID string
-	cashClassID = findCashClassID(tx, budgetID)
+	cashClassID := findCashClassID(tx, budgetID)
 	cashAssetID, err := ensureCashAssetTx(tx, budgetID, currencyCode, cashClassID)
 	if err != nil {
 		return nil, err
@@ -576,8 +577,7 @@ func (v *Vault) UpdateAccount(budgetID, accountID, name, accountType, currencyCo
 	// When an account's primary cash position currency changes (e.g. USD -> SGD or USD dp=2 -> JPY dp=0),
 	// switch its asset_id to the new cash asset and recompute exact integer minor units / quantity_scaled / fx_rate / base_amount_minor.
 	if perr == nil && primaryPosID != "" && primaryKind == AssetKindCash && !strings.EqualFold(oldCurrency, currencyCode) {
-		var cashClassID string
-		cashClassID = findCashClassID(tx, budgetID)
+		cashClassID := findCashClassID(tx, budgetID)
 		newCashAssetID, err := ensureCashAssetTx(tx, budgetID, currencyCode, cashClassID)
 		if err != nil {
 			return err
@@ -596,6 +596,7 @@ func (v *Vault) UpdateAccount(budgetID, accountID, name, accountType, currencyCo
 		if err != nil {
 			return err
 		}
+		defer tRows.Close()
 		type txRecompute struct {
 			id        string
 			amtMilli  int64
@@ -636,6 +637,7 @@ func (v *Vault) UpdateAccount(budgetID, accountID, name, accountType, currencyCo
 			if err != nil {
 				return err
 			}
+			defer txUpd.Close()
 			for _, r := range txList {
 				if _, err := txUpd.Exec(r.amtMilli, r.amtMinor, newDP, r.amtMinor, r.baseMinor, baseDP, newFX, r.id, budgetID); err != nil {
 					txUpd.Close()
@@ -665,6 +667,7 @@ func (v *Vault) UpdateAccount(budgetID, accountID, name, accountType, currencyCo
 			if err != nil {
 				return err
 			}
+			defer sRows.Close()
 			for sRows.Next() {
 				var sid, pid string
 				var amtMilli int64
@@ -689,6 +692,7 @@ func (v *Vault) UpdateAccount(budgetID, accountID, name, accountType, currencyCo
 				if err != nil {
 					return err
 				}
+				defer subUpd.Close()
 				for pid, subs := range subsByParent {
 					parent, ok := txByID[pid]
 					if !ok {
@@ -980,6 +984,7 @@ func (v *Vault) MoveCategory(budgetID, categoryID, targetMasterCategoryID string
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	targetIDs := make([]string, 0)
 	for rows.Next() {
 		var id string
@@ -1019,6 +1024,7 @@ func (v *Vault) MoveCategory(budgetID, categoryID, targetMasterCategoryID string
 		if err != nil {
 			return err
 		}
+		defer srcRows.Close()
 		var srcIDs []string
 		for srcRows.Next() {
 			var id string
@@ -1080,6 +1086,7 @@ func (v *Vault) ReorderMasterCategory(budgetID, masterCategoryID string, targetI
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	ids := make([]string, 0)
 	for rows.Next() {
 		var id string
@@ -1202,6 +1209,7 @@ func MergeCategoriesTx(tx *sql.Tx, budgetID, sourceCategoryID, targetCategoryID 
 		if err != nil {
 			return err
 		}
+		defer rows.Close()
 		for rows.Next() {
 			var m string
 			var baseMinor int64
@@ -1231,6 +1239,7 @@ func MergeCategoriesTx(tx *sql.Tx, budgetID, sourceCategoryID, targetCategoryID 
 		if err != nil {
 			return err
 		}
+		defer sRows.Close()
 		for sRows.Next() {
 			var m string
 			var baseMinor int64
@@ -1492,13 +1501,14 @@ func ensurePayeeTx(tx *sql.Tx, budgetID, name string) (string, error) {
 	return newID, nil
 }
 
+// MaxMonetaryMilliunits bounds user-supplied wire milliunits (1e15 = 1e12 major units),
+// staying safely inside exact 53-bit IEEE-754 integers with >9000x headroom below math.MaxInt64.
+const MaxMonetaryMilliunits int64 = 1_000_000_000_000_000
+
 const (
-	// MaxMonetaryMilliunits bounds user-supplied wire milliunits (1e15 = 1e12 major units),
-	// staying safely inside exact 53-bit IEEE-754 integers with >9000x headroom below math.MaxInt64.
-	MaxMonetaryMilliunits int64 = 1_000_000_000_000_000
-	MaxAutofillAvgMonths        = 120
-	minBudgetYear               = 1900
-	maxBudgetYear               = 2200
+	MaxAutofillAvgMonths = 120
+	minBudgetYear        = 1900
+	maxBudgetYear        = 2200
 )
 
 func shiftMonthYM(ym string, deltaMonths int) string {
@@ -1902,6 +1912,7 @@ func (v *Vault) AutoBudgetMonth(budgetID, targetMonth string) (*AutoBudgetResult
 	if err != nil {
 		return nil, err
 	}
+	defer subRows.Close()
 	for subRows.Next() {
 		var txID, cid string
 		var baseMinor int64
@@ -1946,6 +1957,7 @@ func (v *Vault) AutoBudgetMonth(budgetID, targetMonth string) (*AutoBudgetResult
 	if err != nil {
 		return nil, err
 	}
+	defer txRows.Close()
 	for txRows.Next() {
 		var txID, m, cid string
 		var baseMinor int64
@@ -1984,6 +1996,7 @@ func (v *Vault) AutoBudgetMonth(budgetID, targetMonth string) (*AutoBudgetResult
 	if err != nil {
 		return nil, err
 	}
+	defer mbRows.Close()
 	for mbRows.Next() {
 		var m, cid, handling string
 		var budMinor int64
@@ -2144,6 +2157,7 @@ func (v *Vault) getBudgetMonthLocked(budgetID, targetMonth string) (*BudgetMonth
 	if err != nil {
 		return nil, err
 	}
+	defer subRows.Close()
 	for subRows.Next() {
 		var txID, cid string
 		var baseMinor int64
@@ -2209,6 +2223,7 @@ func (v *Vault) getBudgetMonthLocked(budgetID, targetMonth string) (*BudgetMonth
 	if err != nil {
 		return nil, err
 	}
+	defer txRows.Close()
 	for txRows.Next() {
 		var txID, m, cid, posID, accID, kind, quoteCur string
 		var amtMinor, qtyScaled, baseMinor, priceMicros int64
@@ -2310,6 +2325,7 @@ func (v *Vault) getBudgetMonthLocked(budgetID, targetMonth string) (*BudgetMonth
 	if err != nil {
 		return nil, err
 	}
+	defer mbRows.Close()
 	for mbRows.Next() {
 		var m, cid, handling string
 		var budMinor int64
@@ -2572,6 +2588,7 @@ func (v *Vault) ListTransactionsFiltered(req TransactionFilterRequest) (*Transac
 	var totalCount int
 	var totalInflow, totalOutflow int64
 	if useNativeAmount {
+		//nolint:gosec // parameterized placeholders only
 		countSQL := fmt.Sprintf(`
 			SELECT
 				COUNT(*),
@@ -2590,6 +2607,7 @@ func (v *Vault) ListTransactionsFiltered(req TransactionFilterRequest) (*Transac
 		}
 	} else {
 		// All Accounts / Multi-Position / Security / Asset Group: sum exact frozen integer base_amount_minor in Base Currency.
+		//nolint:gosec // parameterized placeholders only
 		countSQL := fmt.Sprintf(`
 			SELECT
 				COUNT(*),
@@ -2619,12 +2637,14 @@ func (v *Vault) ListTransactionsFiltered(req TransactionFilterRequest) (*Transac
 		WHERE budget_id = ? AND length(date) >= 7
 		ORDER BY 1 DESC
 	`, budgetID); merr == nil {
+		defer mRows.Close()
 		for mRows.Next() {
 			var ym string
 			if err := mRows.Scan(&ym); err == nil && len(ym) == 7 {
 				availMonths = append(availMonths, ym)
 			}
 		}
+		_ = mRows.Err()
 		_ = mRows.Close()
 	}
 
@@ -2654,6 +2674,7 @@ func (v *Vault) ListTransactionsFiltered(req TransactionFilterRequest) (*Transac
 		}, nil
 	}
 
+	//nolint:gosec // parameterized placeholders only
 	querySQL := fmt.Sprintf(`
 		SELECT
 			t.id, t.budget_id, t.account_id, a.name, COALESCE(ast.quote_currency, ''),
@@ -2809,6 +2830,7 @@ func (v *Vault) listTransactionsFuzzyFallback(
 	baseDP int,
 	limit, offset int,
 ) ([]Transaction, int, int64, int64, error) {
+	//nolint:gosec // parameterized placeholders only
 	querySQL := fmt.Sprintf(`
 		SELECT
 			t.id, t.budget_id, t.account_id, a.name, COALESCE(ast.quote_currency, ''),
@@ -2918,6 +2940,7 @@ func (v *Vault) listTransactionsFuzzyFallback(
 		if err != nil {
 			return nil, 0, 0, 0, err
 		}
+		defer sRows.Close()
 		for sRows.Next() {
 			var st SubTransaction
 			if err := sRows.Scan(
@@ -2958,7 +2981,7 @@ func (v *Vault) listTransactionsFuzzyFallback(
 		sb.WriteByte(' ')
 		sb.WriteString(t.Date)
 		sb.WriteByte(' ')
-		sb.WriteString(fmt.Sprintf("%.2f", math.Abs(float64(t.Amount))/1000.0))
+		fmt.Fprintf(&sb, "%.2f", math.Abs(float64(t.Amount))/1000.0)
 		for _, st := range t.SubTransactions {
 			sb.WriteByte(' ')
 			sb.WriteString(st.PayeeName)
@@ -3875,6 +3898,7 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 			if err != nil {
 				return nil, err
 			}
+			defer oldSubRows.Close()
 			var oldCashCounterIDs []string
 			for oldSubRows.Next() {
 				var l oldSecSplitLink
@@ -4223,6 +4247,7 @@ func (v *Vault) UpdateTransactionFXRate(txID string, fxRate float64) error {
 	if err != nil {
 		return err
 	}
+	defer sRows.Close()
 	type subEntry struct {
 		id       string
 		amtMinor int64
@@ -4252,6 +4277,7 @@ func (v *Vault) UpdateTransactionFXRate(txID string, fxRate float64) error {
 		if err != nil {
 			return err
 		}
+		defer stmt.Close()
 		for i, s := range subs {
 			if _, err := stmt.Exec(subBaseMinors[i], baseDP, s.id); err != nil {
 				stmt.Close()
@@ -4314,6 +4340,7 @@ func (v *Vault) DeleteTransaction(budgetID, txID string) error {
 	if err != nil {
 		return err
 	}
+	defer subRows.Close()
 	var subCounterIDs []string
 	for subRows.Next() {
 		var cid string
@@ -4395,12 +4422,14 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 		WHERE budget_id = ? AND length(date) >= 7
 		ORDER BY 1 DESC
 	`, budgetID); merr == nil {
+		defer mRows.Close()
 		for mRows.Next() {
 			var ym string
 			if err := mRows.Scan(&ym); err == nil && len(ym) == 7 {
 				availMonths = append(availMonths, ym)
 			}
 		}
+		_ = mRows.Err()
 		_ = mRows.Close()
 	}
 
@@ -4482,6 +4511,7 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 	if err != nil {
 		return nil, err
 	}
+	defer catRows.Close()
 	for catRows.Next() {
 		var cid, mcid, mcname string
 		if err := catRows.Scan(&cid, &mcid, &mcname); err != nil {
@@ -4520,6 +4550,7 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 	if err != nil {
 		return nil, err
 	}
+	defer stRows.Close()
 	for stRows.Next() {
 		var txID string
 		var rs rawSub
@@ -4557,6 +4588,7 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 		WHERE ast.budget_id = ?
 		ORDER BY ap.date ASC
 	`, budgetID); apErr == nil {
+		defer apRows.Close()
 		for apRows.Next() {
 			var aid, kind, code, dt, qCur string
 			var pm int64
@@ -4569,6 +4601,7 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 				}
 			}
 		}
+		_ = apRows.Err()
 		apRows.Close()
 	}
 
@@ -4618,15 +4651,15 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 	}
 
 	type posReportState struct {
-		assetID     string
-		kind        string
-		quoteCur    string
-		prec        int
-		liveMicros  int64
-		onBudget    bool
-		totalQty    int64
-		priorQty    int64
-		deltaByMon  map[string]int64
+		assetID    string
+		kind       string
+		quoteCur   string
+		prec       int
+		liveMicros int64
+		onBudget   bool
+		totalQty   int64
+		priorQty   int64
+		deltaByMon map[string]int64
 	}
 	posStates := make(map[string]*posReportState)
 	catSpendMap := make(map[string]*CategorySpendItem)
@@ -4655,6 +4688,7 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 	if err != nil {
 		return nil, err
 	}
+	defer tRows.Close()
 	for tRows.Next() {
 		var txID, m, cid, transferAccID, payeeID, payeeName, posID, assetID, kind, quoteCur string
 		var qtyScaled, baseMinor, liveMicros int64

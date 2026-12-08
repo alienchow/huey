@@ -271,7 +271,7 @@ func InspectCandidate(filePath, source string) (DetectedVault, bool) {
 	if err != nil {
 		return DetectedVault{}, false
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	header := make([]byte, 16)
 	n, _ := f.Read(header)
@@ -771,6 +771,7 @@ func (v *Vault) ChangePassword(currentPassword, newPassword string) error {
 		cleanupTmp(newDB)
 		return err
 	}
+	defer tblRows.Close()
 	for tblRows.Next() {
 		var name string
 		if err := tblRows.Scan(&name); err != nil {
@@ -819,9 +820,12 @@ func (v *Vault) ChangePassword(currentPassword, newPassword string) error {
 		return err
 	}
 	var integrity string
-	if err := newDB.QueryRow(`PRAGMA integrity_check`).Scan(&integrity); err != nil || integrity != "ok" {
+	if err := newDB.QueryRow(`PRAGMA integrity_check`).Scan(&integrity); err != nil {
 		cleanupTmp(newDB)
-		return fmt.Errorf("rekey integrity check failed: %s %v", integrity, err)
+		return fmt.Errorf("rekey integrity check failed: %w", err)
+	} else if integrity != "ok" {
+		cleanupTmp(newDB)
+		return fmt.Errorf("rekey integrity check failed: %s", integrity)
 	}
 	if err := newDB.Close(); err != nil {
 		cleanupTmp(nil)
@@ -845,9 +849,13 @@ func (v *Vault) ChangePassword(currentPassword, newPassword string) error {
 	var appID string
 	verifyErr := verifyDB.QueryRow(`SELECT value FROM _huey_meta WHERE key = 'app'`).Scan(&appID)
 	_ = verifyDB.Close()
-	if verifyErr != nil || appID != MetaAppID {
+	if verifyErr != nil {
 		cleanupTmp(nil)
-		return fmt.Errorf("verify rekeyed vault metadata failed: %v", verifyErr)
+		return fmt.Errorf("verify rekeyed vault metadata failed: %w", verifyErr)
+	}
+	if appID != MetaAppID {
+		cleanupTmp(nil)
+		return fmt.Errorf("verify rekeyed vault metadata failed: unexpected app id %q", appID)
 	}
 
 	// Close current handle and perform rollback-safe swap.
@@ -943,6 +951,7 @@ func copyTable(src *sql.Tx, dst *sql.Tx, table string) error {
 		quotedCols[i] = `"` + strings.ReplaceAll(c, `"`, `""`) + `"`
 		placeholders[i] = "?"
 	}
+	//nolint:gosec // quoted sqlite_master table/columns and parameterized placeholders only
 	insertSQL := fmt.Sprintf(`INSERT OR REPLACE INTO "%s" (%s) VALUES (%s)`,
 		table, strings.Join(quotedCols, ","), strings.Join(placeholders, ","))
 	stmt, err := dst.Prepare(insertSQL)
@@ -1279,6 +1288,7 @@ func (v *Vault) migrateToExactMinorUnits() error {
 	if err != nil {
 		return err
 	}
+	defer mbRows.Close()
 	type mbFix struct {
 		budgetID string
 		month    string
@@ -1321,6 +1331,7 @@ func (v *Vault) migrateToExactMinorUnits() error {
 		if err != nil {
 			return err
 		}
+		defer stmt.Close()
 		for _, f := range mbFixes {
 			if _, err := stmt.Exec(f.minor, f.dp, f.milli, f.budgetID, f.month, f.catID); err != nil {
 				stmt.Close()
@@ -1350,6 +1361,7 @@ func (v *Vault) migrateToExactMinorUnits() error {
 	if err != nil {
 		return err
 	}
+	defer txRows.Close()
 	type txFix struct {
 		id        string
 		amtMinor  int64
@@ -1401,6 +1413,7 @@ func (v *Vault) migrateToExactMinorUnits() error {
 		if err != nil {
 			return err
 		}
+		defer stmt.Close()
 		for _, f := range txFixes {
 			if _, err := stmt.Exec(MinorToMilli(f.amtMinor, f.dp), f.amtMinor, f.dp, f.baseMinor, f.baseDP, f.id); err != nil {
 				stmt.Close()
@@ -1420,6 +1433,7 @@ func (v *Vault) migrateToExactMinorUnits() error {
 	if err != nil {
 		return err
 	}
+	defer sRows.Close()
 	for sRows.Next() {
 		var sid, pid string
 		var amtMilli int64
@@ -1444,6 +1458,7 @@ func (v *Vault) migrateToExactMinorUnits() error {
 		if err != nil {
 			return err
 		}
+		defer stmt.Close()
 		for pid, subs := range subsByParent {
 			parent, ok := txMap[pid]
 			if !ok {

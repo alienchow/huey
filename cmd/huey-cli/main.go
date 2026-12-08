@@ -442,7 +442,7 @@ func dispatch(opts globalOpts, cmd string, args []string, stdin io.Reader) (any,
 	if err != nil {
 		return nil, err
 	}
-	defer v.Close()
+	defer func() { _ = v.Close() }()
 
 	return dispatchWithVault(v, bud, cmd, args, stdin)
 }
@@ -530,7 +530,7 @@ func cmdVault(opts globalOpts, args []string, stdin io.Reader) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		defer v.Close()
+		defer func() { _ = v.Close() }()
 		var createdBud *vault.Budget
 		if strings.TrimSpace(*budName) != "" {
 			createdBud, err = v.CreateBudget(*budName, *ccy, *withDefs)
@@ -622,7 +622,7 @@ func runImportStarlark(opts globalOpts, inputs []string, parserRef, accountRef s
 	if err != nil {
 		return nil, err
 	}
-	defer v.Close()
+	defer func() { _ = v.Close() }()
 
 	// Resolve parser: check local file path first if it exists on disk, else look up saved parser by ID or name.
 	var parserID, scriptOverride, defaultAccID string
@@ -815,7 +815,7 @@ func runImportYNAB4(opts globalOpts, inputs []string, baseCcy, customName string
 	if err != nil {
 		return nil, err
 	}
-	defer v.Close()
+	defer func() { _ = v.Close() }()
 
 	importedPaths, _ := v.ListImportedYNABSources()
 	var bundles []ynab4.DetectedYNAB

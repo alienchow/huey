@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,7 +84,7 @@ func TestBackupSnapshotCreateListDelete(t *testing.T) {
 			t.Fatalf("expected %s to be deleted", f)
 		}
 	}
-	if err := v.DeleteBackupSnapshot(s1.ID); err != ErrSnapshotNotFound {
+	if err := v.DeleteBackupSnapshot(s1.ID); !errors.Is(err, ErrSnapshotNotFound) {
 		t.Fatalf("expected ErrSnapshotNotFound on second delete, got %v", err)
 	}
 }
@@ -344,10 +345,10 @@ func TestBackupSnapshotPathTraversalRejected(t *testing.T) {
 		strings.Repeat("a", 200),
 	}
 	for _, id := range badIDs {
-		if err := v.RestoreBackupSnapshot(id); err != ErrInvalidSnapshotID {
+		if err := v.RestoreBackupSnapshot(id); !errors.Is(err, ErrInvalidSnapshotID) {
 			t.Fatalf("RestoreBackupSnapshot(%q) = %v, want ErrInvalidSnapshotID", id, err)
 		}
-		if err := v.DeleteBackupSnapshot(id); err != ErrInvalidSnapshotID {
+		if err := v.DeleteBackupSnapshot(id); !errors.Is(err, ErrInvalidSnapshotID) {
 			t.Fatalf("DeleteBackupSnapshot(%q) = %v, want ErrInvalidSnapshotID", id, err)
 		}
 	}

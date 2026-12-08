@@ -464,7 +464,7 @@ func (v *Vault) UpdatePosition(req UpdatePositionRequest) (*Position, error) {
 	}
 	if len(setCols) > 0 {
 		args = append(args, posID, budgetID)
-		if _, err := tx.Exec(`UPDATE positions SET `+strings.Join(setCols, ", ")+` WHERE id = ? AND budget_id = ?`, args...); err != nil {
+		if _, err := tx.Exec(`UPDATE positions SET `+strings.Join(setCols, ", ")+` WHERE id = ? AND budget_id = ?`, args...); err != nil { //nolint:gosec // parameterized placeholders only
 			return nil, err
 		}
 	}

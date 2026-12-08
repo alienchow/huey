@@ -229,7 +229,7 @@ func (c *CompiledAutomationHook) Run(input AutomationTxInput, opts RunOptions) (
 		}
 	}
 	if fnVal == nil {
-		return nil, fmt.Errorf("automation script must define function: def handle(tx):")
+		return nil, fmt.Errorf("automation script must define function: def handle(tx):") //nolint:staticcheck // Python def syntax
 	}
 	fn, ok := fnVal.(starlark.Callable)
 	if !ok {

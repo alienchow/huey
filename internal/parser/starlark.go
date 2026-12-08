@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -319,7 +320,7 @@ func RunStarlarkParser(script string, rawBytes []byte, meta ParseMeta, opts RunO
 
 	parseFnVal, ok := globals["parse"]
 	if !ok {
-		return nil, fmt.Errorf("parser script must define function: def parse(content, meta):")
+		return nil, fmt.Errorf("parser script must define function: def parse(content, meta):") //nolint:staticcheck // Python def syntax
 	}
 	parseFn, ok := parseFnVal.(starlark.Callable)
 	if !ok {
@@ -379,7 +380,8 @@ func RunStarlarkParser(script string, rawBytes []byte, meta ParseMeta, opts RunO
 }
 
 func formatStarlarkErr(err error) error {
-	if evalErr, ok := err.(*starlark.EvalError); ok {
+	var evalErr *starlark.EvalError
+	if errors.As(err, &evalErr) {
 		return fmt.Errorf("%s", evalErr.Backtrace())
 	}
 	return err

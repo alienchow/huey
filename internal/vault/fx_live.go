@@ -151,6 +151,7 @@ func (v *Vault) RefreshLiveFXRatesWith(ctx context.Context, client *http.Client,
 	tracked[normBase] = true
 	fxRowsCount := 0
 	if rows, qerr := v.db.Query(`SELECT currency_code FROM fx_rates`); qerr == nil {
+		defer rows.Close()
 		for rows.Next() {
 			var cc string
 			if rows.Scan(&cc) == nil {
@@ -160,6 +161,7 @@ func (v *Vault) RefreshLiveFXRatesWith(ctx context.Context, client *http.Client,
 				}
 			}
 		}
+		_ = rows.Err()
 		rows.Close()
 	}
 	if fxRowsCount == 0 {
@@ -168,6 +170,7 @@ func (v *Vault) RefreshLiveFXRatesWith(ctx context.Context, client *http.Client,
 		}
 	}
 	if rows, qerr := v.db.Query(`SELECT DISTINCT quote_currency FROM assets WHERE quote_currency != ''`); qerr == nil {
+		defer rows.Close()
 		for rows.Next() {
 			var cc string
 			if rows.Scan(&cc) == nil {
@@ -176,6 +179,7 @@ func (v *Vault) RefreshLiveFXRatesWith(ctx context.Context, client *http.Client,
 				}
 			}
 		}
+		_ = rows.Err()
 		rows.Close()
 	}
 	v.mu.RUnlock()
@@ -196,7 +200,7 @@ func (v *Vault) RefreshLiveFXRatesWith(ctx context.Context, client *http.Client,
 		lastErr = ferr
 	}
 	if fetched == nil {
-		return nil, fmt.Errorf("offline or FX providers unavailable; keeping cached rates (%v)", lastErr)
+		return nil, fmt.Errorf("offline or FX providers unavailable; keeping cached rates (%w)", lastErr)
 	}
 
 	// Re-acquire write lock and verify base currency did not change mid-flight before persisting.
