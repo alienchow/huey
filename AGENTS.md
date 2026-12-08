@@ -31,6 +31,7 @@ flowchart LR
 ```
 
 ### Ownership Rules
+
 - **Strict file isolation**: Never allow two concurrent workers to edit the same file. Backend owns `internal/**`, `cmd/**`, `app.go`, `main.go`, `Taskfile.yml`, and Wails binding generation; Frontend owns `frontend/dist/**` and `tests/e2e/**`.
 - **Reviewer & Designer are read-only**: They inspect diffs, run tests, capture screenshots, and report defects; authors apply fixes.
 - **RPC contract first**: Backend publishes exact method signatures, JSON field names, and regenerated bindings before Frontend wires new calls.
@@ -68,6 +69,7 @@ Prioritize **high-impact** performance and architectural clarity. Ignore micro-o
 ## Agentic CLI Parity (`cmd/huey-cli`)
 
 Every non-visual capability (budgeting, autofill, power search, bulk ops, payee management, duplicate/similar clustering, automation hooks, parsers, analytics reports, allocation, FX) **must** be exposed via `cmd/huey-cli`:
+
 - Non-interactive flags (`--vault`, `--passphrase-env`, `--budget`, etc.) and clean JSON envelopes (`{"ok":true,"data":...}` / `{"ok":false,"error":"..."}`).
 - Documented exit codes: `0` (OK), `1` (runtime error), `2` (usage/flag error).
 - Pure-Go (`CGO_ENABLED=0`) so `task build:cli:all` cross-compiles cleanly for macOS, Windows, and Linux.

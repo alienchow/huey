@@ -132,6 +132,11 @@ tasks:
     cmds:
       - golangci-lint run ./...
 
+  lint:md:
+    desc: Lint all Markdown documentation with markdownlint-cli2
+    cmds:
+      - pnpm dlx markdownlint-cli2@0.24.2 README.md CONTRIBUTING.md AGENTS.md
+
   vuln:
     desc: Run govulncheck vulnerability scan
     cmds:

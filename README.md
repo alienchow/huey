@@ -4,9 +4,9 @@
 
 # Huey Finance
 
-### Encrypted, Local-First Personal Finance, Zero-Based Budgeting & Multi-Asset Portfolio Suite
+<p><strong>Encrypted, Local-First Personal Finance, Zero-Based Budgeting &amp; Multi-Asset Portfolio Suite</strong></p>
 
-**Your financial life in a single encrypted file — desktop precision meets full agentic CLI parity.**
+Your financial life in a single encrypted file — desktop precision meets full agentic CLI parity.
 
 <br/>
 
@@ -21,7 +21,7 @@
 Most personal finance tools force a trade-off: cloud apps harvest your banking history, spreadsheets break on multi-currency investments, and legacy desktop tools lock your data out of automation. **Huey Finance** brings accounting-grade rigor, modern multi-asset portfolio tracking, and scriptable automation into one self-contained, encrypted desktop app and standalone CLI.
 
 | Pillar | What You Get |
-|---|---|
+| --- | --- |
 | **Encrypted Vault** | Full-disk encrypted SQLite via **Adiantum** (`XChaCha12-AES-NH-Poly1305`) with **Argon2id** (`64 MiB`, 3 iterations, 4 threads), per-vault 32-byte salts, atomic dynamic rekeying, and point-in-time encrypted backup snapshots. |
 | **Zero-Based Envelope Budgeting** | Side-by-side multi-month grid (`ToBeBudgeted + TotalAvailable == OnBudgetCash` in exact integer minor units), floating inline mini-calculator, 1-click **Autofill** (`Target`, `Recurring`, `Trailing N-Month Avg`), red-arrow confined carryover, and outflow drill-down popovers. |
 | **Multi-Currency Canonical FX** | Track accounts and securities in any ISO 4217 currency (`0`, `2`, or `3` decimal places). High-precision USD-anchored canonical FX lets you switch your base reporting currency repeatedly (`USD → SGD → CHF → JPY → USD`) with exact bit-for-bit precision. |
@@ -29,7 +29,7 @@ Most personal finance tools force a trade-off: cloud apps harvest your banking h
 | **Formula-Based Asset Allocation** | Define dynamic age-driven target formulas (`clamp(100 - age, 50, 75)`, `age - 18`, auto-split remainder), link budget reserve categories, and simulate fresh deposits with a **0ms client-side New Cash rebalancer**. |
 | **Power Search & Atomic Bulk Ops** | Two-stage query engine combining parameterized structured tokens (`outflow:>100`, `flag:orange`, `-payee:...`, `category:none`, date ranges) with fuzzy Levenshtein/subsequence fallback, multi-select bulk bar, and right-click context menu. |
 | **Deterministic Payee Clustering** | Clean up thousands of messy bank merchants in milliseconds with O(N) Unicode/CJK-safe normalization and bigram Dice clustering (`NumCPU` worker fan-out), reserved `Transfer :` protection, and atomic merge with auto-backup. |
-| **Sandboxed Starlark Plugins** | Extend Huey safely with Python-like Starlark scripts (`load()` disabled, bounded steps & timeouts): **Import Parsers** (CSV, `.xls`, HTML, PDF, TXT + fuzzy match/merge), **Event Automations** (linear-time RE2 regex + triple loop protection), and **Privacy-Preserving Price Fetchers** (SSRF-hardened HTTPS scoped strictly to ticker, params, and currency). |
+| **Sandboxed Starlark Plugins** | Extend Huey safely with Python-like Starlark scripts (`load()` disabled, bounded steps & timeouts) authored in a built-in coding pad with syntax highlighting, line numbers, hybrid relative line numbers, Vim mode, and full-screen editing: **Import Parsers** (CSV, `.xls`, HTML, PDF, TXT + fuzzy match/merge), **Event Automations** (`on_transaction_imported`, `on_transaction_added`, `on_transaction_updated` with RE2 regex + triple loop protection), and **Privacy-Preserving Price Fetchers** (SSRF-hardened HTTPS scoped strictly to ticker, params, and currency). |
 | **Full Agentic CLI Parity** | Every non-visual workflow is scriptable via `huey-cli` with deterministic JSON envelopes (`{"ok":true,"data":...}`). External CLI edits trigger real-time `LIVE SYNC` refreshes in the open desktop window. |
 
 ---
@@ -41,7 +41,7 @@ Huey Finance ships with **5 structurally distinct themes** — each with its own
 ![Live switching across all 5 Huey Finance themes: Zürich, Nostalgia, Midnight, Forest, and Silicon Valley](docs/media/flow-09-theme-switcher.gif)
 
 | Theme | Aesthetic & Typography | Radii (`card / btn / badge`) | Preview |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | **Zürich** *(default)* | Flat Swiss modernist grid, crisp `1px` hairlines, obsidian & off-white (`IBM Plex Sans` + `IBM Plex Mono`) | `4px / 2px / 2px` | ![Zürich theme](docs/media/03-budget-grid.png) |
 | **Nostalgia** | Classic desktop chrome, beveled cerulean sidebar, soft sky-blue striping (`Lucida Grande` / `Trebuchet MS`) | `8px / 6px / 3px` | ![Nostalgia theme](docs/media/17-theme-nostalgia.png) |
 | **Midnight** | Sleek high-contrast dark mode (`color-scheme: dark`), translucent borders, luminous blue & mint (`SF Pro`) | `10px / 8px / 4px` | ![Midnight theme](docs/media/15-theme-midnight.png) |
@@ -53,6 +53,7 @@ Huey Finance ships with **5 structurally distinct themes** — each with its own
 ## Quick Start & Installation
 
 ### Prerequisites
+
 - **Go 1.27+**
 - **[go-task](https://taskfile.dev)** (`task`)
 - **[Wails v2](https://wails.io)** (for building/running the native desktop app)
@@ -79,7 +80,7 @@ go run . --http-uat 127.0.0.1:18442
 ### Cross-Platform Build Targets (`Taskfile.yml`)
 
 | Target | Output | Notes |
-|---|---|---|
+| --- | --- | --- |
 | `task build` | Desktop app + `build/bin/huey-cli` | Current host OS/arch |
 | `task build:macos` | `build/bin/Huey Finance.app` | Uses `ARCH` (default host) |
 | `task build:macos:universal` | Universal `.app` (`arm64` + `amd64`) | macOS host |
@@ -138,6 +139,7 @@ Every walkthrough below covers both the **Desktop UI** (with real screenshots an
 12. [Multi-Currency & Canonical FX Rates](#12-multi-currency--canonical-fx-rates)
 13. [Legacy Budget Import & Multi-Currency Merge](#13-legacy-budget-import--multi-currency-merge)
 14. [Settings — 5 Themes, Point-in-Time Backups, Vault Rekey & Live Sync](#14-settings--5-themes-point-in-time-backups-vault-rekey--live-sync)
+
 - [Keyboard Shortcuts & Pointer Gestures](#keyboard-shortcuts--pointer-gestures)
 - [Full `huey-cli` Command Reference](#full-huey-cli-command-reference)
 - [Testing Matrix](#testing-matrix)
@@ -561,8 +563,9 @@ Automatically normalize merchant strings, assign categories, add memos, or mark 
 ### Desktop UI Walkthrough
 
 1. Switch the Plugins dropdown to **Event Automations**. Click **+ New** and choose a starter template (`Regex Payee Cleanup`, `Auto-Categorize`, or `Memo by Amount`).
-2. Select the trigger event (`on_transaction_added` or `on_transaction_updated`), priority order, and write `def handle(tx):` returning `None` or a patch dict `{payee, category, memo, cleared}`.
-3. Click **▶ Test Rule** to run the hook in sandbox (`500k` step limit, `1s` timeout) against a sample transaction and inspect the exact **Before → After** diff before saving. Enable or pause hooks anytime via the left-rail checkboxes.
+2. Select the trigger event (`on_transaction_imported` for bank statement imports only, `on_transaction_added`, or `on_transaction_updated`), priority order, and write `def handle(tx):` (with `tx["event"]` exposed to scripts) returning `None` or a patch dict `{payee, category, memo, cleared}`.
+3. Author scripts in the built-in **Starlark / Python Coding Pad** (shared across Import Parsers, Event Automations, and Price Fetchers) with syntax highlighting, line numbers, toggleable **Relative Line Numbers (`Rel #`)**, **Vim Mode (`Vim`)** supporting motions, edits, `:q`, `:w`, `:wq`, `:x`, `:set rnu`, `:set nu`, and **Full-Screen Mode (`Expand`)**.
+4. Click **▶ Test Rule** to run the hook in sandbox (`500k` step limit, `1s` timeout) against a sample transaction and inspect the exact **Before → After** diff before saving. Enable or pause hooks anytime via the left-rail checkboxes.
 
 ![Event-Driven Starlark Automation Hooks editor with live Test Rule Before to After regex normalization diff](docs/media/11-plugins-automations.png)
 
@@ -709,7 +712,7 @@ HUEY_PASSPHRASE='***' huey-cli --vault ~/Documents/Huey/global-household.huey.db
 ### Desktop UI Walkthrough
 
 1. Open **Analytics → Cash Flow & Net Worth**.
-2. Use the shared **Timeframe Picker** to switch between presets (`This Month`, `Latest 3/6/12 Months`, `This Year`, `Last Year`, `All Dates`) or any custom inclusive `YYYY-MM..YYYY-MM` range.
+2. Use the shared **Timeframe Picker** to switch between presets (`All Dates` by default, `This Month`, `Latest 3/6/12 Months`, `This Year`, `Last Year`) or any custom inclusive `YYYY-MM..YYYY-MM` range — Huey remembers your last chosen timeframe across views and restarts.
 3. Inspect the 4-cell KPI strip (**Total Income**, **Total Expense**, **Net Savings**, **Savings Rate**) and 4 hand-crafted SVG charts:
    - **Net Worth Over Time**: Hover anywhere along the curve for an interactive crosshair readout separating **Net Worth**, **On-Budget Cash**, and **Tracking / Investments** (valued using dated `asset_prices` and FX snapshots).
    - **Monthly Income vs Expense** grouped bar chart.
@@ -760,7 +763,7 @@ HUEY_PASSPHRASE='***' huey-cli --vault ~/Documents/Huey/global-household.huey.db
 
 ### Desktop UI Walkthrough
 
-1. Open **Analytics → Asset Allocation**. Review the **Portfolio Composition** stacked SVG bar (showing **Fixed vs. Variable** split and Current vs. Target markers).
+1. Open **Analytics → Asset Allocation**. Review the **Portfolio Composition** stacked SVG bar (showing **Fixed vs. Variable** split, Current vs. Target markers, and palette colors harmonized with all 5 app themes).
 2. **Formula-Based Target Rules**: Enter your **Age** and select a rule (`custom`, `formula`, `110-age`, `100-age`, `120-age`). Huey's safe recursive-descent formula parser supports `+`, `-`, `*`, `/`, `age`, `min(...)`, `max(...)`, and `clamp(x, lo, hi)`. Leave any class formula blank to auto-split remaining basis points (`100% - sum(formulas)`) evenly.
 3. **Instant 0ms New-Cash Rebalancer**: Type an amount into **New Cash to Invest** (e.g., `5000`) or adjust your **Age** — the **Recommended Rebalance Actions** plan updates instantaneously client-side, showing exact `INVEST CASH` and `SELL / MOVE` amounts to eliminate drift.
 4. **Holdings & Budget Reserve Links**: Link on-budget reserve categories (like *Emergency Fund*) to *Cash & Equivalents* so they count toward your total allocation, and toggle brokerage accounts between **Holdings-Valued** and **Ledger Remainder → Cash**.
@@ -881,15 +884,22 @@ HUEY_PASSPHRASE='***' huey-cli --vault ~/Documents/Huey/global-household.huey.db
 ### Desktop UI Walkthrough
 
 1. **Appearance**: Open **Settings → General & Vault** and click any of the 5 theme cards (**Zürich**, **Nostalgia**, **Midnight**, **Forest**, **Silicon Valley**) for an instant CSS token swap (persisted across restarts).
-2. **Point-in-Time Encrypted Backups**: Enter a label (e.g., `Pre-Q4 Rebalance`) and click **Create Snapshot**. Each snapshot is a consistent, independently salted Adiantum copy stored alongside your vault. Destructive operations (`pre-rekey`, `pre-bulk-delete`, `pre-payee-merge`, `pre-restore`) automatically create safety snapshots (auto-pruned to 30; manual snapshots are never pruned). Click **Restore** to roll back atomically, or `Shift+Click` to bulk-delete old snapshots.
-3. **Dynamic Atomic Vault Rekey (`Change Passphrase`)**: Enter your current and new passphrases. Huey verifies your current passphrase in constant time, creates a `pre-rekey` snapshot, dynamically enumerates every table from `sqlite_master` into a freshly encrypted file with a new 32-byte salt, runs `PRAGMA integrity_check`, and swaps atomically.
-4. **Real-Time Live Sync**: Leave the desktop app open while running `huey-cli` scripts against the same `.huey.db` file. Huey's background watcher detects `PRAGMA data_version` and inode changes every `750ms`, pulses the sidebar `LIVE SYNC` badge, and refreshes the active view without interrupting open forms or modals.
+2. **Rename Vault File & Ledger**: Inside the **Vault** card, rename the active `.huey.db` file on disk (atomically moving `.huey.db`, `.salt`, and its encrypted `backups/` folder while verifying `PRAGMA integrity_check` and updating recent vaults) or rename the **Ledger** title shown in the sidebar.
+3. **Point-in-Time Encrypted Backups**: Enter a label (e.g., `Pre-Q4 Rebalance`) and click **Create Snapshot**. Each snapshot is a consistent, independently salted Adiantum copy stored alongside your vault. Destructive operations (`pre-rekey`, `pre-bulk-delete`, `pre-payee-merge`, `pre-restore`) automatically create safety snapshots (auto-pruned to 30; manual snapshots are never pruned). Click **Restore** to roll back atomically, or `Shift+Click` to bulk-delete old snapshots.
+4. **Dynamic Atomic Vault Rekey (`Change Passphrase`)**: Enter your current and new passphrases. Huey verifies your current passphrase in constant time, creates a `pre-rekey` snapshot, dynamically enumerates every table from `sqlite_master` into a freshly encrypted file with a new 32-byte salt, runs `PRAGMA integrity_check`, and swaps atomically.
+5. **Real-Time Live Sync**: Leave the desktop app open while running `huey-cli` scripts against the same `.huey.db` file. Huey's background watcher detects `PRAGMA data_version` and inode changes every `750ms`, pulses the sidebar `LIVE SYNC` badge, and refreshes the active view without interrupting open forms or modals.
 
 ![Settings & Vault view featuring Appearance (5 theme cards), Vault Spec, Change Passphrase, Base Currency, and Legacy Budget Import](docs/media/13-settings-general-backups.png)
 
 ### Headless CLI Walkthrough (`huey-cli`)
 
 ```bash
+# Rename the active vault file (.huey.db + .salt + backups/) or ledger name
+HUEY_PASSPHRASE='***' huey-cli --vault ~/Documents/Huey/global-household.huey.db \
+  vault rename --name "family-finance"
+HUEY_PASSPHRASE='***' huey-cli --vault ~/Documents/Huey/family-finance.huey.db \
+  budget rename --name "Family Household 2026"
+
 # Create a labeled encrypted backup snapshot
 HUEY_PASSPHRASE='***' huey-cli --vault ~/Documents/Huey/global-household.huey.db \
   backup create --label "Pre-Q4 Rebalance"
@@ -958,7 +968,7 @@ HUEY_PASSPHRASE='***' huey-cli --vault ~/Documents/Huey/global-household.huey.db
 ## Keyboard Shortcuts & Pointer Gestures
 
 | Context | Key / Gesture | Behavior |
-|---|---|---|
+| --- | --- | --- |
 | **Global** | `Escape` | Closes topmost modal, confirm dialog, popover, autocomplete, context menu, or cancels inline edit. |
 | **Budget Grid** | `Enter` / `Tab` / `Shift+Tab` | Evaluates mini-calculator expression (`+150`, `*2`, `=500`) and steps to next/previous cell. |
 | **Budget Grid** | Pointer drag / Double-click resizer | Reorder categories & master groups; drag Category column width (`180–480px`), double-click to reset (`268px`). |
@@ -967,7 +977,7 @@ HUEY_PASSPHRASE='***' huey-cli --vault ~/Documents/Huey/global-household.huey.db
 | **Register** | `Right-Click` · Drag column edge | Multi-row context menu; resize persisted column widths (double-click resets). |
 | **Power Search** | `↑` / `↓` / `Enter` / `Backspace` | Navigate grouped suggestions, commit filter chip, or remove last chip. |
 | **Custom Select & Date** | `↑` / `↓` / `Enter` / type letters | Fuzzy-filter options or step date by ±1 day (`YYYY-MM-DD`). |
-| **Starlark Editors** | `Tab` | Inserts 4 spaces at cursor without leaving the editor. |
+| **Starlark Editors** | `Tab` · `Expand` · `Vim` · `Rel #` | Inserts 4 spaces; toggles full-screen, Vim mode (`:q`, `:w`, `:wq`, `:x`, `:set rnu`, `:set nu`), and hybrid relative line numbers. |
 
 ---
 
@@ -981,20 +991,20 @@ HUEY_PASSPHRASE='***' huey-cli --vault ~/Documents/Huey/global-household.huey.db
 - **Amounts**: Decimal major units (e.g., `-45.50`, `1200.00`). Position references accept `<id>`, `Account:Asset`, `Account · Asset`, or `Account/Asset`.
 
 | Command | Aliases | Subcommands & Key Flags |
-|---|---|---|
-| `vault` | — | `create [--path] [--budget-name] [--currency USD] [--defaults]` |
+| --- | --- | --- |
+| `vault` | — | `create [--path] [--budget-name] [--currency USD] [--defaults]` · `rename --name <new-name>` |
 | `status` | — | `[--month YYYY-MM]` |
 | `backup` | `backups` | `list\|ls` · `create [--label]` · `restore --id` · `delete\|rm --id` |
 | `accounts` | — | `list` · `create --name [--type] [--currency] [--on-budget] [--starting-balance]` · `update --account` · `reconcile --account --balance [--date] [--category] [--no-adjustment]` |
 | `assets` | `asset` | `list\|ls` · `save --code [--kind cash\|security] [--quote-currency] [--precision] [--mode manual\|live_ticker\|price_plugin] [--unit-price] [--ticker] [--plugin] [--params]` · `delete` · `refresh` · `prices` · `set-price` |
 | `positions` | `position`, `pos` | `list\|ls` · `create --account --asset [--on-budget] [--in-allocation] [--opening-qty] [--opening-price]` · `update` · `delete` · `reconcile` · `revalue` |
 | `transactions` | `tx` | `list [--account] [--position] [--asset] [--month] [--category] [--uncategorized] [--search] [--limit] [--offset]` · `add` · `update` · `trade --from-position --from-qty --to-position --to-qty [--fee] [--fee-category]` · `delete` · `bulk-update --ids` · `bulk-delete --ids` · `matches` · `approve-match` · `reject-match` · `clear` · `set-fx` · `import-json <file\|->` |
-| `budget` | — | `show [--month]` · `set --category (--amount \| --delta)` · `set-autofill --category --mode none\|target\|recurring\|avg [--target] [--avg-months]` · `auto [--month]` · `zero-out [--mode budgeted\|available] [--dry-run]` |
+| `budget` | — | `show [--month]` · `rename --name <new-name>` · `set --category (--amount \| --delta)` · `set-autofill --category --mode none\|target\|recurring\|avg [--target] [--avg-months]` · `auto [--month]` · `zero-out [--mode budgeted\|available] [--dry-run]` |
 | `categories` | — | `list` · `create --name [--group]` · `merge --source --target` · `move --category --master [--index]` · `reorder-master` · `hide [--hidden\|--unhide]` |
 | `payee` | `payees` | `list\|ls [--duplicates \| --similar [--threshold 0.76]]` · `duplicates` · `similar` · `rename --id --name` · `merge --sources (--target \| --target-name)` · `delete --id` |
 | `import` | — | `--type legacy (-f <path>...) [--base-currency] [--name] [--force]` · `--type starlark --parser <id\|name\|path.star> [--account] -f <file> [--dry-run] [--skip-duplicates=true]` |
 | `parsers` | — | `list` · `save --name --script <file.star\|-> [--account] [--file-types]` · `delete --id` · `export --id [--out]` |
-| `hook` | `hooks` | `list` · `save --name [--event] (--script \| --script-file) [--priority]` · `toggle --id --enabled` · `delete --id` · `export` · `test` |
+| `hook` | `hooks` | `list` · `save --name [--event on_transaction_added\|on_transaction_updated\|on_transaction_imported] (--script \| --script-file) [--priority]` · `toggle --id --enabled` · `delete --id` · `export` · `test [--event]` |
 | `price-fetchers` | `price-fetcher` | `list` · `save --name (--script \| --script-file)` · `delete --id` · `export` · `test [--ticker] [--params] [--currency]` |
 | `report` | `reports` | `[--period 6m\|12m\|24m\|all\|YYYY-MM..YYYY-MM] [--start YYYY-MM] [--end YYYY-MM]` |
 | `allocation` | — | `show [--new-cash 0]` · `link-category` · `set-holding` · `set-account-mode` · `refresh-prices [--dry-run]` · `delete-holding` · `set-targets [--age] [--rule] [--target ...] [--formula ...]` |
@@ -1003,7 +1013,7 @@ HUEY_PASSPHRASE='***' huey-cli --vault ~/Documents/Huey/global-household.huey.db
 ### Environment Variables
 
 | Variable | Purpose |
-|---|---|
+| --- | --- |
 | `HUEY_DATA_DIR` | Overrides per-user config/data directory (default `<UserConfigDir>/HueyFinance`, mode `0700`). |
 | `HUEY_WORKSPACE_DIR` | Overrides workspace directory scanned for vaults (`none` disables). |
 | `HUEY_VAULT` | Default encrypted vault path for `huey-cli` when `--vault` is omitted. |
@@ -1019,7 +1029,7 @@ HUEY_PASSPHRASE='***' huey-cli --vault ~/Documents/Huey/global-household.huey.db
 Every test suite enforces real accounting, security, concurrency, and query-plan invariants.
 
 | Layer | Command | Verified Invariants |
-|---|---|---|
+| --- | --- | --- |
 | **Unit & Race** | `go test -race ./...` | Exact integer accounting (`ToBeBudgeted + TotalAvailable == OnBudgetCash`), canonical FX 100-hop exact round-trips, covering index `EXPLAIN QUERY PLAN` assertions, rollover/autofill, multi-asset trades, Starlark sandboxes & SSRF blocking, CLI parity. |
 | **Fuzzing** | `go test -fuzz=<Target> -fuzztime=3s <pkg>` | `FuzzSearchQueryParser`, `FuzzSimilarPayeesNormalization`, `FuzzAutomationHookRuntime`, `FuzzCLIFlagAndArgParsing`, `FuzzVaultPasswordValidationAndHelpers`, `FuzzBudgetMathAccountingIdentity`, `FuzzLegacyVectorClock`, `FuzzLegacyParseJSON`. |
 | **Chaos & Concurrency** | `go test -race ./internal/vault ./cmd/huey-cli` | Malformed JSON, `NaN`/`Inf` rejection, SQLi/XSS literal survival, wrong passphrases, dynamic vault rekey, and multi-goroutine concurrent CLI reads/writes. |
