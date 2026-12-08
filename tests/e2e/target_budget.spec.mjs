@@ -71,6 +71,8 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
       stdio: 'pipe',
     });
     await waitForHealthz(baseUrl);
+    const vaultPath = path.join(tmpDir, 'target-e2e.huey.db');
+    await rpc(baseUrl, 'CreateVault', vaultPath, 'e2e-pass-2026');
   });
 
   test.afterAll(async () => {
@@ -83,8 +85,6 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
   });
 
   test('configure Target / Recurring / Avg via modal, click Auto, and verify Open in Register', async ({ page }) => {
-    const vaultPath = path.join(tmpDir, 'target-e2e.huey.db');
-    await rpc(baseUrl, 'CreateVault', vaultPath, 'e2e-pass-2026');
     const budget = await rpc(baseUrl, 'CreateBudget', 'Autofill E2E', 'USD', true);
     const accounts = await rpc(baseUrl, 'ListAccounts', budget.id);
     const accId = accounts[0].id;
@@ -1578,11 +1578,12 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
     await page.getByTestId('ie-payee').fill('savings');
     await page.getByTestId('payee-autocomplete-menu').getByText('Transfer : Savings Vault').dispatchEvent('mousedown');
     await expect(page.getByTestId('ie-category')).toBeDisabled();
-    await page.getByTestId('ie-payee').focus();
+    const iePayeeTagSlot = page.getByTestId(`tx-row-${tx.id}`).getByTestId('payee-ac-tag-slot');
+    await iePayeeTagSlot.focus();
     await page.keyboard.press('Tab');
     await expect(page.getByTestId('ie-memo')).toBeFocused();
     await page.keyboard.press('Shift+Tab');
-    await expect(page.getByTestId('ie-payee')).toBeFocused();
+    await expect(iePayeeTagSlot).toBeFocused();
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('ie-save-btn')).toHaveCount(0);
