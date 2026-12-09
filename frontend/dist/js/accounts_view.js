@@ -42,6 +42,7 @@ import {
   attachPayeeAutocomplete,
   closeActivePayeeAutocomplete,
 } from './payee_autocomplete.js';
+import { upgradeAllSelects } from './custom_select.js';
 import {
   formatScaledUnits,
   formatPriceMicros,
@@ -5413,12 +5414,15 @@ export function createAccountsViewController() {
     editRow.addEventListener('keydown', handleEditKeydown);
     drawer?.addEventListener('keydown', handleEditKeydown);
 
+    // Upgrade custom selects synchronously before focusing so the trigger
+    // exists immediately and no deferred rAF can steal focus from subsequent input.
+    upgradeAllSelects(editRow);
+
     // Auto-focus the exact column the user clicked on entry
     if (ie.focusCol) {
       const col = ie.focusCol;
       ie.focusCol = '';
-      window.requestAnimationFrame(() => {
-        if (!editRow.isConnected) return;
+      if (editRow.isConnected) {
         if (col === 'date') dateInput?.focus();
         else if (col === 'account') {
           const trig = accSelect?.closest('.huey-select-wrap')?.querySelector('.huey-select-trigger');
@@ -5432,7 +5436,7 @@ export function createAccountsViewController() {
           amtInput?.focus();
           amtInput?.select?.();
         }
-      });
+      }
     }
   }
 
