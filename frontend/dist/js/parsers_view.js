@@ -245,7 +245,13 @@ export function createParsersViewController() {
   };
   let lastBudgetId = '';
   let localSeq = 0;
+  let previewSeq = 0;
   let codeEditor = null;
+
+  function cancelPendingPreview() {
+    previewSeq += 1;
+    workbench.previewing = false;
+  }
 
   function destroyCodeEditor() {
     if (codeEditor) {
@@ -290,6 +296,7 @@ export function createParsersViewController() {
 
   async function render(container, ctx, { keepSelection = true } = {}) {
     localSeq += 1;
+    cancelPendingPreview();
     const mySeq = localSeq;
     const stale = () => mySeq !== localSeq || Boolean(ctx.isStale?.());
 
@@ -430,41 +437,27 @@ export function createParsersViewController() {
     draw(container, ctx);
   }
 
-  function draw(container, ctx) {
-    destroyCodeEditor();
-    automationsPanel.destroy?.();
-    priceFetchersPanel.destroy?.();
-    const prevScrollTop = container.scrollTop;
+  function getWorkbenchCurrency(ctx) {
     const accounts = Array.isArray(ctx.accounts) ? ctx.accounts : [];
     const openAccounts = accounts.filter((a) => !a.hidden);
     const positions = Array.isArray(ctx.positions) ? ctx.positions : [];
     const openPositions = positions.filter((p) => !p.hidden);
     const baseCcy = (ctx.budget?.currencyCode || 'USD').toUpperCase();
+    const wbPos = String(workbench.accountId || '').startsWith('pos:')
+      ? openPositions.find((p) => p.id === workbench.accountId.slice(4)) || null
+      : null;
+    const wbAccount = wbPos
+      ? (openAccounts.find((a) => a.id === wbPos.accountId) || openAccounts[0])
+      : (openAccounts.find((a) => a.id === workbench.accountId) || openAccounts[0]);
+    return (wbPos
+      ? (wbPos.assetKind === 'cash' ? wbPos.assetCode : (wbPos.quoteCurrency || baseCcy))
+      : (wbAccount?.currencyCode || baseCcy)).toUpperCase();
+  }
 
-    const accountOptionsHtml = (selectedId, includeBlank = false) => {
-      const blank = includeBlank ? `<option value="" ${!selectedId ? 'selected' : ''}>No default account</option>` : '';
-      const opts = openAccounts.map((a) => {
-        const ccy = (a.currencyCode || baseCcy).toUpperCase();
-        const accPositions = openPositions
-          .filter((pos) => pos.accountId === a.id)
-          .sort((x, y) => {
-            if (x.assetKind !== y.assetKind) return x.assetKind === 'cash' ? -1 : 1;
-            return String(x.assetCode || '').localeCompare(String(y.assetCode || ''));
-          });
-        if (accPositions.length <= 1) {
-          return `<option value="${escapeAttr(a.id)}" ${selectedId === a.id ? 'selected' : ''}>${escapeHtml(a.name)} (${escapeHtml(ccy)})</option>`;
-        }
-        const posOpts = accPositions.map((pos) => {
-          const val = `pos:${pos.id}`;
-          const kindLabel = pos.assetKind === 'cash' ? 'Cash' : 'Security';
-          return `<option value="${escapeAttr(val)}" ${selectedId === val ? 'selected' : ''}>${escapeHtml(a.name)} · ${escapeHtml(pos.assetCode)} (${kindLabel})</option>`;
-        }).join('');
-        return posOpts + `<option value="${escapeAttr(a.id)}" ${selectedId === a.id ? 'selected' : ''}>${escapeHtml(a.name)} (All / Multi-Asset)</option>`;
-      }).join('');
-      return blank + opts;
-    };
-
-    const parserListHtml = parsers.length > 0
+  function buildParserListHtml(ctx) {
+    const accounts = Array.isArray(ctx.accounts) ? ctx.accounts : [];
+    const positions = Array.isArray(ctx.positions) ? ctx.positions : [];
+    return parsers.length > 0
       ? parsers.map((p) => {
           const isActive = p.id === selectedParserId;
           const types = String(p.fileTypes || 'csv')
@@ -502,16 +495,84 @@ export function createParsersViewController() {
           <div class="parser-empty-desc">Pick a starter template on the right or write a Starlark <code>parse(content, meta)</code> script.</div>
         </div>
       `;
+  }
 
-    const wbPos = String(workbench.accountId || '').startsWith('pos:')
-      ? openPositions.find((p) => p.id === workbench.accountId.slice(4)) || null
-      : null;
-    const wbAccount = wbPos
-      ? (openAccounts.find((a) => a.id === wbPos.accountId) || openAccounts[0])
-      : (openAccounts.find((a) => a.id === workbench.accountId) || openAccounts[0]);
-    const wbCcy = (wbPos
-      ? (wbPos.assetKind === 'cash' ? wbPos.assetCode : (wbPos.quoteCurrency || baseCcy))
-      : (wbAccount?.currencyCode || baseCcy)).toUpperCase();
+  function renderWorkbenchInputSlotHtml() {
+    if (workbench.uploadedFile) {
+      return `
+        <div class="parser-uploaded-pill" data-testid="parser-uploaded-file-info">
+          <span class="swiss-pill swiss-pill-emerald">FILE LOADED</span>
+          <strong class="mono-text">${escapeHtml(workbench.uploadedFile.name)}</strong>
+          <span class="mono-meta">${escapeHtml(formatByteSize(workbench.uploadedFile.size))} · Base64 ready</span>
+        </div>
+      `;
+    }
+    return `
+      <div class="field">
+        <label class="field-label" for="workbench-raw-text">OR PASTE RAW SAMPLE TEXT (CSV / HTML / JSON / TEXT)</label>
+        <textarea
+          id="workbench-raw-text"
+          class="parser-raw-textarea mono-text"
+          rows="5"
+          placeholder="Paste sample CSV rows, HTML table snippet, or statement text here to dry-run your parser…"
+          data-testid="parser-raw-input"
+        >${escapeHtml(workbench.rawText)}</textarea>
+      </div>
+    `;
+  }
+
+  function renderWorkbenchStatusHtml() {
+    const errHtml = workbench.previewError
+      ? `<div class="inline-error" data-testid="parser-preview-errors">${escapeHtml(workbench.previewError)}</div>`
+      : '';
+    const impHtml = workbench.importResult
+      ? `
+        <div class="inline-success" data-testid="parser-import-result">
+          Imported <strong>${Number(workbench.importResult.importedCount || 0)}</strong> transaction${workbench.importResult.importedCount === 1 ? '' : 's'}
+          ${Number(workbench.importResult.skippedCount || 0) > 0 ? ` · Skipped <strong>${Number(workbench.importResult.skippedCount)}</strong> row${workbench.importResult.skippedCount === 1 ? '' : 's'}` : ''}.
+        </div>
+      `
+      : '';
+    return errHtml + impHtml;
+  }
+
+  function draw(container, ctx) {
+    cancelPendingPreview();
+    destroyCodeEditor();
+    automationsPanel.destroy?.();
+    priceFetchersPanel.destroy?.();
+    const prevScrollTop = container.scrollTop;
+    const accounts = Array.isArray(ctx.accounts) ? ctx.accounts : [];
+    const openAccounts = accounts.filter((a) => !a.hidden);
+    const positions = Array.isArray(ctx.positions) ? ctx.positions : [];
+    const openPositions = positions.filter((p) => !p.hidden);
+    const baseCcy = (ctx.budget?.currencyCode || 'USD').toUpperCase();
+
+    const accountOptionsHtml = (selectedId, includeBlank = false) => {
+      const blank = includeBlank ? `<option value="" ${!selectedId ? 'selected' : ''}>No default account</option>` : '';
+      const opts = openAccounts.map((a) => {
+        const ccy = (a.currencyCode || baseCcy).toUpperCase();
+        const accPositions = openPositions
+          .filter((pos) => pos.accountId === a.id)
+          .sort((x, y) => {
+            if (x.assetKind !== y.assetKind) return x.assetKind === 'cash' ? -1 : 1;
+            return String(x.assetCode || '').localeCompare(String(y.assetCode || ''));
+          });
+        if (accPositions.length <= 1) {
+          return `<option value="${escapeAttr(a.id)}" ${selectedId === a.id ? 'selected' : ''}>${escapeHtml(a.name)} (${escapeHtml(ccy)})</option>`;
+        }
+        const posOpts = accPositions.map((pos) => {
+          const val = `pos:${pos.id}`;
+          const kindLabel = pos.assetKind === 'cash' ? 'Cash' : 'Security';
+          return `<option value="${escapeAttr(val)}" ${selectedId === val ? 'selected' : ''}>${escapeHtml(a.name)} · ${escapeHtml(pos.assetCode)} (${kindLabel})</option>`;
+        }).join('');
+        return posOpts + `<option value="${escapeAttr(a.id)}" ${selectedId === a.id ? 'selected' : ''}>${escapeHtml(a.name)} (All / Multi-Asset)</option>`;
+      }).join('');
+      return blank + opts;
+    };
+
+    const parserListHtml = buildParserListHtml(ctx);
+    const wbCcy = getWorkbenchCurrency(ctx);
     const previewTxs = Array.isArray(workbench.preview?.transactions) ? workbench.preview.transactions : [];
     const previewValidCount = typeof workbench.preview?.validCount === 'number'
       ? workbench.preview.validCount
@@ -665,7 +726,7 @@ export function createParsersViewController() {
                 <div>
                   <h2 class="panel-title">Test &amp; Import</h2>
                 </div>
-                <span class="mono-meta">${escapeHtml(wbCcy)}</span>
+                <span class="mono-meta" id="workbench-ccy-badge">${escapeHtml(wbCcy)}</span>
               </div>
               <div class="panel-body parser-workbench-body">
                 <div class="parser-wb-controls">
@@ -689,9 +750,7 @@ export function createParsersViewController() {
                         class="hidden"
                         data-testid="parser-file-input"
                       />
-                      ${workbench.uploadedFile ? `
-                        <button type="button" class="btn btn-ghost btn-xs" id="workbench-clear-file-btn" data-testid="parser-clear-file-btn">Clear</button>
-                      ` : ''}
+                      <span id="workbench-clear-file-slot">${workbench.uploadedFile ? `<button type="button" class="btn btn-ghost btn-xs" id="workbench-clear-file-btn" data-testid="parser-clear-file-btn">Clear</button>` : ''}</span>
                     </div>
                   </div>
                   <div class="field">
@@ -707,24 +766,9 @@ export function createParsersViewController() {
                   </div>
                 </div>
 
-                ${workbench.uploadedFile ? `
-                  <div class="parser-uploaded-pill" data-testid="parser-uploaded-file-info">
-                    <span class="swiss-pill swiss-pill-emerald">FILE LOADED</span>
-                    <strong class="mono-text">${escapeHtml(workbench.uploadedFile.name)}</strong>
-                    <span class="mono-meta">${escapeHtml(formatByteSize(workbench.uploadedFile.size))} · Base64 ready</span>
-                  </div>
-                ` : `
-                  <div class="field">
-                    <label class="field-label" for="workbench-raw-text">OR PASTE RAW SAMPLE TEXT (CSV / HTML / JSON / TEXT)</label>
-                    <textarea
-                      id="workbench-raw-text"
-                      class="parser-raw-textarea mono-text"
-                      rows="5"
-                      placeholder="Paste sample CSV rows, HTML table snippet, or statement text here to dry-run your parser…"
-                      data-testid="parser-raw-input"
-                    >${escapeHtml(workbench.rawText)}</textarea>
-                  </div>
-                `}
+                <div id="workbench-input-slot">
+                  ${renderWorkbenchInputSlotHtml()}
+                </div>
 
                 <div class="parser-wb-actions">
                   <button type="button" class="btn btn-secondary btn-sm" id="parser-preview-btn" data-testid="parser-preview-btn" ${workbench.previewing ? 'disabled' : ''}>
@@ -735,9 +779,7 @@ export function createParsersViewController() {
                     <span>Skip duplicates</span>
                   </label>
                   <div class="alloc-ctrl-spacer"></div>
-                  ${selectedCount > 0 ? `
-                    <button type="button" class="micro-link-btn" id="parser-clear-selection-btn" data-testid="parser-clear-selection-btn">Clear selection</button>
-                  ` : ''}
+                  <button type="button" class="micro-link-btn ${selectedCount > 0 ? '' : 'hidden'}" id="parser-clear-selection-btn" data-testid="parser-clear-selection-btn">Clear selection</button>
                   <button
                     type="button"
                     class="btn btn-primary btn-sm"
@@ -748,18 +790,9 @@ export function createParsersViewController() {
                   >${escapeHtml(importBtnLabel)}</button>
                 </div>
 
-                ${workbench.previewError ? `
-                  <div class="inline-error" data-testid="parser-preview-errors">${escapeHtml(workbench.previewError)}</div>
-                ` : ''}
+                <div id="workbench-status-slot">${renderWorkbenchStatusHtml()}</div>
 
-                ${workbench.importResult ? `
-                  <div class="inline-success" data-testid="parser-import-result">
-                    Imported <strong>${Number(workbench.importResult.importedCount || 0)}</strong> transaction${workbench.importResult.importedCount === 1 ? '' : 's'}
-                    ${Number(workbench.importResult.skippedCount || 0) > 0 ? ` · Skipped <strong>${Number(workbench.importResult.skippedCount)}</strong> row${workbench.importResult.skippedCount === 1 ? '' : 's'}` : ''}.
-                  </div>
-                ` : ''}
-
-                ${renderPreviewResultsHtml(workbench.preview, wbCcy)}
+                <div id="workbench-preview-slot" class="parser-preview-slot">${renderPreviewResultsHtml(workbench.preview, wbCcy)}</div>
               </div>
             </section>
           </div>
@@ -767,8 +800,15 @@ export function createParsersViewController() {
       </div>
     `;
 
-    container.scrollTop = prevScrollTop;
     bindEvents(container, ctx);
+    container.scrollTop = prevScrollTop;
+    if (prevScrollTop > 0) {
+      requestAnimationFrame(() => {
+        if (container.isConnected) {
+          container.scrollTop = prevScrollTop;
+        }
+      });
+    }
   }
 
   function renderPreviewResultsHtml(preview, fallbackCcy) {
@@ -968,21 +1008,25 @@ export function createParsersViewController() {
       },
     });
 
-    // Select saved parser
-    container.querySelectorAll('[data-select-parser]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const pid = btn.getAttribute('data-select-parser');
-        const found = parsers.find((p) => p.id === pid);
-        if (!found) return;
-        loadDraftFromParser(found, accounts, ctx.positions || []);
-        workbench.preview = null;
-        workbench.selectedRowIndexes.clear();
-        workbench.lastSelectedRowIdx = null;
-        workbench.previewError = '';
-        workbench.importResult = null;
-        draw(container, ctx);
+    const bindParserListSelection = () => {
+      container.querySelectorAll('[data-select-parser]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const pid = btn.getAttribute('data-select-parser');
+          const found = parsers.find((p) => p.id === pid);
+          if (!found) return;
+          loadDraftFromParser(found, accounts, ctx.positions || []);
+          workbench.preview = null;
+          workbench.selectedRowIndexes.clear();
+          workbench.lastSelectedRowIdx = null;
+          workbench.previewError = '';
+          workbench.importResult = null;
+          draw(container, ctx);
+        });
       });
-    });
+    };
+
+    // Select saved parser
+    bindParserListSelection();
 
     // Starter Templates
     container.querySelectorAll('[data-load-template]').forEach((btn) => {
@@ -1010,15 +1054,305 @@ export function createParsersViewController() {
     container.querySelector('#parser-name')?.addEventListener('input', (e) => {
       draft.name = e.target.value;
     });
+
+    const syncWorkbenchCurrencyBadge = () => {
+      const badge = container.querySelector('#workbench-ccy-badge');
+      if (badge) badge.textContent = getWorkbenchCurrency(ctx);
+    };
+
+    const syncWorkbenchActions = () => {
+      const previewTxs = Array.isArray(workbench.preview?.transactions) ? workbench.preview.transactions : [];
+      const previewValidCount = typeof workbench.preview?.validCount === 'number'
+        ? workbench.preview.validCount
+        : previewTxs.filter((t) => !t.error).length;
+      const selectedCount = workbench.selectedRowIndexes.size;
+      const canImport = Boolean(workbench.preview && previewValidCount > 0 && !workbench.previewing);
+      const importBtnLabel = !workbench.preview
+        ? 'Import Transactions'
+        : (selectedCount > 0 ? `Import Selected (${selectedCount})` : `Import All (${previewValidCount})`);
+
+      const previewBtn = container.querySelector('#parser-preview-btn');
+      if (previewBtn) {
+        previewBtn.disabled = Boolean(workbench.previewing);
+        previewBtn.textContent = workbench.previewing ? 'Running…' : 'Preview Parse';
+      }
+
+      const clearSelBtn = container.querySelector('#parser-clear-selection-btn');
+      if (clearSelBtn) {
+        clearSelBtn.classList.toggle('hidden', selectedCount === 0);
+      }
+
+      const impBtn = container.querySelector('#parser-import-btn');
+      if (impBtn) {
+        impBtn.disabled = !canImport;
+        impBtn.textContent = importBtnLabel;
+        impBtn.title = canImport
+          ? 'Commit parsed transactions to the selected account'
+          : 'Run Preview Parse first to review transactions before importing';
+      }
+    };
+
+    const syncWorkbenchStatus = () => {
+      const slot = container.querySelector('#workbench-status-slot');
+      if (slot) {
+        slot.innerHTML = renderWorkbenchStatusHtml();
+      }
+    };
+
+    const getValidPreviewRowMap = () => {
+      const previewList = Array.isArray(workbench.preview?.transactions) ? workbench.preview.transactions : [];
+      const validPosToRowIndex = new Map();
+      previewList.forEach((tx, pos) => {
+        if (!tx.error) {
+          validPosToRowIndex.set(pos, typeof tx.rowIndex === 'number' ? tx.rowIndex : pos + 1);
+        }
+      });
+      return validPosToRowIndex;
+    };
+
+    const syncPreviewSelectionDom = () => {
+      const validPosToRowIndex = getValidPreviewRowMap();
+      const totalSelectable = validPosToRowIndex.size;
+      const selectedCount = workbench.selectedRowIndexes.size;
+
+      container.querySelectorAll('tr.parser-preview-row.is-selectable').forEach((row) => {
+        const rowIndex = Number.parseInt(row.getAttribute('data-preview-row-index') || '', 10);
+        const isSelected = Number.isFinite(rowIndex) && workbench.selectedRowIndexes.has(rowIndex);
+        row.classList.toggle('tx-row-selected', isSelected);
+        const cb = row.querySelector('.tx-select-cb');
+        if (cb) cb.checked = isSelected;
+      });
+
+      const selectAllEl = container.querySelector('#parser-select-all');
+      if (selectAllEl) {
+        selectAllEl.checked = totalSelectable > 0 && selectedCount === totalSelectable;
+        selectAllEl.indeterminate = selectedCount > 0 && selectedCount < totalSelectable;
+      }
+
+      syncWorkbenchActions();
+    };
+
+    const bindPreviewSlotEvents = () => {
+      const previewSlot = container.querySelector('#workbench-preview-slot');
+      if (!previewSlot) return;
+
+      const validPosToRowIndex = getValidPreviewRowMap();
+      const selectAllEl = previewSlot.querySelector('#parser-select-all');
+      if (selectAllEl) {
+        selectAllEl.indeterminate = workbench.selectedRowIndexes.size > 0
+          && workbench.selectedRowIndexes.size < validPosToRowIndex.size;
+        selectAllEl.addEventListener('change', (e) => {
+          if (e.target.checked) {
+            for (const ri of validPosToRowIndex.values()) {
+              workbench.selectedRowIndexes.add(ri);
+            }
+          } else {
+            workbench.selectedRowIndexes.clear();
+          }
+          workbench.lastSelectedRowIdx = null;
+          syncPreviewSelectionDom();
+        });
+      }
+
+      const togglePreviewRowSelection = (pos, rowIndex, { shiftKey }) => {
+        if (!validPosToRowIndex.has(pos)) return;
+        if (shiftKey && workbench.lastSelectedRowIdx !== null) {
+          const lo = Math.min(workbench.lastSelectedRowIdx, pos);
+          const hi = Math.max(workbench.lastSelectedRowIdx, pos);
+          for (let i = lo; i <= hi; i++) {
+            const ri = validPosToRowIndex.get(i);
+            if (ri !== undefined) workbench.selectedRowIndexes.add(ri);
+          }
+        } else {
+          if (workbench.selectedRowIndexes.has(rowIndex)) {
+            workbench.selectedRowIndexes.delete(rowIndex);
+          } else {
+            workbench.selectedRowIndexes.add(rowIndex);
+          }
+          workbench.lastSelectedRowIdx = pos;
+        }
+        syncPreviewSelectionDom();
+      };
+
+      previewSlot.querySelectorAll('tr.parser-preview-row.is-selectable').forEach((row) => {
+        row.addEventListener('mousedown', (e) => {
+          if (e.shiftKey) e.preventDefault();
+        });
+        row.addEventListener('click', (e) => {
+          const pos = Number.parseInt(row.getAttribute('data-preview-pos') || '', 10);
+          const rowIndex = Number.parseInt(row.getAttribute('data-preview-row-index') || '', 10);
+          if (!Number.isFinite(pos) || !Number.isFinite(rowIndex)) return;
+          togglePreviewRowSelection(pos, rowIndex, { shiftKey: e.shiftKey });
+        });
+      });
+
+      const toggleExtractedBtn = previewSlot.querySelector('#parser-toggle-extracted');
+      if (toggleExtractedBtn) {
+        toggleExtractedBtn.addEventListener('click', () => {
+          workbench.showExtractedText = !workbench.showExtractedText;
+          const extractedText = workbench.preview?.extractedText || '';
+          const box = toggleExtractedBtn.closest('.parser-extracted-box');
+          toggleExtractedBtn.textContent = `${workbench.showExtractedText ? '▾ Hide Extracted Text' : '▸ Inspect Extracted Text'} (${extractedText.length} chars)`;
+          if (box) {
+            const existingPre = box.querySelector('.parser-extracted-pre');
+            if (workbench.showExtractedText) {
+              if (!existingPre) {
+                const pre = document.createElement('pre');
+                pre.className = 'parser-extracted-pre mono-text';
+                pre.textContent = extractedText.slice(0, 8000);
+                box.appendChild(pre);
+              }
+            } else {
+              existingPre?.remove();
+            }
+          }
+        });
+      }
+    };
+
+    const renderWorkbenchPreviewInPlace = () => {
+      syncWorkbenchCurrencyBadge();
+      syncWorkbenchStatus();
+      const previewSlot = container.querySelector('#workbench-preview-slot');
+      if (previewSlot) {
+        previewSlot.classList.toggle('is-loading', Boolean(workbench.previewing));
+        previewSlot.innerHTML = renderPreviewResultsHtml(workbench.preview, getWorkbenchCurrency(ctx));
+      }
+      bindPreviewSlotEvents();
+      syncWorkbenchActions();
+    };
+
+    const invalidatePreviewInPlace = ({ clearStatus = false } = {}) => {
+      const hadPending = Boolean(workbench.previewing);
+      const hadPreview = Boolean(workbench.preview || workbench.selectedRowIndexes.size > 0);
+      const hadStatus = Boolean(workbench.importResult || (clearStatus && workbench.previewError));
+      cancelPendingPreview();
+      if (!hadPending && !hadPreview && !hadStatus) return;
+      workbench.preview = null;
+      workbench.selectedRowIndexes.clear();
+      workbench.lastSelectedRowIdx = null;
+      workbench.importResult = null;
+      if (clearStatus) {
+        workbench.previewError = '';
+      }
+      const previewSlot = container.querySelector('#workbench-preview-slot');
+      if (previewSlot) {
+        previewSlot.classList.remove('is-loading');
+        previewSlot.innerHTML = '';
+      }
+      syncWorkbenchStatus();
+      syncWorkbenchActions();
+    };
+
+    const bindClearFileButton = () => {
+      container.querySelector('#workbench-clear-file-btn')?.addEventListener('click', () => {
+        cancelPendingPreview();
+        workbench.uploadedFile = null;
+        workbench.preview = null;
+        workbench.selectedRowIndexes.clear();
+        workbench.lastSelectedRowIdx = null;
+        workbench.previewError = '';
+        workbench.importResult = null;
+        const fileInput = container.querySelector('#workbench-file');
+        if (fileInput) fileInput.value = '';
+        syncWorkbenchFileControls();
+        renderWorkbenchPreviewInPlace();
+      });
+    };
+
+    const bindRawTextInput = () => {
+      container.querySelector('#workbench-raw-text')?.addEventListener('input', (e) => {
+        workbench.rawText = e.target.value;
+        invalidatePreviewInPlace();
+      });
+    };
+
+    const syncWorkbenchFileControls = () => {
+      const fileNameEl = container.querySelector('.parser-file-name');
+      if (fileNameEl) {
+        fileNameEl.textContent = workbench.uploadedFile ? workbench.uploadedFile.name : 'No file selected';
+      }
+      const clearSlot = container.querySelector('#workbench-clear-file-slot');
+      if (clearSlot) {
+        clearSlot.innerHTML = workbench.uploadedFile
+          ? `<button type="button" class="btn btn-ghost btn-xs" id="workbench-clear-file-btn" data-testid="parser-clear-file-btn">Clear</button>`
+          : '';
+        bindClearFileButton();
+      }
+      const filenameInput = container.querySelector('#workbench-filename');
+      if (filenameInput) {
+        filenameInput.value = workbench.uploadedFile ? workbench.uploadedFile.name : workbench.filename;
+        filenameInput.readOnly = Boolean(workbench.uploadedFile);
+      }
+      const inputSlot = container.querySelector('#workbench-input-slot');
+      if (inputSlot) {
+        inputSlot.innerHTML = renderWorkbenchInputSlotHtml();
+        bindRawTextInput();
+      }
+    };
+
+    const syncSavedParserListInPlace = async () => {
+      try {
+        const list = await api.listImportParsers(budget.id);
+        parsers = Array.isArray(list) ? list : [];
+      } catch {
+        return;
+      }
+      if (!container.isConnected) return;
+      const listCard = container.querySelector('[data-testid="parsers-list-card"]');
+      const listTitle = listCard?.querySelector('.panel-title');
+      if (listTitle) listTitle.textContent = `Parsers (${parsers.length})`;
+      const sortBtn = container.querySelector('#parser-sort-btn');
+      if (sortBtn) sortBtn.disabled = parsers.length < 2;
+      const listBody = container.querySelector('.parsers-list-body');
+      if (listBody) {
+        // Replace .parsers-list-body with a fresh node so drag-reorder capture listeners never stack,
+        // and omit sortBtnSelector because #parser-sort-btn already has its listener from bindEvents.
+        const freshListBody = listBody.cloneNode(false);
+        freshListBody.innerHTML = buildParserListHtml(ctx);
+        listBody.replaceWith(freshListBody);
+        bindParserListSelection();
+        bindPluginListOrderControls({
+          container,
+          listSelector: '.parsers-list-body',
+          itemAttr: 'data-select-parser',
+          sortBtnSelector: null,
+          sortDir,
+          onReorder: async (pluginId, targetIndex) => {
+            try {
+              await api.reorderPlugin(budget.id, 'parser', pluginId, targetIndex);
+              await render(container, ctx, { keepSelection: true });
+            } catch (err) {
+              showToast(err.message || 'Failed to reorder parser', 'error');
+            }
+          },
+        });
+      }
+      const editorTitle = container.querySelector('[data-testid="parser-editor-panel"] .panel-title');
+      if (editorTitle && selectedParserId) {
+        editorTitle.textContent = draft.name || 'Untitled Parser';
+      }
+      const saveBtn = container.querySelector('#parser-save-btn');
+      if (saveBtn) {
+        saveBtn.textContent = selectedParserId ? 'Save Changes' : 'Save Parser';
+      }
+      const footerLeft = container.querySelector('.parser-editor-footer > div:first-child');
+      if (footerLeft && selectedParserId && !footerLeft.querySelector('#parser-delete-btn')) {
+        footerLeft.innerHTML = `<button type="button" class="btn btn-danger-outline btn-sm" id="parser-delete-btn" data-testid="parser-delete-btn">Delete Parser</button>`;
+        bindDeleteParserButton();
+      }
+    };
+
     container.querySelector('#parser-account')?.addEventListener('change', (e) => {
       draft.accountId = e.target.value;
       if (draft.accountId) {
         workbench.accountId = draft.accountId;
-        workbench.preview = null;
-        workbench.selectedRowIndexes.clear();
-        workbench.lastSelectedRowIdx = null;
-        workbench.importResult = null;
-        draw(container, ctx);
+        const wbAccSelect = container.querySelector('#workbench-account');
+        if (wbAccSelect && wbAccSelect.value !== draft.accountId) {
+          wbAccSelect.value = draft.accountId;
+        }
+        syncWorkbenchCurrencyBadge();
+        invalidatePreviewInPlace({ clearStatus: true });
       }
     });
     container.querySelector('#parser-file-types')?.addEventListener('change', (e) => {
@@ -1028,46 +1362,39 @@ export function createParsersViewController() {
       draft.description = e.target.value;
     });
 
-    const invalidatePreviewInPlace = () => {
-      if (!workbench.preview && workbench.selectedRowIndexes.size === 0) return;
-      workbench.preview = null;
-      workbench.selectedRowIndexes.clear();
-      workbench.lastSelectedRowIdx = null;
-      workbench.importResult = null;
-      container.querySelector('.parser-preview-wrap')?.remove();
-      container.querySelector('#parser-clear-selection-btn')?.remove();
-      const impBtn = container.querySelector('#parser-import-btn');
-      if (impBtn) {
-        impBtn.disabled = true;
-        impBtn.textContent = 'Import Transactions';
-        impBtn.title = 'Run Preview Parse first to review transactions before importing';
-      }
-    };
-
     const runPreviewParse = async () => {
       const payload = readWorkbenchPayload();
       if (!payload) {
         workbench.previewError = 'Upload a statement file or paste sample text first.';
-        draw(container, ctx);
+        syncWorkbenchStatus();
+        syncWorkbenchActions();
         return;
       }
       if (!workbench.accountId) {
         workbench.previewError = 'Select a target account to preview import.';
-        draw(container, ctx);
+        syncWorkbenchStatus();
+        syncWorkbenchActions();
         return;
       }
       if (!draft.script.trim()) {
         workbench.previewError = 'Write a Starlark parse(content, meta) script first.';
-        draw(container, ctx);
+        syncWorkbenchStatus();
+        syncWorkbenchActions();
         return;
       }
 
+      previewSeq += 1;
+      const mySeq = previewSeq;
       workbench.previewError = '';
       workbench.importResult = null;
       workbench.selectedRowIndexes.clear();
       workbench.lastSelectedRowIdx = null;
       workbench.previewing = true;
-      draw(container, ctx);
+      syncWorkbenchStatus();
+      syncWorkbenchActions();
+      const previewSlot = container.querySelector('#workbench-preview-slot');
+      previewSlot?.classList.add('is-loading');
+
       try {
         const res = await api.previewImportParser(
           budget.id,
@@ -1077,14 +1404,17 @@ export function createParsersViewController() {
           payload.filename,
           payload.contentBase64
         );
+        if (mySeq !== previewSeq || !container.isConnected) return;
         workbench.preview = res;
         workbench.previewError = '';
       } catch (err) {
+        if (mySeq !== previewSeq || !container.isConnected) return;
         workbench.preview = null;
         workbench.previewError = err.message || 'Starlark preview failed';
       } finally {
+        if (mySeq !== previewSeq || !container.isConnected) return;
         workbench.previewing = false;
-        draw(container, ctx);
+        renderWorkbenchPreviewInPlace();
       }
     };
 
@@ -1162,53 +1492,54 @@ export function createParsersViewController() {
     });
 
     // Delete Parser
-    container.querySelector('#parser-delete-btn')?.addEventListener('click', async () => {
-      if (!selectedParserId) return;
-      const ok = await confirmDialog({
-        title: 'Delete Import Parser',
-        message: `Delete "${draft.name || 'this parser'}"? Existing imported transactions will not be affected.`,
-        confirmLabel: 'Delete',
-        danger: true,
+    const bindDeleteParserButton = () => {
+      container.querySelector('#parser-delete-btn')?.addEventListener('click', async () => {
+        if (!selectedParserId) return;
+        const ok = await confirmDialog({
+          title: 'Delete Import Parser',
+          message: `Delete "${draft.name || 'this parser'}"? Existing imported transactions will not be affected.`,
+          confirmLabel: 'Delete',
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          await api.deleteImportParser(budget.id, selectedParserId);
+          showToast(`Deleted parser "${draft.name}"`, 'info');
+          selectedParserId = '';
+          workbench.preview = null;
+          workbench.importResult = null;
+          await render(container, ctx, { keepSelection: false });
+        } catch (err) {
+          showToast(err.message || 'Failed to delete parser', 'error');
+        }
       });
-      if (!ok) return;
-      try {
-        await api.deleteImportParser(budget.id, selectedParserId);
-        showToast(`Deleted parser "${draft.name}"`, 'info');
-        selectedParserId = '';
-        workbench.preview = null;
-        workbench.importResult = null;
-        await render(container, ctx, { keepSelection: false });
-      } catch (err) {
-        showToast(err.message || 'Failed to delete parser', 'error');
-      }
-    });
+    };
+    bindDeleteParserButton();
 
     // Workbench controls
     container.querySelector('#workbench-account')?.addEventListener('change', (e) => {
       workbench.accountId = e.target.value;
-      workbench.preview = null;
-      workbench.selectedRowIndexes.clear();
-      workbench.lastSelectedRowIdx = null;
-      workbench.importResult = null;
-      draw(container, ctx);
+      syncWorkbenchCurrencyBadge();
+      invalidatePreviewInPlace({ clearStatus: true });
     });
     container.querySelector('#workbench-filename')?.addEventListener('input', (e) => {
       workbench.filename = e.target.value;
       invalidatePreviewInPlace();
     });
-    container.querySelector('#workbench-raw-text')?.addEventListener('input', (e) => {
-      workbench.rawText = e.target.value;
-      invalidatePreviewInPlace();
-    });
+    bindRawTextInput();
     container.querySelector('#workbench-skip-dups')?.addEventListener('change', (e) => {
       workbench.skipDuplicates = Boolean(e.target.checked);
     });
 
     container.querySelector('#workbench-file')?.addEventListener('change', async (e) => {
       const file = e.target.files?.[0];
+      e.target.value = '';
       if (!file) return;
+      cancelPendingPreview();
+      const myFileSeq = previewSeq;
       try {
         const buf = await file.arrayBuffer();
+        if (myFileSeq !== previewSeq || !container.isConnected) return;
         const b64 = bytesToBase64(new Uint8Array(buf));
         workbench.uploadedFile = { name: file.name, size: file.size, base64: b64 };
         workbench.filename = file.name;
@@ -1217,87 +1548,26 @@ export function createParsersViewController() {
         workbench.lastSelectedRowIdx = null;
         workbench.previewError = '';
         workbench.importResult = null;
+        syncWorkbenchFileControls();
         // Preview-first default: auto-run Preview immediately on statement file upload
         await runPreviewParse();
       } catch (err) {
+        if (myFileSeq !== previewSeq || !container.isConnected) return;
         showToast(err.message || 'Failed to read selected file', 'error');
       }
     });
 
-    container.querySelector('#workbench-clear-file-btn')?.addEventListener('click', () => {
-      workbench.uploadedFile = null;
-      workbench.preview = null;
-      workbench.selectedRowIndexes.clear();
-      workbench.lastSelectedRowIdx = null;
-      workbench.previewError = '';
-      workbench.importResult = null;
-      draw(container, ctx);
-    });
+    bindClearFileButton();
 
     // Clear preview row selection
     container.querySelector('#parser-clear-selection-btn')?.addEventListener('click', () => {
       workbench.selectedRowIndexes.clear();
       workbench.lastSelectedRowIdx = null;
-      draw(container, ctx);
+      syncPreviewSelectionDom();
     });
 
-    // Select-All & Shift+Click / Cmd+Click multi-select on preview table
-    const previewList = Array.isArray(workbench.preview?.transactions) ? workbench.preview.transactions : [];
-    const validPosToRowIndex = new Map();
-    previewList.forEach((tx, pos) => {
-      if (!tx.error) {
-        validPosToRowIndex.set(pos, typeof tx.rowIndex === 'number' ? tx.rowIndex : pos + 1);
-      }
-    });
-
-    const selectAllEl = container.querySelector('#parser-select-all');
-    if (selectAllEl) {
-      selectAllEl.indeterminate = workbench.selectedRowIndexes.size > 0
-        && workbench.selectedRowIndexes.size < validPosToRowIndex.size;
-      selectAllEl.addEventListener('change', (e) => {
-        if (e.target.checked) {
-          for (const ri of validPosToRowIndex.values()) {
-            workbench.selectedRowIndexes.add(ri);
-          }
-        } else {
-          workbench.selectedRowIndexes.clear();
-        }
-        workbench.lastSelectedRowIdx = null;
-        draw(container, ctx);
-      });
-    }
-
-    const togglePreviewRowSelection = (pos, rowIndex, { shiftKey }) => {
-      if (!validPosToRowIndex.has(pos)) return;
-      if (shiftKey && workbench.lastSelectedRowIdx !== null) {
-        const lo = Math.min(workbench.lastSelectedRowIdx, pos);
-        const hi = Math.max(workbench.lastSelectedRowIdx, pos);
-        for (let i = lo; i <= hi; i++) {
-          const ri = validPosToRowIndex.get(i);
-          if (ri !== undefined) workbench.selectedRowIndexes.add(ri);
-        }
-      } else {
-        if (workbench.selectedRowIndexes.has(rowIndex)) {
-          workbench.selectedRowIndexes.delete(rowIndex);
-        } else {
-          workbench.selectedRowIndexes.add(rowIndex);
-        }
-        workbench.lastSelectedRowIdx = pos;
-      }
-      draw(container, ctx);
-    };
-
-    container.querySelectorAll('tr.parser-preview-row.is-selectable').forEach((row) => {
-      row.addEventListener('mousedown', (e) => {
-        if (e.shiftKey) e.preventDefault();
-      });
-      row.addEventListener('click', (e) => {
-        const pos = Number.parseInt(row.getAttribute('data-preview-pos') || '', 10);
-        const rowIndex = Number.parseInt(row.getAttribute('data-preview-row-index') || '', 10);
-        if (!Number.isFinite(pos) || !Number.isFinite(rowIndex)) return;
-        togglePreviewRowSelection(pos, rowIndex, { shiftKey: e.shiftKey });
-      });
-    });
+    // Bind initial preview table selection / extracted text toggle events
+    bindPreviewSlotEvents();
 
     // Preview Parse (dry-run using current unsaved scriptOverride)
     container.querySelector('#parser-preview-btn')?.addEventListener('click', () => {
@@ -1310,18 +1580,21 @@ export function createParsersViewController() {
       const payload = readWorkbenchPayload();
       if (!payload) {
         workbench.previewError = 'Upload a statement file or paste sample text before importing.';
-        draw(container, ctx);
+        syncWorkbenchStatus();
+        syncWorkbenchActions();
         return;
       }
       if (!workbench.accountId) {
         workbench.previewError = 'Select a target account before importing.';
-        draw(container, ctx);
+        syncWorkbenchStatus();
+        syncWorkbenchActions();
         return;
       }
 
       btn.disabled = true;
       btn.textContent = 'Importing…';
       workbench.previewError = '';
+      syncWorkbenchStatus();
       try {
         // Ensure parser is saved (and latest editor script is persisted) before executing import
         const savedObj = parsers.find((p) => p.id === selectedParserId);
@@ -1332,10 +1605,10 @@ export function createParsersViewController() {
         if (isDirty) {
           const saved = await saveParserAction();
           if (!saved) {
-            btn.disabled = false;
-            btn.textContent = 'Import Transactions';
+            syncWorkbenchActions();
             return;
           }
+          await syncSavedParserListInPlace();
         }
 
         const selectedArr = [...workbench.selectedRowIndexes];
@@ -1348,31 +1621,29 @@ export function createParsersViewController() {
           workbench.skipDuplicates,
           selectedArr
         );
+        cancelPendingPreview();
         workbench.importResult = res;
         workbench.preview = null;
         workbench.selectedRowIndexes.clear();
         workbench.lastSelectedRowIdx = null;
+        renderWorkbenchPreviewInPlace();
         const impCount = Number(res?.importedCount || 0);
         const skipCount = Number(res?.skippedCount || 0);
         showToast(
           `Imported ${impCount} transaction${impCount === 1 ? '' : 's'}${skipCount > 0 ? ` (${skipCount} skipped)` : ''}`,
           'success'
         );
-        await ctx.onDataMutated();
+        await ctx.onDataMutated({ skipActiveView: true });
       } catch (err) {
         workbench.previewError = err.message || 'Failed to import transactions';
-        draw(container, ctx);
+        syncWorkbenchStatus();
+        syncWorkbenchActions();
       }
-    });
-
-    // Toggle extracted PDF text inspection
-    container.querySelector('#parser-toggle-extracted')?.addEventListener('click', () => {
-      workbench.showExtractedText = !workbench.showExtractedText;
-      draw(container, ctx);
     });
   }
 
   function destroy() {
+    cancelPendingPreview();
     destroyCodeEditor();
     automationsPanel.destroy?.();
     priceFetchersPanel.destroy?.();

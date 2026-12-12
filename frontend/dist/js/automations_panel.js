@@ -162,6 +162,8 @@ export function createAutomationsPanelController() {
 
   function draw(container, ctx) {
     destroyCodeEditor();
+    const scrollRoot = container.closest('.view-root');
+    const prevScrollTop = scrollRoot?.scrollTop || 0;
     const { budget } = ctx;
     const baseCcy = (budget?.currencyCode || 'USD').toUpperCase();
 
@@ -573,6 +575,15 @@ export function createAutomationsPanelController() {
       }
       draw(container, ctx);
     });
+
+    if (scrollRoot && prevScrollTop > 0) {
+      scrollRoot.scrollTop = prevScrollTop;
+      requestAnimationFrame(() => {
+        if (scrollRoot.isConnected) {
+          scrollRoot.scrollTop = prevScrollTop;
+        }
+      });
+    }
   }
 
   return { render, destroy: destroyCodeEditor };

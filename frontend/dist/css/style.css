@@ -493,6 +493,10 @@ kbd {
   border-radius: var(--radius);
 }
 
+html[data-theme="midnight"] .inline-error {
+  color: #FECACA;
+}
+
 .inline-success {
   padding: 9px 11px;
   border: 1px solid var(--emerald-border);
@@ -5815,6 +5819,15 @@ html[data-theme="silicon_valley"] .cat-savings-badge {
   border-radius: var(--radius);
 }
 
+.parser-preview-slot {
+  transition: opacity 120ms ease;
+}
+
+.parser-preview-slot.is-loading {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
 .parser-preview-wrap {
   display: flex;
   flex-direction: column;
@@ -5867,6 +5880,12 @@ html[data-theme="silicon_valley"] .cat-savings-badge {
   background: #FEF3C7;
   color: #B45309;
   border: 1px solid #FDE68A;
+}
+
+html[data-theme="midnight"] .parser-dup-pill {
+  background: rgba(251, 191, 36, 0.16);
+  color: #FCD34D;
+  border-color: rgba(251, 191, 36, 0.38);
 }
 
 .parser-err-list {

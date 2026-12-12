@@ -153,6 +153,8 @@ export function createPriceFetchersPanelController() {
 
   function draw(container, ctx) {
     destroyCodeEditor();
+    const scrollRoot = container.closest('.view-root');
+    const prevScrollTop = scrollRoot?.scrollTop || 0;
     const { budget } = ctx;
 
     const listHtml = fetchers.length > 0
@@ -493,6 +495,15 @@ export function createPriceFetchersPanelController() {
       }
       draw(container, ctx);
     });
+
+    if (scrollRoot && prevScrollTop > 0) {
+      scrollRoot.scrollTop = prevScrollTop;
+      requestAnimationFrame(() => {
+        if (scrollRoot.isConnected) {
+          scrollRoot.scrollTop = prevScrollTop;
+        }
+      });
+    }
   }
 
   return { render, destroy: destroyCodeEditor };

@@ -1527,7 +1527,7 @@ function renderActiveView() {
   return Promise.resolve();
 }
 
-async function handleDataMutated() {
+async function handleDataMutated(options = {}) {
   const [budgets] = await Promise.all([
     api.listBudgets().catch(() => state.budgets),
     loadFXRates(),
@@ -1541,6 +1541,10 @@ async function handleDataMutated() {
   const budget = getActiveBudget();
   if (budget) {
     await loadActiveBudgetMetadata(budget.id);
+  }
+  if (options && options.skipActiveView) {
+    renderSidebar();
+    return;
   }
   await renderShell();
 }
