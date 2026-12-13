@@ -114,6 +114,22 @@ export function DeleteInvestmentHolding(arg1, arg2) {
   return window['go']['main']['App']['DeleteInvestmentHolding'](arg1, arg2);
 }
 
+export function DeletePortfolio(arg1) {
+  return window['go']['main']['App']['DeletePortfolio'](arg1);
+}
+
+export function DeletePortfolioAssetClass(arg1, arg2) {
+  return window['go']['main']['App']['DeletePortfolioAssetClass'](arg1, arg2);
+}
+
+export function DeletePortfolioEarmark(arg1, arg2) {
+  return window['go']['main']['App']['DeletePortfolioEarmark'](arg1, arg2);
+}
+
+export function DeletePortfolioVariable(arg1, arg2) {
+  return window['go']['main']['App']['DeletePortfolioVariable'](arg1, arg2);
+}
+
 export function DeletePosition(arg1, arg2) {
   return window['go']['main']['App']['DeletePosition'](arg1, arg2);
 }
@@ -146,6 +162,10 @@ export function EnterScheduledTransactionNow(arg1, arg2) {
   return window['go']['main']['App']['EnterScheduledTransactionNow'](arg1, arg2);
 }
 
+export function EvaluatePortfolio(arg1, arg2) {
+  return window['go']['main']['App']['EvaluatePortfolio'](arg1, arg2);
+}
+
 export function ExecuteImportParser(arg1, arg2, arg3, arg4, arg5, arg6) {
   return window['go']['main']['App']['ExecuteImportParser'](arg1, arg2, arg3, arg4, arg5, arg6);
 }
@@ -164,6 +184,10 @@ export function FindDuplicatePayees(arg1) {
 
 export function FindSimilarPayees(arg1, arg2) {
   return window['go']['main']['App']['FindSimilarPayees'](arg1, arg2);
+}
+
+export function GetAggregatedAssets(arg1) {
+  return window['go']['main']['App']['GetAggregatedAssets'](arg1);
 }
 
 export function GetAssetAllocation(arg1, arg2) {
@@ -210,6 +234,10 @@ export function ListAccounts(arg1) {
   return window['go']['main']['App']['ListAccounts'](arg1);
 }
 
+export function ListAllAccountsGlobal() {
+  return window['go']['main']['App']['ListAllAccountsGlobal']();
+}
+
 export function ListAutomationHooks(arg1) {
   return window['go']['main']['App']['ListAutomationHooks'](arg1);
 }
@@ -240,6 +268,22 @@ export function ListPayees(arg1) {
 
 export function ListPayeesWithStats(arg1) {
   return window['go']['main']['App']['ListPayeesWithStats'](arg1);
+}
+
+export function ListPortfolioAccountPriorities(arg1) {
+  return window['go']['main']['App']['ListPortfolioAccountPriorities'](arg1);
+}
+
+export function ListPortfolioAssetClasses(arg1) {
+  return window['go']['main']['App']['ListPortfolioAssetClasses'](arg1);
+}
+
+export function ListPortfolioVariables(arg1) {
+  return window['go']['main']['App']['ListPortfolioVariables'](arg1);
+}
+
+export function ListPortfolios() {
+  return window['go']['main']['App']['ListPortfolios']();
 }
 
 export function ListPriceFetchers(arg1) {
@@ -370,6 +414,22 @@ export function SaveInvestmentHolding(arg1) {
   return window['go']['main']['App']['SaveInvestmentHolding'](arg1);
 }
 
+export function SavePortfolio(arg1) {
+  return window['go']['main']['App']['SavePortfolio'](arg1);
+}
+
+export function SavePortfolioAssetClass(arg1) {
+  return window['go']['main']['App']['SavePortfolioAssetClass'](arg1);
+}
+
+export function SavePortfolioEarmark(arg1) {
+  return window['go']['main']['App']['SavePortfolioEarmark'](arg1);
+}
+
+export function SavePortfolioVariable(arg1) {
+  return window['go']['main']['App']['SavePortfolioVariable'](arg1);
+}
+
 export function SavePriceFetcher(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['SavePriceFetcher'](arg1, arg2, arg3, arg4);
 }
@@ -420,6 +480,10 @@ export function SetFXRate(arg1, arg2) {
 
 export function SetOverspendingHandling(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['SetOverspendingHandling'](arg1, arg2, arg3, arg4);
+}
+
+export function SetPortfolioAccountPriorities(arg1) {
+  return window['go']['main']['App']['SetPortfolioAccountPriorities'](arg1);
 }
 
 export function SetSubTransactionFlag(arg1, arg2, arg3) {

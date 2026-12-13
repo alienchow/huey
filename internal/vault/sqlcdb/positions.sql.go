@@ -34,87 +34,6 @@ func (q *Queries) GetNextPositionSortIndex(ctx context.Context, accountID string
 	return column_1, err
 }
 
-const getPositionBalancesByBudget = `-- name: GetPositionBalancesByBudget :many
-SELECT position_id,
-       CAST(COALESCE(SUM(quantity_scaled), 0) AS INTEGER) AS qty_scaled,
-       CAST(COALESCE(SUM(CASE WHEN cleared IN ('Cleared', 'Reconciled') THEN quantity_scaled ELSE 0 END), 0) AS INTEGER) AS cleared_qty_scaled,
-       CAST(COALESCE(SUM(CASE WHEN cleared NOT IN ('Cleared', 'Reconciled') THEN quantity_scaled ELSE 0 END), 0) AS INTEGER) AS uncleared_qty_scaled,
-       CAST(COALESCE(SUM(base_amount_minor), 0) AS INTEGER) AS book_base_minor
-FROM transactions
-WHERE budget_id = ? AND position_id != ''
-GROUP BY position_id
-`
-
-type GetPositionBalancesByBudgetRow struct {
-	PositionID         string
-	QtyScaled          int64
-	ClearedQtyScaled   int64
-	UnclearedQtyScaled int64
-	BookBaseMinor      int64
-}
-
-func (q *Queries) GetPositionBalancesByBudget(ctx context.Context, budgetID string) ([]GetPositionBalancesByBudgetRow, error) {
-	rows, err := q.db.QueryContext(ctx, getPositionBalancesByBudget, budgetID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []GetPositionBalancesByBudgetRow{}
-	for rows.Next() {
-		var i GetPositionBalancesByBudgetRow
-		if err := rows.Scan(
-			&i.PositionID,
-			&i.QtyScaled,
-			&i.ClearedQtyScaled,
-			&i.UnclearedQtyScaled,
-			&i.BookBaseMinor,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const getPositionBalancesByID = `-- name: GetPositionBalancesByID :one
-SELECT CAST(COALESCE(SUM(quantity_scaled), 0) AS INTEGER) AS qty_scaled,
-       CAST(COALESCE(SUM(CASE WHEN cleared IN ('Cleared', 'Reconciled') THEN quantity_scaled ELSE 0 END), 0) AS INTEGER) AS cleared_qty_scaled,
-       CAST(COALESCE(SUM(CASE WHEN cleared NOT IN ('Cleared', 'Reconciled') THEN quantity_scaled ELSE 0 END), 0) AS INTEGER) AS uncleared_qty_scaled,
-       CAST(COALESCE(SUM(base_amount_minor), 0) AS INTEGER) AS book_base_minor
-FROM transactions
-WHERE budget_id = ? AND position_id = ?
-`
-
-type GetPositionBalancesByIDParams struct {
-	BudgetID   string
-	PositionID string
-}
-
-type GetPositionBalancesByIDRow struct {
-	QtyScaled          int64
-	ClearedQtyScaled   int64
-	UnclearedQtyScaled int64
-	BookBaseMinor      int64
-}
-
-func (q *Queries) GetPositionBalancesByID(ctx context.Context, arg GetPositionBalancesByIDParams) (GetPositionBalancesByIDRow, error) {
-	row := q.db.QueryRowContext(ctx, getPositionBalancesByID, arg.BudgetID, arg.PositionID)
-	var i GetPositionBalancesByIDRow
-	err := row.Scan(
-		&i.QtyScaled,
-		&i.ClearedQtyScaled,
-		&i.UnclearedQtyScaled,
-		&i.BookBaseMinor,
-	)
-	return i, err
-}
-
 const getPositionOnBudget = `-- name: GetPositionOnBudget :one
 SELECT on_budget FROM positions WHERE id = ? AND budget_id = ?
 `
@@ -134,8 +53,8 @@ func (q *Queries) GetPositionOnBudget(ctx context.Context, arg GetPositionOnBudg
 const getPositionWithMetaByID = `-- name: GetPositionWithMetaByID :one
 SELECT p.id, p.budget_id, p.account_id, acc.name AS account_name, acc.account_type,
        p.asset_id, ast.code AS asset_code, ast.name AS asset_name, ast.kind AS asset_kind,
-       ast.quote_currency, ast.precision, ast.unit_price_micros, ast.asset_class_id,
-       p.on_budget, p.in_allocation, p.asset_class_override_id, p.hidden, p.sortable_index, p.note
+       ast.quote_currency, ast.precision, ast.unit_price_int, ast.unit_price_scale, ast.asset_class_id,
+       p.on_budget, p.hidden, p.sortable_index, p.note
 FROM positions p
 JOIN accounts acc ON acc.id = p.account_id
 JOIN assets ast ON ast.id = p.asset_id
@@ -148,25 +67,24 @@ type GetPositionWithMetaByIDParams struct {
 }
 
 type GetPositionWithMetaByIDRow struct {
-	ID                   string
-	BudgetID             string
-	AccountID            string
-	AccountName          string
-	AccountType          string
-	AssetID              string
-	AssetCode            string
-	AssetName            string
-	AssetKind            string
-	QuoteCurrency        string
-	Precision            int64
-	UnitPriceMicros      int64
-	AssetClassID         string
-	OnBudget             int64
-	InAllocation         int64
-	AssetClassOverrideID string
-	Hidden               int64
-	SortableIndex        int64
-	Note                 string
+	ID             string
+	BudgetID       string
+	AccountID      string
+	AccountName    string
+	AccountType    string
+	AssetID        string
+	AssetCode      string
+	AssetName      string
+	AssetKind      string
+	QuoteCurrency  string
+	Precision      int64
+	UnitPriceInt   string
+	UnitPriceScale int64
+	AssetClassID   string
+	OnBudget       int64
+	Hidden         int64
+	SortableIndex  int64
+	Note           string
 }
 
 func (q *Queries) GetPositionWithMetaByID(ctx context.Context, arg GetPositionWithMetaByIDParams) (GetPositionWithMetaByIDRow, error) {
@@ -184,11 +102,10 @@ func (q *Queries) GetPositionWithMetaByID(ctx context.Context, arg GetPositionWi
 		&i.AssetKind,
 		&i.QuoteCurrency,
 		&i.Precision,
-		&i.UnitPriceMicros,
+		&i.UnitPriceInt,
+		&i.UnitPriceScale,
 		&i.AssetClassID,
 		&i.OnBudget,
-		&i.InAllocation,
-		&i.AssetClassOverrideID,
 		&i.Hidden,
 		&i.SortableIndex,
 		&i.Note,
@@ -198,21 +115,19 @@ func (q *Queries) GetPositionWithMetaByID(ctx context.Context, arg GetPositionWi
 
 const insertPosition = `-- name: InsertPosition :exec
 INSERT INTO positions (
-    id, budget_id, account_id, asset_id, on_budget, in_allocation,
-    asset_class_override_id, hidden, sortable_index, note
-) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+    id, budget_id, account_id, asset_id, on_budget,
+    hidden, sortable_index, note
+) VALUES (?, ?, ?, ?, ?, 0, ?, ?)
 `
 
 type InsertPositionParams struct {
-	ID                   string
-	BudgetID             string
-	AccountID            string
-	AssetID              string
-	OnBudget             int64
-	InAllocation         int64
-	AssetClassOverrideID string
-	SortableIndex        int64
-	Note                 string
+	ID            string
+	BudgetID      string
+	AccountID     string
+	AssetID       string
+	OnBudget      int64
+	SortableIndex int64
+	Note          string
 }
 
 func (q *Queries) InsertPosition(ctx context.Context, arg InsertPositionParams) error {
@@ -222,8 +137,6 @@ func (q *Queries) InsertPosition(ctx context.Context, arg InsertPositionParams) 
 		arg.AccountID,
 		arg.AssetID,
 		arg.OnBudget,
-		arg.InAllocation,
-		arg.AssetClassOverrideID,
 		arg.SortableIndex,
 		arg.Note,
 	)
@@ -271,11 +184,104 @@ func (q *Queries) ListAccountPositionCodes(ctx context.Context, arg ListAccountP
 	return items, nil
 }
 
+const listPositionTxRowsByBudget = `-- name: ListPositionTxRowsByBudget :many
+SELECT position_id, cleared, quantity_int, quantity_scale, base_amount_int, base_amount_scale
+FROM transactions
+WHERE budget_id = ? AND position_id != ''
+`
+
+type ListPositionTxRowsByBudgetRow struct {
+	PositionID      string
+	Cleared         string
+	QuantityInt     string
+	QuantityScale   int64
+	BaseAmountInt   string
+	BaseAmountScale int64
+}
+
+func (q *Queries) ListPositionTxRowsByBudget(ctx context.Context, budgetID string) ([]ListPositionTxRowsByBudgetRow, error) {
+	rows, err := q.db.QueryContext(ctx, listPositionTxRowsByBudget, budgetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPositionTxRowsByBudgetRow{}
+	for rows.Next() {
+		var i ListPositionTxRowsByBudgetRow
+		if err := rows.Scan(
+			&i.PositionID,
+			&i.Cleared,
+			&i.QuantityInt,
+			&i.QuantityScale,
+			&i.BaseAmountInt,
+			&i.BaseAmountScale,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPositionTxRowsByID = `-- name: ListPositionTxRowsByID :many
+SELECT cleared, quantity_int, quantity_scale, base_amount_int, base_amount_scale
+FROM transactions
+WHERE budget_id = ? AND position_id = ?
+`
+
+type ListPositionTxRowsByIDParams struct {
+	BudgetID   string
+	PositionID string
+}
+
+type ListPositionTxRowsByIDRow struct {
+	Cleared         string
+	QuantityInt     string
+	QuantityScale   int64
+	BaseAmountInt   string
+	BaseAmountScale int64
+}
+
+func (q *Queries) ListPositionTxRowsByID(ctx context.Context, arg ListPositionTxRowsByIDParams) ([]ListPositionTxRowsByIDRow, error) {
+	rows, err := q.db.QueryContext(ctx, listPositionTxRowsByID, arg.BudgetID, arg.PositionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPositionTxRowsByIDRow{}
+	for rows.Next() {
+		var i ListPositionTxRowsByIDRow
+		if err := rows.Scan(
+			&i.Cleared,
+			&i.QuantityInt,
+			&i.QuantityScale,
+			&i.BaseAmountInt,
+			&i.BaseAmountScale,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPositionsWithMetaByBudget = `-- name: ListPositionsWithMetaByBudget :many
 SELECT p.id, p.budget_id, p.account_id, acc.name AS account_name, acc.account_type,
        p.asset_id, ast.code AS asset_code, ast.name AS asset_name, ast.kind AS asset_kind,
-       ast.quote_currency, ast.precision, ast.unit_price_micros, ast.asset_class_id,
-       p.on_budget, p.in_allocation, p.asset_class_override_id, p.hidden, p.sortable_index, p.note
+       ast.quote_currency, ast.precision, ast.unit_price_int, ast.unit_price_scale, ast.asset_class_id,
+       p.on_budget, p.hidden, p.sortable_index, p.note
 FROM positions p
 JOIN accounts acc ON acc.id = p.account_id
 JOIN assets ast ON ast.id = p.asset_id
@@ -285,25 +291,24 @@ ORDER BY acc.sortable_index ASC, lower(acc.name) ASC,
 `
 
 type ListPositionsWithMetaByBudgetRow struct {
-	ID                   string
-	BudgetID             string
-	AccountID            string
-	AccountName          string
-	AccountType          string
-	AssetID              string
-	AssetCode            string
-	AssetName            string
-	AssetKind            string
-	QuoteCurrency        string
-	Precision            int64
-	UnitPriceMicros      int64
-	AssetClassID         string
-	OnBudget             int64
-	InAllocation         int64
-	AssetClassOverrideID string
-	Hidden               int64
-	SortableIndex        int64
-	Note                 string
+	ID             string
+	BudgetID       string
+	AccountID      string
+	AccountName    string
+	AccountType    string
+	AssetID        string
+	AssetCode      string
+	AssetName      string
+	AssetKind      string
+	QuoteCurrency  string
+	Precision      int64
+	UnitPriceInt   string
+	UnitPriceScale int64
+	AssetClassID   string
+	OnBudget       int64
+	Hidden         int64
+	SortableIndex  int64
+	Note           string
 }
 
 func (q *Queries) ListPositionsWithMetaByBudget(ctx context.Context, budgetID string) ([]ListPositionsWithMetaByBudgetRow, error) {
@@ -327,11 +332,10 @@ func (q *Queries) ListPositionsWithMetaByBudget(ctx context.Context, budgetID st
 			&i.AssetKind,
 			&i.QuoteCurrency,
 			&i.Precision,
-			&i.UnitPriceMicros,
+			&i.UnitPriceInt,
+			&i.UnitPriceScale,
 			&i.AssetClassID,
 			&i.OnBudget,
-			&i.InAllocation,
-			&i.AssetClassOverrideID,
 			&i.Hidden,
 			&i.SortableIndex,
 			&i.Note,

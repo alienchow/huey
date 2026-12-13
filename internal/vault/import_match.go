@@ -650,12 +650,13 @@ func (v *Vault) ListPendingImportMatches(budgetID string) ([]Transaction, error)
 		SELECT
 			t.id, t.budget_id, t.account_id, a.name, COALESCE(ast.quote_currency, ''),
 			t.position_id, COALESCE(ast.id, ''), COALESCE(ast.code, ''), COALESCE(ast.kind, 'cash'), COALESCE(ast.precision, 2),
-			t.date, t.amount, t.amount_minor, t.decimal_places, t.quantity_scaled, t.unit_price_micros,
-			t.base_amount_minor, t.base_decimal_places,
+			t.date, t.amount_int, t.amount_scale, t.quantity_int, t.quantity_scale, t.unit_price_int, t.unit_price_scale,
+			t.base_amount_int, t.base_amount_scale,
 			t.payee_id, COALESCE(p.name, ''),
 			t.category_id, COALESCE(c.name, ''), COALESCE(mc.name, ''),
 			t.memo, t.cleared, t.flag, t.transfer_account_id, t.transfer_position_id, t.transfer_transaction_id,
-			COALESCE(tast.quote_currency, ''), t.exchange_rate, t.fx_rate, COALESCE(tt.amount, st_link.amount, 0),
+			COALESCE(tast.quote_currency, ''), t.exchange_rate_int, t.exchange_rate_scale, t.fx_rate_int, t.fx_rate_scale,
+			COALESCE(tt.amount_int, st_link.amount_int, '0'), COALESCE(tt.amount_scale, st_link.amount_scale, 2),
 			t.matched_tx_id
 		FROM transactions t
 		JOIN accounts a ON a.id = t.account_id
@@ -679,19 +680,37 @@ func (v *Vault) ListPendingImportMatches(budgetID string) ([]Transaction, error)
 	out := make([]Transaction, 0)
 	for rows.Next() {
 		var t Transaction
+		var amtInt, qtyInt, priceInt, baseInt, exInt, fxInt, trAmtInt string
+		var qtyScale, priceScale, exScale, fxScale, trAmtScale int
 		if err := rows.Scan(
 			&t.ID, &t.BudgetID, &t.AccountID, &t.AccountName, &t.AccountCurrency,
 			&t.PositionID, &t.AssetID, &t.AssetCode, &t.AssetKind, &t.AssetPrecision,
-			&t.Date, &t.Amount, &t.AmountMinor, &t.DecimalPlaces, &t.QuantityScaled, &t.UnitPriceMicros,
-			&t.BaseAmountMinor, &t.BaseDecimalPlaces,
+			&t.Date, &amtInt, &t.DecimalPlaces, &qtyInt, &qtyScale, &priceInt, &priceScale,
+			&baseInt, &t.BaseDecimalPlaces,
 			&t.PayeeID, &t.PayeeName,
 			&t.CategoryID, &t.CategoryName, &t.MasterCatName,
 			&t.Memo, &t.Cleared, &t.Flag, &t.TransferAccountID, &t.TransferPositionID, &t.TransferTxID,
-			&t.TransferCurrency, &t.ExchangeRate, &t.FXRate, &t.TransferAmount,
+			&t.TransferCurrency, &exInt, &exScale, &fxInt, &fxScale, &trAmtInt, &trAmtScale,
 			&t.MatchedTxID,
 		); err != nil {
 			return nil, err
 		}
+		amtDec := MustDecimalFromDB(amtInt, t.DecimalPlaces)
+		qtyDec := MustDecimalFromDB(qtyInt, qtyScale)
+		priceDec := MustDecimalFromDB(priceInt, priceScale)
+		baseDec := MustDecimalFromDB(baseInt, t.BaseDecimalPlaces)
+		t.AmountMinor = amtDec.Int64AtScale(t.DecimalPlaces)
+		t.Amount = MinorToMilli(t.AmountMinor, t.DecimalPlaces)
+		t.AmountDecimal = amtDec.String()
+		t.QuantityScaled = qtyDec.Int64AtScale(t.AssetPrecision)
+		t.QuantityDecimal = qtyDec.TrimString()
+		t.UnitPriceMicros = priceDec.Int64AtScale(6)
+		t.UnitPriceDecimal = priceDec.TrimString()
+		t.BaseAmountMinor = baseDec.Int64AtScale(t.BaseDecimalPlaces)
+		t.BaseAmountDecimal = baseDec.String()
+		t.ExchangeRate = MustDecimalFromDB(exInt, exScale).Float64()
+		t.FXRate = MustDecimalFromDB(fxInt, fxScale).Float64()
+		t.TransferAmount = MinorToMilli(MustDecimalFromDB(trAmtInt, trAmtScale).Int64AtScale(trAmtScale), trAmtScale)
 		out = append(out, t)
 	}
 	return out, rows.Err()

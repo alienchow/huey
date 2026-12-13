@@ -181,7 +181,8 @@ Commands:
   categories                list | create | merge | move | reorder-master | hide | set-savings
   budget                    show | set | set-autofill | auto | zero-out | rename
   report (reports)          Analytics report (--period 6m|12m|24m|all|YYYY-MM..YYYY-MM)
-  allocation                show | link-category | set-holding | delete-holding | set-targets | set-account-mode | refresh-prices
+  allocation                show | set-holding | delete-holding | set-targets | refresh-prices
+  portfolio (portfolios)    list | create | update | delete | vars | set-var | delete-var | classes | save-class | delete-class | earmark | delete-earmark | priorities | set-priorities | assets | evaluate | rebalance
   fx                        list | refresh | set | set-base | add | remove
 
 All amounts use decimal major units (e.g. -45.50, 1200.00, 142.50).
@@ -314,12 +315,29 @@ Supported types:
 	case "allocation":
 		_, _ = fmt.Fprint(w, `Usage:
   huey-cli allocation show [--new-cash <decimal>]
-  huey-cli allocation link-category --category <id|name> [--asset-class <id|name|none>]
-  huey-cli allocation set-holding [--id <id>] [--account <id|name>] --name <name> [--ticker <sym>] --asset-class <id|name> [--currency <CCY>] [--units <float>] [--unit-price <decimal, up to 6dp>] [--value <decimal>] [--mode manual|live_ticker|price_plugin|account_balance|category_available] [--plugin <id|name>] [--params <json>] [--category <id|name>] [--sync-balance] [--notes <text>]
-  huey-cli allocation set-account-mode --account <id|name> --mode holdings_valued|ledger_remainder
+  huey-cli allocation set-holding [--id <id>] [--account <id|name>] --name <name> [--ticker <sym>] --asset-class <id|name> [--currency <CCY>] [--units <float>] [--unit-price <decimal, up to 6dp>] [--value <decimal>] [--mode manual|live_ticker|price_plugin|account_balance] [--plugin <id|name>] [--params <json>] [--sync-balance] [--notes <text>]
   huey-cli allocation refresh-prices [--holding <id>] [--dry-run]
   huey-cli allocation delete-holding --id <holdingID>
-  huey-cli allocation set-targets [--age <int>] [--rule custom|formula|110-age|100-age|120-age] [--target <class=pct>]... [--formula <class=expr>]...
+  huey-cli allocation set-targets [--age <int>] [--rule custom|formula] [--target <class=pct>]... [--formula <class=expr>]...
+`)
+	case "portfolio", "portfolios":
+		_, _ = fmt.Fprint(w, `Usage:
+  huey-cli portfolio list
+  huey-cli portfolio create --name <name> [--base-currency <CCY>]
+  huey-cli portfolio update --id <id|name> [--name <name>] [--base-currency <CCY>]
+  huey-cli portfolio delete --id <id|name>
+  huey-cli portfolio vars --portfolio <id|name>
+  huey-cli portfolio set-var --portfolio <id|name> [--id <id>] --name <var> --value <decimal>
+  huey-cli portfolio delete-var --portfolio <id|name> --id <id>
+  huey-cli portfolio classes --portfolio <id|name>
+  huey-cli portfolio save-class --portfolio <id|name> [--id <id>] --name <name> [--color <hex>] [--kind variable|fixed] [--formula <expr>]
+  huey-cli portfolio delete-class --portfolio <id|name> --id <id>
+  huey-cli portfolio earmark [save] --portfolio <id|name> [--id <id>] --class <id|name> --asset <CODE> [--account <accountID>] --mode percent|fixed_units|fixed_value --amount <decimal> [--currency <CCY>] [--formula <expr>]
+  huey-cli portfolio delete-earmark --portfolio <id|name> --id <id>
+  huey-cli portfolio priorities --portfolio <id|name>
+  huey-cli portfolio set-priorities --portfolio <id|name> --class <id|name> [--asset <CODE>] --accounts <id1,id2,...>
+  huey-cli portfolio assets [--base-currency <CCY>]
+  huey-cli portfolio evaluate|rebalance --portfolio <id|name> [--new-cash <decimal>]
 `)
 	case "fx":
 		_, _ = fmt.Fprint(w, `Usage:
@@ -436,6 +454,24 @@ func dispatch(opts globalOpts, cmd string, args []string, stdin io.Reader) (any,
 		return cmdVault(opts, args, stdin)
 	case "import":
 		return cmdImport(opts, args, stdin)
+	case "portfolio", "portfolios", "backup", "backups":
+		vp, err := resolveVaultPath(opts.vaultPath)
+		if err != nil {
+			return nil, err
+		}
+		pass, err := resolvePassphrase(opts, stdin)
+		if err != nil {
+			return nil, err
+		}
+		v, err := vault.Open(vp, pass)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = v.Close() }()
+		if cmd == "backup" || cmd == "backups" {
+			return cmdBackup(v, args)
+		}
+		return cmdPortfolio(v, args)
 	}
 
 	stdinUsed := ((cmd == "transactions" || cmd == "tx") && len(args) >= 2 && strings.ToLower(args[0]) == "import-json" && args[1] == "-") ||
@@ -478,6 +514,8 @@ func dispatchWithVault(v *vault.Vault, bud *vault.Budget, cmd string, args []str
 		return cmdBudget(v, bud, args)
 	case "allocation":
 		return cmdAllocation(v, bud, args)
+	case "portfolio", "portfolios":
+		return cmdPortfolio(v, args)
 	case "parsers":
 		return cmdParsers(v, bud, args, stdin)
 	case "fx":

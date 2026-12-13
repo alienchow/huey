@@ -327,19 +327,32 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
     await expect(page.getByTestId('splash-screen')).toBeVisible();
   });
 
-  test('Asset Allocation remembers active tab and updates New Cash client-side with zero RPCs', async ({ page }) => {
+  test('Asset Allocation remembers active tab and evaluates multi-portfolio targets & New Cash cleanly', async ({ page }) => {
     const vaultPath = path.join(tmpDir, 'alloc-perf-e2e.huey.db');
     await rpc(baseUrl, 'CreateVault', vaultPath, 'e2e-pass-2026');
     const budget = await rpc(baseUrl, 'CreateBudget', 'Alloc Perf E2E', 'USD', true);
     const acc = await rpc(baseUrl, 'CreateAccount', budget.id, 'Brokerage', 'InvestmentAccount', 'USD', false, 0);
-    const initAlloc = await rpc(baseUrl, 'GetAssetAllocation', budget.id, 0);
-    const eqClass = initAlloc.classes.find((c) => c.name === 'Global Equities');
+    const port = await rpc(baseUrl, 'SavePortfolio', { name: 'Core Portfolio', baseCurrency: 'USD' });
+    const eqClass = await rpc(baseUrl, 'SavePortfolioAssetClass', {
+      portfolioId: port.id,
+      name: 'Global Equities',
+      color: '#18181B',
+      assetKind: 'variable',
+      targetFormula: '60',
+    });
+    await rpc(baseUrl, 'SavePortfolioAssetClass', {
+      portfolioId: port.id,
+      name: 'Bonds',
+      color: '#2563EB',
+      assetKind: 'fixed',
+      targetFormula: '',
+    });
 
-    // First verify empty-portfolio (total === 0) Target Preview bar, caption, legend, and "+ New Class" in holding form
+    // First verify empty-portfolio (total === 0) Target Preview bar, caption, legend
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
-    await page.getByTestId('nav-reports').click();
-    await expect(page.getByTestId('reports-tab-allocation')).toBeVisible();
-    await page.getByTestId('reports-tab-allocation').click();
+    await page.getByTestId('nav-assets').click();
+    await expect(page.getByTestId('assets-tab-allocation')).toBeVisible();
+    await page.getByTestId('assets-tab-allocation').click();
     await expect(page.getByTestId('allocation-view')).toBeVisible();
 
     await expect(page.getByTestId('alloc-stacked-svg')).toHaveAttribute('preserveAspectRatio', 'none');
@@ -347,13 +360,39 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
     await expect(page.getByTestId('alloc-bar-legend')).toBeVisible();
     await expect(page.getByTestId('alloc-bar-legend')).toContainText('Global Equities');
 
-    // Verify "+ New Class" button inside inline holding form
-    await page.getByTestId(`alloc-add-holding-${acc.id}`).click();
-    await expect(page.getByTestId('holding-new-class-btn')).toBeVisible();
-    await page.getByTestId('holding-cancel-btn').click();
+    // Seed VT security position + earmark and reload into Asset Allocation (remembered tab)
+    const vtAsset = await rpc(baseUrl, 'SaveAsset', {
+      budgetId: budget.id,
+      code: 'VT',
+      name: 'VT ETF',
+      kind: 'security',
+      quoteCurrency: 'USD',
+      precision: 4,
+      unitPriceMicros: 100_000_000,
+    });
+    const vtPos = await rpc(baseUrl, 'CreatePosition', {
+      budgetId: budget.id,
+      accountId: acc.id,
+      assetId: vtAsset.id,
+      onBudget: false,
+      inAllocation: true,
+    });
+    await rpc(baseUrl, 'ReconcilePosition', {
+      budgetId: budget.id,
+      positionId: vtPos.id,
+      statementDate: '2026-01-15',
+      statementQuantityScaled: 1_000_000, // 100 units = $10,000
+      createAdjustmentIfDiff: true,
+      memo: 'Seed VT',
+    });
+    await rpc(baseUrl, 'SavePortfolioEarmark', {
+      portfolioId: port.id,
+      assetClassId: eqClass.id,
+      assetCode: 'VT',
+      mode: 'percent',
+      amountDecimal: '100',
+    });
 
-    // Seed holding and reload into Asset Allocation (remembered tab)
-    await rpc(baseUrl, 'SaveInvestmentHolding', budget.id, '', acc.id, 'VT ETF', 'VT', eqClass.id, 'USD', 10000_00, false, '', 0, 0);
     await page.reload({ waitUntil: 'networkidle' });
     await expect(page.getByTestId('allocation-view')).toBeVisible();
 
@@ -361,16 +400,15 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
     await expect(page.getByTestId('alloc-stacked-svg')).toHaveAttribute('preserveAspectRatio', 'none');
     await expect(page.getByTestId('alloc-bar-legend')).toContainText('Global Equities');
 
-    // Create, edit, and delete a custom asset class via Card 02 "+ Add Asset Class" button
+    // Create and delete a custom asset class via "+ Add Asset Class" button
     await page.getByTestId('alloc-add-class-btn').click();
-    await expect(page.getByTestId('asset-class-modal')).toBeVisible();
-    await page.getByTestId('asset-class-name-input').fill('Custom Gold');
-    await page.getByTestId('asset-class-target-input').fill('5');
-    await page.getByTestId('asset-class-submit-btn').click();
-    await expect(page.getByTestId('asset-class-modal')).toHaveCount(0);
+    await expect(page.getByTestId('alloc-class-modal')).toBeVisible();
+    await page.getByTestId('class-name-input').fill('Custom Gold');
+    await page.getByTestId('class-formula-input').fill('5');
+    await page.getByTestId('class-save-btn').click();
+    await expect(page.getByTestId('alloc-class-modal')).toHaveCount(0);
     const customRow = page.locator('.alloc-class-row', { hasText: 'Custom Gold' });
     await expect(customRow).toBeVisible();
-    // Edit & Delete buttons must be visible at rest (no hover required) with "Del" label
     await expect(customRow.locator('[data-edit-class]')).toBeVisible();
     await expect(customRow.locator('[data-delete-class]')).toBeVisible();
     await expect(customRow.locator('[data-delete-class]')).toHaveText('Del');
@@ -378,29 +416,30 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
     await page.getByTestId('confirm-ok-btn').click();
     await expect(customRow).toHaveCount(0);
 
-    // Count GetAssetAllocation RPCs while typing into New Cash input -> must be 0!
-    let allocRpcCount = 0;
-    page.on('request', (req) => {
-      if (req.url().includes('/api/GetAssetAllocation')) allocRpcCount += 1;
-    });
-
+    // Validate New Cash input and rebalancing plan update
     const cashInput = page.locator('#alloc-new-cash-input');
     await expect(cashInput).toBeVisible();
-    await cashInput.fill('99999999999999999999');
+    await cashInput.fill('abc');
     await expect(cashInput).toHaveClass(/input-invalid/);
     await cashInput.fill('2000');
     await expect(cashInput).not.toHaveClass(/input-invalid/);
-    await expect(page.getByTestId('allocation-view')).toContainText('INVEST CASH');
-    expect(allocRpcCount).toBe(0);
+    await expect(page.getByTestId('alloc-rebalance-plan')).toContainText('2,000.00');
 
-    // Reload: Analytics must remember the Asset Allocation tab directly (zero GetReport RPC!)
-    let reportRpcAfterReload = 0;
+    // Reload: Assets view must remember the Asset Allocation tab directly (zero Assets-tab-only or Analytics RPCs!)
+    let unexpectedRpcAfterReload = 0;
     page.on('request', (req) => {
-      if (req.url().includes('/api/GetReport')) reportRpcAfterReload += 1;
+      const url = req.url();
+      if (
+        url.includes('/api/GetAssetAllocation') ||
+        url.includes('/api/ListPriceFetchers') ||
+        url.includes('/api/GetReport')
+      ) {
+        unexpectedRpcAfterReload += 1;
+      }
     });
     await page.reload({ waitUntil: 'networkidle' });
     await expect(page.getByTestId('allocation-view')).toBeVisible();
-    expect(reportRpcAfterReload).toBe(0);
+    expect(unexpectedRpcAfterReload).toBe(0);
   });
 
   test('Analytics anchored toggle, Timeframe Picker, and Supercharged Transactions Search', async ({ page }) => {
@@ -449,26 +488,15 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
 
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
 
-    // 1. Analytics: defaults to All Dates, anchored far-right toggle never jumps horizontally when switching tabs
+    // 1. Analytics: defaults to All Dates, no Asset Allocation tab (moved to Assets), and preset persists
     await page.evaluate(() => localStorage.removeItem('huey_reports_period'));
     await page.getByTestId('nav-reports').click();
     await expect(page.getByTestId('reports-kpi-strip')).toBeVisible();
     await expect(page.getByTestId('reports-timeframe-trigger')).toBeVisible();
     await expect(page.getByTestId('reports-timeframe-trigger')).toContainText('All Dates');
-    const tabBar = page.getByTestId('reports-tab-bar');
-    const cashflowTabBox = await tabBar.boundingBox();
-    const tfBox = await page.getByTestId('reports-timeframe-trigger').boundingBox();
-    expect(tfBox.x).toBeLessThan(cashflowTabBox.x);
+    await expect(page.locator('[data-testid="reports-tab-allocation"]')).toHaveCount(0);
 
-    await page.getByTestId('reports-tab-allocation').click();
-    await expect(page.getByTestId('allocation-view')).toBeVisible();
-    await expect(page.getByTestId('reports-timeframe-trigger')).toHaveCount(0);
-    const allocTabBox = await tabBar.boundingBox();
-    expect(Math.abs(allocTabBox.x - cashflowTabBox.x)).toBeLessThanOrEqual(1.5);
-
-    // Switch back to Cash Flow & verify preset (Latest 6 Months) persists across view switch & reload
-    await page.getByTestId('reports-tab-cashflow').click();
-    await expect(page.getByTestId('reports-timeframe-trigger')).toBeVisible();
+    // Verify preset (Latest 6 Months) persists across view switch & reload
     await page.getByTestId('reports-timeframe-trigger').click();
     await expect(page.getByTestId('reports-tf-popover')).toBeVisible();
     await page.getByTestId('reports-tf-preset-last_6m').click();
@@ -830,27 +858,47 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
     await page.getByTestId('pf-save-btn').click();
     await expect(page.getByTestId('price-fetchers-list-card')).toContainText('JSON API Price');
 
-    // 2. Asset Allocation: Price Plugin holding + Refresh Prices -> Real-Time Net Worth & Sidebar MV
-    await page.getByTestId('nav-reports').click();
-    await page.getByTestId('reports-tab-allocation').click();
-    await expect(page.getByTestId('allocation-view')).toBeVisible();
+    // 2. Price Plugin Asset + Refresh Prices -> Real-Time Net Worth & Sidebar MV
+    const fetchers = await rpc(baseUrl, 'ListPriceFetchers', budget.id);
+    const pluginId = fetchers[0].id;
+    const vtiAsset = await rpc(baseUrl, 'SaveAsset', {
+      budgetId: budget.id,
+      code: 'VTI',
+      name: 'Index Fund A',
+      kind: 'security',
+      ticker: 'VTI',
+      quoteCurrency: 'USD',
+      precision: 4,
+      valuationMode: 'price_plugin',
+      pricePluginId: pluginId,
+    });
+    const vtiPos = await rpc(baseUrl, 'CreatePosition', {
+      budgetId: budget.id,
+      accountId: brokerage.id,
+      assetId: vtiAsset.id,
+      onBudget: false,
+      inAllocation: true,
+    });
+    await rpc(baseUrl, 'ReconcilePosition', {
+      budgetId: budget.id,
+      positionId: vtiPos.id,
+      statementDate: `${ym}-01`,
+      statementQuantityScaled: 1_000_000, // 100 units
+      createAdjustmentIfDiff: true,
+      memo: 'Seed VTI',
+    });
 
-    await page.getByTestId(`alloc-add-holding-${brokerage.id}`).click();
-    await expect(page.getByTestId('alloc-holding-form')).toBeVisible();
-    await page.getByTestId('holding-valuation-mode').selectOption('price_plugin');
-    await page.getByTestId('holding-name-input').fill('Index Fund A');
-    await page.getByTestId('holding-ticker-input').fill('VTI');
-    await page.getByTestId('holding-units-input').fill('100');
-    await page.getByTestId('holding-save-btn').click();
-    await expect(page.getByTestId('alloc-holding-form')).toHaveCount(0);
-    await expect(page.getByTestId('allocation-view')).toContainText('Index Fund A');
+    await page.getByTestId('nav-assets').click();
+    await page.getByTestId('assets-tab-allocation').click();
+    await expect(page.getByTestId('allocation-view')).toBeVisible();
 
     // Refresh Prices -> 100 * 123.4567 = $12,345.67
     await page.getByTestId('alloc-refresh-prices-btn').click();
-    await expect(page.getByTestId(`alloc-account-card-${brokerage.id}`)).toContainText('123.4567');
-    await expect(page.getByTestId(`alloc-account-card-${brokerage.id}`)).toContainText('12,345.67');
+    await expect(page.getByTestId('alloc-agg-row-VTI')).toContainText('123.4567');
+    await expect(page.getByTestId('alloc-agg-row-VTI')).toContainText('12,345.67');
 
     // Sidebar displays Market Value (MV) for multi-position off-budget account ($10,000 cash + $12,345.67 VTI = $22,345.67)
+    await page.reload({ waitUntil: 'networkidle' });
     const sidebarAcc = page.getByTestId(`sidebar-account-${brokerage.id}`);
     await expect(sidebarAcc).toContainText('MV');
     await expect(sidebarAcc).toContainText('22,345.67');
@@ -859,21 +907,6 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
     await sidebarAcc.click();
     await expect(page.getByTestId('accounts-view')).toBeVisible();
     await expect(page.getByTestId('register-market-value-badge')).toContainText('22,345.67');
-
-    // 3. Back to Asset Allocation: Budget Category -> Cash Reserves + Per-Account Mode Toggle
-    await page.getByTestId('nav-reports').click();
-    await expect(page.getByTestId('allocation-view')).toBeVisible();
-    await page.getByTestId('alloc-add-cat-cash-btn').click();
-    await expect(page.getByTestId('alloc-holding-form')).toBeVisible();
-    await page.getByTestId('holding-category-select').selectOption(groceries.id);
-    await page.getByTestId('holding-save-btn').click();
-    await expect(page.getByTestId('alloc-holding-form')).toHaveCount(0);
-    await expect(page.getByTestId('alloc-unlinked-card')).toBeVisible();
-    await expect(page.getByTestId('alloc-unlinked-card')).toContainText('500.00');
-
-    // Toggle account mode to Ledger Remainder -> Cash
-    await page.getByTestId(`alloc-account-mode-${brokerage.id}`).selectOption('ledger_remainder');
-    await expect(page.getByTestId(`alloc-account-mode-${brokerage.id}`)).toHaveValue('ledger_remainder');
   });
 
   test('Settings Backups card creates snapshot, mutates state, restores snapshot, and verifies state reverted', async ({ page }) => {
@@ -2377,19 +2410,10 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
     await expect(page.getByTestId('assets-group-cash')).toHaveCount(0);
     await page.getByTestId('assets-type-filter').selectOption('all');
 
-    // 7. Analytics -> Allocation: toggle in_allocation & link budget category to asset class (never duplicate warnings)
-    await page.getByTestId('nav-reports').click();
-    await page.getByTestId('reports-tab-allocation').click();
-    await expect(page.getByTestId('alloc-positions-card')).toBeVisible();
-    await page.getByTestId(`alloc-pos-toggle-${vwraPos.id}`).uncheck();
-    await expect(page.getByTestId('alloc-positions-card')).toContainText('1 OF 3 IN ALLOCATION');
-    await page.getByTestId(`alloc-pos-toggle-${vwraPos.id}`).check();
-    await expect(page.getByTestId('alloc-positions-card')).toContainText('2 OF 3 IN ALLOCATION');
-    await page.getByTestId('alloc-link-cat-select').selectOption(firstCat.id);
-    await page.getByTestId('alloc-link-class-select').selectOption(eqClass.id);
-    await page.getByTestId('alloc-link-cat-btn').click();
-    await expect(page.getByTestId(`alloc-linked-cat-${firstCat.id}`)).toBeVisible();
-    expect(await page.getByTestId('alloc-warnings-banner').count()).toBeLessThanOrEqual(1);
+    // 7. Assets -> Allocation: verify aggregated VWRA asset appears in multi-portfolio allocation view
+    await page.getByTestId('assets-tab-allocation').click();
+    await expect(page.getByTestId('alloc-aggregated-assets-card')).toBeVisible();
+    await expect(page.getByTestId('alloc-agg-row-VWRA')).toBeVisible();
 
     // Restore default sidebar grouping for clean state
     await page.getByTestId('sidebar-group-select').selectOption('account');
@@ -2710,9 +2734,45 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
     await rpc(baseUrl, 'CreateVault', vaultPath, 'e2e-pass-2026');
     const budget = await rpc(baseUrl, 'CreateBudget', 'Alloc 5-Theme E2E', 'USD', true);
     const acc = await rpc(baseUrl, 'CreateAccount', budget.id, 'Brokerage', 'InvestmentAccount', 'USD', false, 0);
-    const initAlloc = await rpc(baseUrl, 'GetAssetAllocation', budget.id, 0);
-    const eqClass = initAlloc.classes.find((c) => c.name === 'Global Equities') || initAlloc.classes[0];
-    await rpc(baseUrl, 'SaveInvestmentHolding', budget.id, '', acc.id, 'VT ETF', 'VT', eqClass.id, 'USD', 25000_00, false, '', 0, 0);
+    const port = await rpc(baseUrl, 'SavePortfolio', { name: 'Theme Portfolio', baseCurrency: 'USD' });
+    const eqClass = await rpc(baseUrl, 'SavePortfolioAssetClass', {
+      portfolioId: port.id,
+      name: 'Global Equities',
+      color: '#18181B',
+      assetKind: 'variable',
+      targetFormula: '100',
+    });
+    const vtAsset = await rpc(baseUrl, 'SaveAsset', {
+      budgetId: budget.id,
+      code: 'VT',
+      name: 'VT ETF',
+      kind: 'security',
+      quoteCurrency: 'USD',
+      precision: 4,
+      unitPriceMicros: 250_000_000,
+    });
+    const vtPos = await rpc(baseUrl, 'CreatePosition', {
+      budgetId: budget.id,
+      accountId: acc.id,
+      assetId: vtAsset.id,
+      onBudget: false,
+      inAllocation: true,
+    });
+    await rpc(baseUrl, 'ReconcilePosition', {
+      budgetId: budget.id,
+      positionId: vtPos.id,
+      statementDate: '2026-01-15',
+      statementQuantityScaled: 1_000_000, // 100 units = $25,000
+      createAdjustmentIfDiff: true,
+      memo: 'Seed VT',
+    });
+    await rpc(baseUrl, 'SavePortfolioEarmark', {
+      portfolioId: port.id,
+      assetClassId: eqClass.id,
+      assetCode: 'VT',
+      mode: 'percent',
+      amountDecimal: '100',
+    });
 
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
     await expect(page.getByTestId('app-shell')).toBeVisible();
@@ -2722,7 +2782,7 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
       { id: 'classic', palette0: '#1f5f8b' },
       { id: 'midnight', palette0: '#60a5fa' },
       { id: 'forest', palette0: '#1d4d38' },
-      { id: 'silicon_valley', palette0: '#1a73e8' },
+      { id: 'silicon_valley', palette0: '#202124' },
     ];
 
     const seenBarFills = new Set();
@@ -2733,8 +2793,8 @@ test.describe('Autofill Modes (Target / Recurring / Avg) & Open-in-Register E2E'
       await page.getByTestId(`theme-card-${theme.id}`).click();
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme.id);
 
-      await page.getByTestId('nav-reports').click();
-      await page.getByTestId('reports-tab-allocation').click();
+      await page.getByTestId('nav-assets').click();
+      await page.getByTestId('assets-tab-allocation').click();
       await expect(page.getByTestId('allocation-view')).toBeVisible();
       await expect(page.getByTestId('alloc-stacked-svg')).toBeVisible();
 

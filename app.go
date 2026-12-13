@@ -1500,6 +1500,154 @@ func (a *App) SetCategoryAllocationAssetClass(budgetID, categoryID, assetClassID
 	return v.SetCategoryAllocationAssetClass(budgetID, categoryID, assetClassID)
 }
 
+// -----------------------------------------------------------------------------
+// Schema v20 Multi-Portfolio Asset Allocation & Tax-Location Rebalancing RPCs
+// -----------------------------------------------------------------------------
+
+// ListPortfolios returns all vault-global portfolios.
+func (a *App) ListPortfolios() ([]vault.Portfolio, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.ListPortfolios()
+}
+
+// SavePortfolio creates or updates a vault-global portfolio.
+func (a *App) SavePortfolio(req vault.SavePortfolioRequest) (*vault.Portfolio, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.SavePortfolio(req)
+}
+
+// DeletePortfolio deletes a vault-global portfolio and its child definitions.
+func (a *App) DeletePortfolio(id string) error {
+	v, err := a.currentVault()
+	if err != nil {
+		return err
+	}
+	return v.DeletePortfolio(id)
+}
+
+// ListPortfolioVariables returns user-defined variables for a portfolio.
+func (a *App) ListPortfolioVariables(portfolioID string) ([]vault.PortfolioVariable, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.ListPortfolioVariables(portfolioID)
+}
+
+// SavePortfolioVariable creates or updates a variable for a portfolio.
+func (a *App) SavePortfolioVariable(req vault.SavePortfolioVariableRequest) (*vault.PortfolioVariable, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.SavePortfolioVariable(req)
+}
+
+// DeletePortfolioVariable removes a variable from a portfolio.
+func (a *App) DeletePortfolioVariable(portfolioID, id string) error {
+	v, err := a.currentVault()
+	if err != nil {
+		return err
+	}
+	return v.DeletePortfolioVariable(portfolioID, id)
+}
+
+// ListPortfolioAssetClasses returns all asset classes in a portfolio.
+func (a *App) ListPortfolioAssetClasses(portfolioID string) ([]vault.PortfolioAssetClass, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.ListPortfolioAssetClasses(portfolioID)
+}
+
+// SavePortfolioAssetClass creates or updates an asset class in a portfolio.
+func (a *App) SavePortfolioAssetClass(req vault.SavePortfolioAssetClassRequest) (*vault.PortfolioAssetClass, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.SavePortfolioAssetClass(req)
+}
+
+// DeletePortfolioAssetClass removes an asset class from a portfolio when it has no earmarks.
+func (a *App) DeletePortfolioAssetClass(portfolioID, id string) error {
+	v, err := a.currentVault()
+	if err != nil {
+		return err
+	}
+	return v.DeletePortfolioAssetClass(portfolioID, id)
+}
+
+// SavePortfolioEarmark creates or updates an asset-level earmark (strictly capped <= 100% across all portfolios).
+func (a *App) SavePortfolioEarmark(req vault.SavePortfolioEarmarkRequest) (*vault.PortfolioEarmark, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.SavePortfolioEarmark(req)
+}
+
+// DeletePortfolioEarmark removes an asset-level earmark from a portfolio.
+func (a *App) DeletePortfolioEarmark(portfolioID, id string) error {
+	v, err := a.currentVault()
+	if err != nil {
+		return err
+	}
+	return v.DeletePortfolioEarmark(portfolioID, id)
+}
+
+// ListPortfolioAccountPriorities returns all tax-location account priorities for a portfolio.
+func (a *App) ListPortfolioAccountPriorities(portfolioID string) ([]vault.PortfolioAccountPriority, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.ListPortfolioAccountPriorities(portfolioID)
+}
+
+// SetPortfolioAccountPriorities replaces the ordered account priority list for a (portfolio, assetClass, optional assetCode) scope.
+func (a *App) SetPortfolioAccountPriorities(req vault.SetPortfolioAccountPrioritiesRequest) ([]vault.PortfolioAccountPriority, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.SetPortfolioAccountPriorities(req)
+}
+
+// GetAggregatedAssets returns vault-global assets aggregated across all budgets & accounts with earmark and unmarked breakdowns.
+func (a *App) GetAggregatedAssets(baseCurrency string) ([]vault.AggregatedAssetView, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.GetAggregatedAssets(baseCurrency)
+}
+
+// EvaluatePortfolio evaluates hierarchical targets, live drift protection, and tax-location rebalancing recommendations.
+func (a *App) EvaluatePortfolio(portfolioID, newCashDecimal string) (*vault.PortfolioEvaluationView, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.EvaluatePortfolio(portfolioID, newCashDecimal)
+}
+
+// ListAllAccountsGlobal returns all open accounts across all budgets in the vault.
+func (a *App) ListAllAccountsGlobal() ([]vault.GlobalAccountInfo, error) {
+	v, err := a.currentVault()
+	if err != nil {
+		return nil, err
+	}
+	return v.ListAllAccountsGlobal()
+}
+
 // ExportStarlarkFile opens a native OS Save dialog to save a Starlark (.star) plugin script.
 // Returns the saved file path, or "" if cancelled or running in headless HTTP UAT mode.
 func (a *App) ExportStarlarkFile(defaultFilename, content string) (string, error) {

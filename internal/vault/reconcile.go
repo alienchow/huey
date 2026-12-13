@@ -104,16 +104,31 @@ func (v *Vault) ReconcileAccount(req ReconcileAccountRequest) (*ReconcileAccount
 		return nil, fmt.Errorf("statementBalanceMinor out of supported range")
 	}
 
-	var currentClearedMinor int64
-	if err := tx.QueryRow(`
-		SELECT COALESCE(SUM(quantity_scaled), 0)
+	clearedDec := ZeroDecimal(accDP)
+	cRows, err := tx.Query(`
+		SELECT quantity_int, quantity_scale
 		FROM transactions
 		WHERE budget_id = ? AND position_id = ?
 		  AND date <= ?
 		  AND lower(cleared) IN ('cleared', 'reconciled')
-	`, budgetID, posID, stmtDate).Scan(&currentClearedMinor); err != nil {
+	`, budgetID, posID, stmtDate)
+	if err != nil {
 		return nil, err
 	}
+	defer cRows.Close()
+	for cRows.Next() {
+		var qInt string
+		var qScale int
+		if err := cRows.Scan(&qInt, &qScale); err != nil {
+			return nil, err
+		}
+		clearedDec = clearedDec.Add(MustDecimalFromDB(qInt, qScale))
+	}
+	if err := cRows.Err(); err != nil {
+		return nil, err
+	}
+	_ = cRows.Close()
+	currentClearedMinor := clearedDec.Int64AtScale(accDP)
 
 	diffMinor := req.StatementBalanceMinor - currentClearedMinor
 	if diffMinor < -maxMinor || diffMinor > maxMinor {
@@ -156,18 +171,22 @@ func (v *Vault) ReconcileAccount(req ReconcileAccountRequest) (*ReconcileAccount
 
 		baseDP := CurrencyDecimalPlaces(baseCur)
 		fxToBase := LookupRateToBaseTx(tx, accCur, baseCur)
-		amtMilli := MinorToMilli(diffMinor, accDP)
+		fxInt, fxScale := rateToDB(fxToBase)
 		baseMinor := ConvertMinorWithRate(diffMinor, accDP, fxToBase, baseDP)
 
 		adjustmentTxID = uuid.NewString()
 		if _, err := tx.Exec(`
 			INSERT INTO transactions (
-				id, budget_id, account_id, position_id, date, amount, amount_minor, decimal_places,
-				quantity_scaled, unit_price_micros, base_amount_minor, base_decimal_places,
+				id, budget_id, account_id, position_id, date, amount_int, amount_scale,
+				quantity_int, quantity_scale, unit_price_int, unit_price_scale, base_amount_int, base_amount_scale,
 				payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_position_id, transfer_transaction_id,
-				exchange_rate, fx_rate, external_id, matched_tx_id
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1000000, ?, ?, ?, ?, ?, 'Reconciled', '', '', '', '', 1.0, ?, '', '')
-		`, adjustmentTxID, budgetID, accountID, posID, stmtDate, amtMilli, diffMinor, accDP, diffMinor, baseMinor, baseDP, payeeID, catID, memo, fxToBase); err != nil {
+				exchange_rate_int, exchange_rate_scale, fx_rate_int, fx_rate_scale, external_id, matched_tx_id
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '1000000', 6, ?, ?, ?, ?, ?, 'Reconciled', '', '', '', '', '1', 0, ?, ?, '', '')
+		`, adjustmentTxID, budgetID, accountID, posID, stmtDate,
+			DecimalFromInt64(diffMinor, accDP).IntString(), accDP,
+			DecimalFromInt64(diffMinor, accDP).IntString(), accDP,
+			DecimalFromInt64(baseMinor, baseDP).IntString(), baseDP,
+			payeeID, catID, memo, fxInt, fxScale); err != nil {
 			return nil, err
 		}
 	}

@@ -148,7 +148,7 @@ tasks:
       - go test -race -count=1 ./...
 
   test:fuzz:
-    desc: Run all 8 Go fuzz targets (3s each)
+    desc: Run all 11 Go fuzz targets (3s each)
     cmds:
       - go test -run=^$ -fuzz=^FuzzCLIFlagAndArgParsing$ -fuzztime=3s ./cmd/huey-cli
       - go test -run=^$ -fuzz=^FuzzLegacyVectorClock$ -fuzztime=3s ./internal/ynab4
@@ -158,6 +158,9 @@ tasks:
       - go test -run=^$ -fuzz=^FuzzBudgetMathAccountingIdentity$ -fuzztime=3s ./internal/vault
       - go test -run=^$ -fuzz=^FuzzSimilarPayeesNormalization$ -fuzztime=3s ./internal/vault
       - go test -run=^$ -fuzz=^FuzzSearchQueryParser$ -fuzztime=3s ./internal/vault
+      - go test -run=^$ -fuzz=^FuzzDecimalParseFormatAndArithmetic$ -fuzztime=3s ./internal/vault
+      - go test -run=^$ -fuzz=^FuzzEarmarkAllocatorInvariants$ -fuzztime=3s ./internal/vault
+      - go test -run=^$ -fuzz=^FuzzFormulaParserAndEvaluator$ -fuzztime=3s ./internal/vault
 
   check:
     desc: Run full Go quality, security, race, and fuzz verification gate

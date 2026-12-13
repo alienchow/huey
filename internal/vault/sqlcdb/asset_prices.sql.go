@@ -21,7 +21,7 @@ func (q *Queries) GetMaxAssetPriceDate(ctx context.Context, assetID string) (str
 }
 
 const listAssetPricesAll = `-- name: ListAssetPricesAll :many
-SELECT asset_id, date, price_micros, rate, quote_currency, source, updated_at
+SELECT asset_id, date, price_int, price_scale, rate_int, rate_scale, quote_currency, source, updated_at
 FROM asset_prices
 WHERE asset_id = ?
 ORDER BY date DESC
@@ -39,8 +39,10 @@ func (q *Queries) ListAssetPricesAll(ctx context.Context, assetID string) ([]Ass
 		if err := rows.Scan(
 			&i.AssetID,
 			&i.Date,
-			&i.PriceMicros,
-			&i.Rate,
+			&i.PriceInt,
+			&i.PriceScale,
+			&i.RateInt,
+			&i.RateScale,
 			&i.QuoteCurrency,
 			&i.Source,
 			&i.UpdatedAt,
@@ -59,7 +61,7 @@ func (q *Queries) ListAssetPricesAll(ctx context.Context, assetID string) ([]Ass
 }
 
 const listAssetPricesLimit = `-- name: ListAssetPricesLimit :many
-SELECT asset_id, date, price_micros, rate, quote_currency, source, updated_at
+SELECT asset_id, date, price_int, price_scale, rate_int, rate_scale, quote_currency, source, updated_at
 FROM asset_prices
 WHERE asset_id = ?
 ORDER BY date DESC
@@ -83,8 +85,10 @@ func (q *Queries) ListAssetPricesLimit(ctx context.Context, arg ListAssetPricesL
 		if err := rows.Scan(
 			&i.AssetID,
 			&i.Date,
-			&i.PriceMicros,
-			&i.Rate,
+			&i.PriceInt,
+			&i.PriceScale,
+			&i.RateInt,
+			&i.RateScale,
 			&i.QuoteCurrency,
 			&i.Source,
 			&i.UpdatedAt,
@@ -103,15 +107,17 @@ func (q *Queries) ListAssetPricesLimit(ctx context.Context, arg ListAssetPricesL
 }
 
 const upsertAssetPrice = `-- name: UpsertAssetPrice :exec
-INSERT OR REPLACE INTO asset_prices (asset_id, date, price_micros, rate, quote_currency, source, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?)
+INSERT OR REPLACE INTO asset_prices (asset_id, date, price_int, price_scale, rate_int, rate_scale, quote_currency, source, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type UpsertAssetPriceParams struct {
 	AssetID       string
 	Date          string
-	PriceMicros   int64
-	Rate          float64
+	PriceInt      string
+	PriceScale    int64
+	RateInt       string
+	RateScale     int64
 	QuoteCurrency string
 	Source        string
 	UpdatedAt     string
@@ -121,8 +127,10 @@ func (q *Queries) UpsertAssetPrice(ctx context.Context, arg UpsertAssetPricePara
 	_, err := q.db.ExecContext(ctx, upsertAssetPrice,
 		arg.AssetID,
 		arg.Date,
-		arg.PriceMicros,
-		arg.Rate,
+		arg.PriceInt,
+		arg.PriceScale,
+		arg.RateInt,
+		arg.RateScale,
 		arg.QuoteCurrency,
 		arg.Source,
 		arg.UpdatedAt,

@@ -40,7 +40,7 @@ func TestCLIMultiAssetParity(t *testing.T) {
 	if code := run([]string{"--help"}, strings.NewReader(""), &helpOut, &bytes.Buffer{}); code != exitOK {
 		t.Fatalf("--help failed: %d", code)
 	}
-	for _, needle := range []string{"assets", "positions", "trade", "link-category"} {
+	for _, needle := range []string{"assets", "positions", "trade", "portfolio"} {
 		if !strings.Contains(helpOut.String(), needle) {
 			t.Fatalf("--help missing %q:\n%s", needle, helpOut.String())
 		}

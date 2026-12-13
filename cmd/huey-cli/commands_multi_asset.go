@@ -121,11 +121,11 @@ func cmdAssets(v *vault.Vault, bud *vault.Budget, args []string) (any, error) {
 		name := fs.String("name", "", "Asset display name")
 		kind := fs.String("kind", "security", "Asset kind: cash | security")
 		quoteCur := fs.String("quote-currency", "", "Quote currency code (defaults to budget base currency)")
-		precision := fs.Int("precision", 6, "Decimal precision for quantity_scaled (0-8; cash auto-derived from currency)")
+		precision := fs.Int("precision", 6, "Decimal precision for quantity_scaled (0-24; cash auto-derived from currency)")
 		clsRef := fs.String("asset-class", "", "Asset class ID or name")
 		ticker := fs.String("ticker", "", "Live price ticker symbol")
 		mode := fs.String("mode", "manual", "Valuation mode: manual | live_ticker | price_plugin")
-		unitPriceStr := fs.String("unit-price", "", "Unit price in quote currency decimal units (up to 6dp)")
+		unitPriceStr := fs.String("unit-price", "", "Unit price in quote currency decimal units (up to 24dp)")
 		pluginRef := fs.String("plugin", "", "Price fetcher plugin ID or name")
 		paramsJSON := fs.String("params", "", "Price fetcher params JSON")
 		notes := fs.String("notes", "", "Optional notes")
@@ -145,20 +145,21 @@ func cmdAssets(v *vault.Vault, bud *vault.Budget, args []string) (any, error) {
 				return nil, err
 			}
 			req = vault.SaveAssetRequest{
-				ID:              existing.ID,
-				BudgetID:        bud.ID,
-				Code:            existing.Code,
-				Name:            existing.Name,
-				Kind:            existing.Kind,
-				QuoteCurrency:   existing.QuoteCurrency,
-				Precision:       existing.Precision,
-				AssetClassID:    existing.AssetClassID,
-				Ticker:          existing.Ticker,
-				ValuationMode:   existing.ValuationMode,
-				UnitPriceMicros: existing.UnitPriceMicros,
-				PricePluginID:   existing.PricePluginID,
-				PriceParamsJSON: existing.PriceParamsJSON,
-				Notes:           existing.Notes,
+				ID:               existing.ID,
+				BudgetID:         bud.ID,
+				Code:             existing.Code,
+				Name:             existing.Name,
+				Kind:             existing.Kind,
+				QuoteCurrency:    existing.QuoteCurrency,
+				Precision:        existing.Precision,
+				AssetClassID:     existing.AssetClassID,
+				Ticker:           existing.Ticker,
+				ValuationMode:    existing.ValuationMode,
+				UnitPriceMicros:  existing.UnitPriceMicros,
+				UnitPriceDecimal: existing.UnitPriceDecimal,
+				PricePluginID:    existing.PricePluginID,
+				PriceParamsJSON:  existing.PriceParamsJSON,
+				Notes:            existing.Notes,
 			}
 		}
 		if flagProvided(fs, "code") {
@@ -186,14 +187,17 @@ func cmdAssets(v *vault.Vault, bud *vault.Budget, args []string) (any, error) {
 			req.ValuationMode = strings.TrimSpace(*mode)
 		}
 		if flagProvided(fs, "unit-price") {
-			if strings.TrimSpace(*unitPriceStr) == "" {
+			rawPrice := strings.TrimSpace(*unitPriceStr)
+			if rawPrice == "" {
 				req.UnitPriceMicros = 0
+				req.UnitPriceDecimal = "0"
 			} else {
-				m, err := parseDecimalToMicros(*unitPriceStr)
-				if err != nil {
-					return nil, err
+				d, err := vault.ParseDecimal(rawPrice)
+				if err != nil || d.IsNeg() {
+					return nil, errUsage("invalid --unit-price %q: expected non-negative decimal", rawPrice)
 				}
-				req.UnitPriceMicros = m
+				req.UnitPriceDecimal = rawPrice
+				req.UnitPriceMicros = d.Int64AtScale(6)
 			}
 		}
 		if flagProvided(fs, "asset-class") {
@@ -400,19 +404,18 @@ func cmdPositions(v *vault.Vault, bud *vault.Budget, args []string) (any, error)
 			}
 			req.AssetClassOverrideID = cls.ID
 		}
-		if strings.TrimSpace(*openQtyStr) != "" {
-			q, err := parseDecimalToMinor(*openQtyStr, ast.Precision)
-			if err != nil {
-				return nil, err
+		if rawOpenQty := strings.TrimSpace(*openQtyStr); rawOpenQty != "" {
+			if _, err := vault.ParseDecimal(rawOpenQty); err != nil {
+				return nil, errUsage("invalid --opening-qty %q: %v", rawOpenQty, err)
 			}
-			req.OpeningQtyScaled = q
+			req.OpeningUnitsDecimal = rawOpenQty
 		}
-		if strings.TrimSpace(*openPriceStr) != "" {
-			m, err := parseDecimalToMicros(*openPriceStr)
-			if err != nil {
-				return nil, err
+		if rawOpenPrice := strings.TrimSpace(*openPriceStr); rawOpenPrice != "" {
+			d, err := vault.ParseDecimal(rawOpenPrice)
+			if err != nil || d.IsNeg() {
+				return nil, errUsage("invalid --opening-price %q: expected non-negative decimal", rawOpenPrice)
 			}
-			req.OpeningPriceMicros = m
+			req.OpeningUnitPriceDecimal = rawOpenPrice
 		}
 		return v.CreatePosition(req)
 
@@ -530,9 +533,8 @@ func cmdPositions(v *vault.Vault, bud *vault.Budget, args []string) (any, error)
 		if err != nil {
 			return nil, err
 		}
-		targetScaled, err := parseDecimalToMinor(rawQty, pos.Precision)
-		if err != nil {
-			return nil, err
+		if _, err := vault.ParseDecimal(rawQty); err != nil {
+			return nil, errUsage("invalid --qty %q: %v", rawQty, err)
 		}
 		catID := ""
 		if strings.TrimSpace(*catRef) != "" {
@@ -544,7 +546,7 @@ func cmdPositions(v *vault.Vault, bud *vault.Budget, args []string) (any, error)
 		return v.ReconcilePosition(vault.ReconcilePositionRequest{
 			BudgetID:              bud.ID,
 			PositionID:            pos.ID,
-			StatementQtyScaled:    targetScaled,
+			StatementUnitsDecimal: rawQty,
 			StatementDate:         strings.TrimSpace(*date),
 			CategoryID:            catID,
 			Memo:                  strings.TrimSpace(*memo),
@@ -607,19 +609,18 @@ func cmdTxTrade(v *vault.Vault, bud *vault.Budget, subArgs []string) (any, error
 	if err != nil {
 		return nil, err
 	}
-	fromQty, err := parseDecimalToMinor(*fromQtyStr, fromPos.Precision)
-	if err != nil {
-		return nil, err
+	rawFromQty := strings.TrimSpace(*fromQtyStr)
+	rawToQty := strings.TrimSpace(*toQtyStr)
+	rawFee := strings.TrimSpace(*feeStr)
+	if d, err := vault.ParseDecimal(rawFromQty); err != nil || !d.IsPos() {
+		return nil, errUsage("invalid --from-qty %q: expected positive decimal", rawFromQty)
 	}
-	toQty, err := parseDecimalToMinor(*toQtyStr, toPos.Precision)
-	if err != nil {
-		return nil, err
+	if d, err := vault.ParseDecimal(rawToQty); err != nil || !d.IsPos() {
+		return nil, errUsage("invalid --to-qty %q: expected positive decimal", rawToQty)
 	}
-	var feeMinor int64
-	if strings.TrimSpace(*feeStr) != "" {
-		feeMinor, err = parseDecimalToMinor(*feeStr, fromPos.Precision)
-		if err != nil {
-			return nil, err
+	if rawFee != "" {
+		if d, err := vault.ParseDecimal(rawFee); err != nil || d.IsNeg() {
+			return nil, errUsage("invalid --fee %q: expected non-negative decimal", rawFee)
 		}
 	}
 	feeCatID := ""
@@ -637,17 +638,17 @@ func cmdTxTrade(v *vault.Vault, bud *vault.Budget, subArgs []string) (any, error
 		}
 	}
 	return v.CreateTradeOrConvert(vault.TradeOrConvertRequest{
-		BudgetID:           bud.ID,
-		Date:               strings.TrimSpace(*date),
-		FromPositionID:     fromPos.ID,
-		FromQuantityScaled: fromQty,
-		ToPositionID:       toPos.ID,
-		ToQuantityScaled:   toQty,
-		FeeMinor:           feeMinor,
-		FeeCategoryID:      feeCatID,
-		CategoryID:         catID,
-		Cleared:            strings.TrimSpace(*cleared),
-		Memo:               strings.TrimSpace(*memo),
+		BudgetID:         bud.ID,
+		Date:             strings.TrimSpace(*date),
+		FromPositionID:   fromPos.ID,
+		FromUnitsDecimal: rawFromQty,
+		ToPositionID:     toPos.ID,
+		ToUnitsDecimal:   rawToQty,
+		FeeDecimal:       rawFee,
+		FeeCategoryID:    feeCatID,
+		CategoryID:       catID,
+		Cleared:          strings.TrimSpace(*cleared),
+		Memo:             strings.TrimSpace(*memo),
 	})
 }
 

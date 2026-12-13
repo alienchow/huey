@@ -1071,123 +1071,72 @@ test.describe('Huey Finance — End-to-End Encrypted Desktop UAT (M1–M5)', () 
     await assertNoSvgXAxisOverlap(ieSvg);
 
     // =========================================================================
-    // 5b. M8/M9 INVESTMENT ASSET ALLOCATION, UNITS × PRICE & FORMULA REBALANCING
+    // 5b. MULTI-PORTFOLIO ASSET ALLOCATION, VARIABLES, EARMARKS & REBALANCING
     // =========================================================================
-    await page.getByTestId('reports-tab-allocation').click();
+    await page.getByTestId('nav-assets').click();
+    await page.getByTestId('assets-tab-allocation').click();
     await expect(page.getByTestId('allocation-view')).toBeVisible();
+
+    // Create a vault-global portfolio
+    await page.getByTestId('alloc-new-portfolio-btn').click();
+    await expect(page.getByTestId('alloc-portfolio-modal')).toBeVisible();
+    await page.getByTestId('portfolio-name-input').fill('Main Portfolio');
+    await page.getByTestId('portfolio-save-btn').click();
+    await expect(page.getByTestId('alloc-portfolio-modal')).toHaveCount(0);
+
     await expect(page.getByTestId('alloc-kpi-strip')).toBeVisible();
     await expect(page.getByTestId('alloc-fixed-variable-split')).toBeVisible();
     await expect(page.getByTestId('alloc-kind-summary')).toBeVisible();
 
-    // Add a custom Fixed asset type ("T-Bills") with explicit "0" formula
+    // Add portfolio variable {age} = 35
+    await page.getByTestId('alloc-add-var-btn').click();
+    await page.getByTestId('var-name-input').fill('age');
+    await page.getByTestId('var-value-input').fill('35');
+    await page.getByTestId('var-save-btn').click();
+    await expect(page.getByTestId('alloc-var-chip-age')).toContainText('35');
+
+    // Add Equities (110 - {age} = 75%) and Fixed Income / Cash (blank -> Auto-split 25%)
     await page.getByTestId('alloc-add-class-btn').click();
-    await page.getByTestId('asset-class-name-input').fill('T-Bills');
-    await page.getByTestId('asset-class-kind-select').selectOption('fixed');
-    await page.getByTestId('asset-class-target-input').fill('0');
-    await page.getByTestId('asset-class-submit-btn').click();
-    await expect(page.getByTestId('modal-root')).toBeHidden();
-    await expect(page.getByTestId('alloc-targets-table')).toContainText('T-Bills');
+    await page.getByTestId('class-name-input').fill('Global Equities');
+    await page.getByTestId('class-formula-input').fill('110 - {age}');
+    await page.getByTestId('class-save-btn').click();
+    await expect(page.getByTestId('alloc-targets-table')).toContainText('Global Equities');
+    await expect(page.getByTestId('alloc-targets-table')).toContainText('75.0%');
 
-    // M9: Add a multi-currency Units × Unit Price holding (USD GRAB: 2485 × $4.85 = $12,052.25)
-    // Pick an off-budget account other than CPF Ordinary so CPF Ordinary stays dedicated to its 100% account_balance holding.
-    const nonCpfCard = page
-      .locator('[data-testid^="alloc-account-card-"]')
-      .filter({ hasNotText: 'CPF Ordinary' })
-      .first();
-    await expect(nonCpfCard).toBeVisible();
-    await nonCpfCard.locator('[data-testid^="alloc-add-holding-"]').click();
-    await expect(page.getByTestId('alloc-holding-form')).toBeVisible();
-    await page.getByTestId('holding-name-input').fill('Grab Holdings');
-    await page.getByTestId('holding-ticker-input').fill('GRAB');
-    const equitiesOpt = await page
-      .getByTestId('holding-class-select')
-      .locator('option')
-      .evaluateAll((opts) => opts.find((o) => /Equities/i.test(o.textContent || ''))?.value || '');
-    expect(equitiesOpt.length).toBeGreaterThan(0);
-    await page.getByTestId('holding-class-select').selectOption(equitiesOpt);
-    await page.getByTestId('holding-currency-select').selectOption('USD');
-    await page.getByTestId('holding-units-input').fill('2485');
-    await page.getByTestId('holding-unit-price-input').fill('4.85');
-    await expect(page.getByTestId('holding-value-input')).toHaveValue('12052.25');
-    await page.getByTestId('holding-save-btn').click();
-    await expect(page.getByTestId('alloc-holding-form')).toHaveCount(0);
-    await expect(page.getByTestId('allocation-view')).toContainText('GRAB');
-    const grabHoldingRow = page.locator('tr.holding-row', { hasText: 'GRAB' }).first();
-    await expect(grabHoldingRow.locator('[data-testid^="holding-units-"]')).toContainText('2,485');
-    await expect(grabHoldingRow.locator('[data-testid^="holding-unit-price-"]')).toContainText('4.85');
+    await page.getByTestId('alloc-add-class-btn').click();
+    await page.getByTestId('class-name-input').fill('T-Bills & Cash');
+    await page.getByTestId('class-kind-select').selectOption('fixed');
+    await page.getByTestId('class-formula-input').fill('');
+    await page.getByTestId('class-save-btn').click();
+    await expect(page.getByTestId('alloc-targets-table')).toContainText('T-Bills & Cash');
+    await expect(page.getByTestId('alloc-target-sum')).toContainText('100.0%');
 
-    // Add a 100% account-balance-synced holding (CPF Ordinary -> Social Security / CPF)
-    const cpfCard = page
-      .locator('[data-testid^="alloc-account-card-"]')
-      .filter({ hasText: 'CPF Ordinary' })
-      .first();
-    await expect(cpfCard).toBeVisible();
-    await cpfCard.locator('[data-testid^="alloc-add-holding-"]').click();
-    await expect(page.getByTestId('alloc-holding-form')).toBeVisible();
-    await page.getByTestId('holding-valuation-mode').selectOption('account_balance');
-    await page.getByTestId('holding-name-input').fill('CPF OA Balance');
-    const cpfOpt = await page
-      .getByTestId('holding-class-select')
-      .locator('option')
-      .evaluateAll((opts) => opts.find((o) => /CPF|Social Security/i.test(o.textContent || ''))?.value || '');
-    expect(cpfOpt.length).toBeGreaterThan(0);
-    await page.getByTestId('holding-class-select').selectOption(cpfOpt);
-    await page.getByTestId('holding-save-btn').click();
-    await expect(page.getByTestId('alloc-holding-form')).toHaveCount(0);
-    await expect(cpfCard).toContainText(/Social Security|CPF/i);
+    // Earmark SGD aggregated asset (positive balance from YNAB4 fixture)
+    const sgdEarmarkBtn = page.getByTestId('alloc-earmark-btn-SGD');
+    await expect(sgdEarmarkBtn).toBeVisible();
+    await sgdEarmarkBtn.click();
+    await expect(page.getByTestId('alloc-earmark-modal')).toBeVisible();
+    await page.getByTestId('earmark-amount-input').fill('100');
+    await page.getByTestId('earmark-save-btn').click();
+    await expect(page.getByTestId('earmark-form-error')).toBeHidden();
+    await expect(page.getByTestId('alloc-earmark-modal')).toHaveCount(0);
 
-    // Verify Total Portfolio > 0 and stacked SVG renders non-zero segments
-    const allocTotalCents = parseDisplayedCents(
-      await page.getByTestId('alloc-total-portfolio').innerText()
-    );
-    expect(allocTotalCents).toBeGreaterThan(1000000);
     const stackedSegs = await page.getByTestId('alloc-stacked-svg').locator('rect').count();
     expect(stackedSegs).toBeGreaterThan(0);
 
-    // M9: Flexible Formula ("110 - age" + "0" + blank Auto-split) + dynamic Age 35 -> 45 shift
-    await page.getByTestId('alloc-age-input').fill('35');
-    await page.getByTestId(`alloc-formula-input-${equitiesOpt}`).fill('110 - age');
-    // Set non-core classes to "0" so remaining 25% auto-splits cleanly across Bonds / CPF / Cash
-    const formulaInputs = page.locator('[data-testid^="alloc-formula-input-"]');
-    const fCount = await formulaInputs.count();
-    for (let i = 0; i < fCount; i++) {
-      const inp = formulaInputs.nth(i);
-      const tid = (await inp.getAttribute('data-testid')) || '';
-      const cid = tid.replace('alloc-formula-input-', '');
-      if (cid === equitiesOpt) continue;
-      const rowText = await page.getByTestId(`alloc-class-row-${cid}`).innerText();
-      if (/Real Estate|Alternatives|T-Bills/i.test(rowText)) {
-        await inp.fill('0');
-      } else {
-        await inp.fill('');
-      }
-    }
-
-    // At age 35: Global Equities = 75.0%, blank rows show "Auto", total = 100.0%
-    await expect(page.getByTestId(`alloc-target-eval-${equitiesOpt}`)).toContainText('75.0%');
-    await expect(page.getByTestId(`alloc-target-eval-${cpfOpt}`)).toContainText(/Auto/i);
-    await expect(page.getByTestId('alloc-target-sum')).toContainText('100.0%');
-
-    // Change age 35 -> 45: Global Equities shifts live to 65.0%, total stays 100.0%
-    await page.getByTestId('alloc-age-input').fill('45');
-    await expect(page.getByTestId(`alloc-target-eval-${equitiesOpt}`)).toContainText('65.0%');
-    await expect(page.getByTestId('alloc-target-sum')).toContainText('100.0%');
-
-    // Save targets and wait for button to settle back to "Save Targets"
-    await page.getByTestId('alloc-save-targets-btn').click();
-    await expect(page.getByTestId('alloc-save-targets-btn')).toHaveText('Save Targets');
-
-    // Fill New Cash = 5000 and wait for debounced INVEST CASH / rebalance actions to settle
+    // Fill New Cash = 5000 and wait for rebalancing recommendations to settle
     await page.getByTestId('alloc-new-cash-input').fill('5000');
-    await expect(page.getByTestId('alloc-rebalance-plan')).toContainText(/INVEST CASH/i);
-    await expect(page.locator('[data-testid^="rebal-action-"]').first()).toBeVisible();
+    await expect(page.getByTestId('alloc-rebalance-plan')).toContainText('5,000.00');
 
-    // Capture Screenshot 13: Settled M9 Asset Allocation, Formula Auto-Split & Rebalance Plan
+    // Capture Screenshot 13: Settled Multi-Portfolio Asset Allocation & Rebalance Plan
     await saveScreenshot(page, '13-asset-allocation.png');
 
-    // Switch back to Cash Flow & Net Worth tab cleanly
-    await page.getByTestId('reports-tab-cashflow').click();
+    // Switch back to Assets tab cleanly and verify Analytics no longer has Allocation tab
+    await page.getByTestId('assets-tab-assets').click();
+    await expect(page.getByTestId('assets-total-value')).toBeVisible();
+    await page.getByTestId('nav-reports').click();
     await expect(page.getByTestId('net-worth-svg')).toBeVisible();
+    await expect(page.locator('[data-testid="reports-tab-allocation"]')).toHaveCount(0);
 
     // =========================================================================
     // 6. M7 FROZEN HISTORICAL FX VS LIVE NET WORTH + #73 OUTFLOW POPOVER + LOCK/REKEY

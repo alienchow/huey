@@ -713,9 +713,9 @@ func TestAssetAllocationPerformanceOptimizations(t *testing.T) {
 	}
 
 	// 2. Verify covering index exists on new vault and EXPLAIN QUERY PLAN uses it as COVERING INDEX
-	hasIdx, err := indexExists(v.DB(), "idx_tx_budget_account_minor")
+	hasIdx, err := indexExists(v.DB(), "idx_tx_budget_account_amt")
 	if err != nil || !hasIdx {
-		t.Fatalf("idx_tx_budget_account_minor missing on new vault: hasIdx=%v err=%v", hasIdx, err)
+		t.Fatalf("idx_tx_budget_account_amt missing on new vault: hasIdx=%v err=%v", hasIdx, err)
 	}
 
 	bud, _ := v.CreateBudget("Perf Budget", "USD", false)
@@ -723,11 +723,10 @@ func TestAssetAllocationPerformanceOptimizations(t *testing.T) {
 
 	planRows, err := v.DB().Query(`
 		EXPLAIN QUERY PLAN
-		SELECT a.id, COALESCE(SUM(t.amount_minor), 0)
+		SELECT a.id, t.amount_int, t.amount_scale
 		FROM accounts a
 		LEFT JOIN transactions t ON t.account_id = a.id AND t.budget_id = a.budget_id
 		WHERE a.budget_id = ?
-		GROUP BY a.id
 	`, bud.ID)
 	if err != nil {
 		t.Fatalf("EXPLAIN QUERY PLAN: %v", err)
@@ -737,14 +736,14 @@ func TestAssetAllocationPerformanceOptimizations(t *testing.T) {
 		var id, parent, notused int
 		var detail string
 		if err := planRows.Scan(&id, &parent, &notused, &detail); err == nil {
-			if strings.Contains(detail, "COVERING INDEX idx_tx_budget_account_minor") {
+			if strings.Contains(detail, "COVERING INDEX idx_tx_budget_account_amt") {
 				foundCovering = true
 			}
 		}
 	}
 	planRows.Close()
 	if !foundCovering {
-		t.Fatalf("expected EXPLAIN QUERY PLAN to use COVERING INDEX idx_tx_budget_account_minor")
+		t.Fatalf("expected EXPLAIN QUERY PLAN to use COVERING INDEX idx_tx_budget_account_amt")
 	}
 
 	// 3. First call seeds defaults; concurrent read-only fast-path calls succeed cleanly under -race
@@ -779,8 +778,8 @@ func TestAssetAllocationPerformanceOptimizations(t *testing.T) {
 		t.Fatalf("expected GetAssetAllocation with math.MaxInt64 to be rejected")
 	}
 
-	// 5. Simulate Schema v10 vault without covering index -> Open migrates to v11 and creates index
-	if _, err := v.DB().Exec(`DROP INDEX idx_tx_budget_account_minor; UPDATE _huey_meta SET value = '10' WHERE key = 'schema_version';`); err != nil {
+	// 5. Simulate Schema v10 vault without covering index -> Open migrates to v20 and creates index
+	if _, err := v.DB().Exec(`DROP INDEX idx_tx_budget_account_amt; UPDATE _huey_meta SET value = '10' WHERE key = 'schema_version';`); err != nil {
 		t.Fatalf("downgrade to v10: %v", err)
 	}
 	_ = v.Close()
@@ -795,8 +794,8 @@ func TestAssetAllocationPerformanceOptimizations(t *testing.T) {
 	if err != nil || info.SchemaVersion != SchemaVersion {
 		t.Fatalf("SchemaVersion = %q (err=%v), want %q", info.SchemaVersion, err, SchemaVersion)
 	}
-	hasIdx2, err := indexExists(v2.DB(), "idx_tx_budget_account_minor")
+	hasIdx2, err := indexExists(v2.DB(), "idx_tx_budget_account_amt")
 	if err != nil || !hasIdx2 {
-		t.Fatalf("idx_tx_budget_account_minor missing after v10->v11 migration: hasIdx=%v err=%v", hasIdx2, err)
+		t.Fatalf("idx_tx_budget_account_amt missing after v10->v20 migration: hasIdx=%v err=%v", hasIdx2, err)
 	}
 }

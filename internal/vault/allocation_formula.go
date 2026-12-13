@@ -3,45 +3,110 @@ package vault
 import (
 	"fmt"
 	"math"
-	"strconv"
+	"math/big"
 	"strings"
-	"unicode"
+	"time"
 )
 
-const maxFormulaDepth = 32
+const (
+	maxFormulaDepth  = 32
+	maxFormulaLen    = 1024
+	maxFormulaOps    = 512
+	maxFormulaExpAbs = 20
+	maxFormulaBitLen = 4096
+)
 
-type formulaParser struct {
+type ratFormulaParser struct {
 	src   string
 	pos   int
-	age   float64
+	vars  map[string]*big.Rat
 	depth int
+	ops   int
 }
 
-// EvaluateTargetFormula safely parses and evaluates a target allocation percentage formula
-// (e.g. "110 - age", "age - 10", "min(40, age)", "clamp(110 - age, 20, 80)", "0")
-// using a recursive-descent parser with zero dynamic code execution.
-// Returns basis points clamped to [0, 10000] (0.00%..100.00%).
+// BuiltInFormulaVariables returns the dynamic built-in variables ({current_year}, {current_month}, {current_day})
+// for the given timestamp (using time.Now() if now.IsZero()).
+func BuiltInFormulaVariables(now time.Time) map[string]*big.Rat {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	return map[string]*big.Rat{
+		"current_year":  big.NewRat(int64(now.Year()), 1),
+		"current_month": big.NewRat(int64(now.Month()), 1),
+		"current_day":   big.NewRat(int64(now.Day()), 1),
+	}
+}
+
+// EvaluateFormulaRat parses and evaluates a target allocation formula in exact math/big.Rat arithmetic
+// with zero floating-point math and strict CPU/memory DoS bounds.
+// Supports:
+//   - Variables: {var_name} or bare var_name (case-insensitive), plus built-ins {current_year}, {current_month}, {current_day}
+//   - Operators: +, -, *, /, ^ (bounded integer exponent), unary +/-, parentheses (...)
+//   - Functions: min(...), max(...), clamp(x, lo, hi), abs(x), round(x), floor(x), ceil(x)
+func EvaluateFormulaRat(formula string, userVars map[string]*big.Rat, now time.Time) (*big.Rat, error) {
+	trimmed := strings.TrimSpace(formula)
+	if trimmed == "" {
+		return nil, fmt.Errorf("formula is empty")
+	}
+	if len(trimmed) > maxFormulaLen {
+		return nil, fmt.Errorf("formula exceeds maximum length (%d)", maxFormulaLen)
+	}
+
+	vars := BuiltInFormulaVariables(now)
+	for k, v := range userVars {
+		nk := strings.ToLower(strings.TrimSpace(k))
+		if nk == "" || v == nil {
+			continue
+		}
+		if err := checkRatBounds(v); err != nil {
+			return nil, fmt.Errorf("variable %q: %w", k, err)
+		}
+		vars[nk] = new(big.Rat).Set(v)
+	}
+
+	p := &ratFormulaParser{src: trimmed, vars: vars}
+	val, err := p.parseExpr()
+	if err != nil {
+		return nil, err
+	}
+	p.skipSpaces()
+	if p.pos < len(p.src) {
+		return nil, fmt.Errorf("unexpected character %q at position %d", p.src[p.pos], p.pos)
+	}
+	if err := checkRatBounds(val); err != nil {
+		return nil, err
+	}
+	return val, nil
+}
+
+// EvaluateFormulaDecimal evaluates formula using Decimal variables and returns the result rounded to targetScale.
+func EvaluateFormulaDecimal(formula string, userVars map[string]Decimal, now time.Time, targetScale int) (Decimal, error) {
+	ratVars := make(map[string]*big.Rat, len(userVars))
+	for k, d := range userVars {
+		ratVars[k] = d.Rat()
+	}
+	r, err := EvaluateFormulaRat(formula, ratVars, now)
+	if err != nil {
+		return Decimal{}, err
+	}
+	return DecimalFromRat(r, targetScale), nil
+}
+
+// EvaluateTargetFormula is the backwards-compatible wrapper evaluating a formula with {age} and returning
+// basis points clamped to [0, 10000].
 func EvaluateTargetFormula(formula string, age float64) (int64, error) {
 	if math.IsNaN(age) || math.IsInf(age, 0) {
 		return 0, fmt.Errorf("invalid age value")
 	}
-	trimmed := strings.TrimSpace(formula)
-	if trimmed == "" {
-		return 0, fmt.Errorf("formula is empty")
+	ageDec, err := DecimalFromFloat64Trimmed(age, 6)
+	if err != nil {
+		return 0, fmt.Errorf("invalid age value")
 	}
-	p := &formulaParser{src: trimmed, age: age}
-	val, err := p.parseExpr()
+	r, err := EvaluateFormulaRat(formula, map[string]*big.Rat{"age": ageDec.Rat()}, time.Time{})
 	if err != nil {
 		return 0, err
 	}
-	p.skipSpaces()
-	if p.pos < len(p.src) {
-		return 0, fmt.Errorf("unexpected character %q at position %d", p.src[p.pos], p.pos)
-	}
-	if math.IsNaN(val) || math.IsInf(val, 0) {
-		return 0, fmt.Errorf("formula evaluated to non-finite number")
-	}
-	bps := int64(math.Round(val * 100.0))
+	bps := DecimalFromRat(r, 2).Int64AtScale(2)
 	if bps < 0 {
 		bps = 0
 	} else if bps > 10000 {
@@ -50,13 +115,36 @@ func EvaluateTargetFormula(formula string, age float64) (int64, error) {
 	return bps, nil
 }
 
-func (p *formulaParser) skipSpaces() {
-	for p.pos < len(p.src) && unicode.IsSpace(rune(p.src[p.pos])) {
-		p.pos++
+func checkRatBounds(r *big.Rat) error {
+	if r == nil {
+		return fmt.Errorf("nil rational value")
+	}
+	if r.Num().BitLen() > maxFormulaBitLen || r.Denom().BitLen() > maxFormulaBitLen {
+		return fmt.Errorf("formula arithmetic exceeds maximum precision bounds")
+	}
+	return nil
+}
+
+func (p *ratFormulaParser) stepOp() error {
+	p.ops++
+	if p.ops > maxFormulaOps {
+		return fmt.Errorf("formula exceeds maximum operation count (%d)", maxFormulaOps)
+	}
+	return nil
+}
+
+func (p *ratFormulaParser) skipSpaces() {
+	for p.pos < len(p.src) {
+		c := p.src[p.pos]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' {
+			p.pos++
+		} else {
+			break
+		}
 	}
 }
 
-func (p *formulaParser) enterDepth() error {
+func (p *ratFormulaParser) enterDepth() error {
 	p.depth++
 	if p.depth > maxFormulaDepth {
 		return fmt.Errorf("formula nesting exceeds maximum depth (%d)", maxFormulaDepth)
@@ -64,15 +152,15 @@ func (p *formulaParser) enterDepth() error {
 	return nil
 }
 
-func (p *formulaParser) leaveDepth() {
+func (p *ratFormulaParser) leaveDepth() {
 	p.depth--
 }
 
 // expr := term ( ('+' | '-') term )*
-func (p *formulaParser) parseExpr() (float64, error) {
+func (p *ratFormulaParser) parseExpr() (*big.Rat, error) {
 	left, err := p.parseTerm()
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	for {
 		p.skipSpaces()
@@ -83,28 +171,31 @@ func (p *formulaParser) parseExpr() (float64, error) {
 		if op != '+' && op != '-' {
 			break
 		}
+		if err := p.stepOp(); err != nil {
+			return nil, err
+		}
 		p.pos++
 		right, err := p.parseTerm()
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 		if op == '+' {
-			left += right
+			left = new(big.Rat).Add(left, right)
 		} else {
-			left -= right
+			left = new(big.Rat).Sub(left, right)
 		}
-		if math.IsNaN(left) || math.IsInf(left, 0) {
-			return 0, fmt.Errorf("arithmetic overflow in formula")
+		if err := checkRatBounds(left); err != nil {
+			return nil, err
 		}
 	}
 	return left, nil
 }
 
 // term := unary ( ('*' | '/') unary )*
-func (p *formulaParser) parseTerm() (float64, error) {
+func (p *ratFormulaParser) parseTerm() (*big.Rat, error) {
 	left, err := p.parseUnary()
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	for {
 		p.skipSpaces()
@@ -115,81 +206,179 @@ func (p *formulaParser) parseTerm() (float64, error) {
 		if op != '*' && op != '/' {
 			break
 		}
+		if err := p.stepOp(); err != nil {
+			return nil, err
+		}
 		p.pos++
 		right, err := p.parseUnary()
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 		if op == '*' {
-			left *= right
+			left = new(big.Rat).Mul(left, right)
 		} else {
-			if right == 0 || math.Abs(right) < 1e-12 {
-				return 0, fmt.Errorf("division by zero in formula")
+			if right.Sign() == 0 {
+				return nil, fmt.Errorf("division by zero in formula")
 			}
-			left /= right
+			left = new(big.Rat).Quo(left, right)
 		}
-		if math.IsNaN(left) || math.IsInf(left, 0) {
-			return 0, fmt.Errorf("arithmetic overflow in formula")
+		if err := checkRatBounds(left); err != nil {
+			return nil, err
 		}
 	}
 	return left, nil
 }
 
-// unary := ('+' | '-') unary | primary
-func (p *formulaParser) parseUnary() (float64, error) {
+// unary := ('+' | '-') unary | power
+func (p *ratFormulaParser) parseUnary() (*big.Rat, error) {
 	p.skipSpaces()
 	if p.pos >= len(p.src) {
-		return 0, fmt.Errorf("unexpected end of formula")
+		return nil, fmt.Errorf("unexpected end of formula")
 	}
 	ch := p.src[p.pos]
 	if ch == '+' || ch == '-' {
+		if err := p.stepOp(); err != nil {
+			return nil, err
+		}
 		if err := p.enterDepth(); err != nil {
-			return 0, err
+			return nil, err
 		}
 		p.pos++
 		val, err := p.parseUnary()
 		p.leaveDepth()
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 		if ch == '-' {
-			return -val, nil
+			return new(big.Rat).Neg(val), nil
 		}
 		return val, nil
 	}
-	return p.parsePrimary()
+	return p.parsePower()
 }
 
-// primary := number | '(' expr ')' | ident [ '(' argList ')' ]
-func (p *formulaParser) parsePrimary() (float64, error) {
+// power := primary ( '^' unary )?   (binds tighter than unary '-', right-associative)
+func (p *ratFormulaParser) parsePower() (*big.Rat, error) {
+	base, err := p.parsePrimary()
+	if err != nil {
+		return nil, err
+	}
+	p.skipSpaces()
+	if p.pos < len(p.src) && p.src[p.pos] == '^' {
+		if err := p.stepOp(); err != nil {
+			return nil, err
+		}
+		if err := p.enterDepth(); err != nil {
+			return nil, err
+		}
+		p.pos++
+		exp, err := p.parseUnary()
+		p.leaveDepth()
+		if err != nil {
+			return nil, err
+		}
+		return ratPowBounded(base, exp)
+	}
+	return base, nil
+}
+
+func ratPowBounded(base, exp *big.Rat) (*big.Rat, error) {
+	if !exp.IsInt() {
+		return nil, fmt.Errorf("exponent must be an integer")
+	}
+	eBig := exp.Num()
+	if !eBig.IsInt64() {
+		return nil, fmt.Errorf("exponent out of bounds [-%d, %d]", maxFormulaExpAbs, maxFormulaExpAbs)
+	}
+	e := eBig.Int64()
+	if e < -maxFormulaExpAbs || e > maxFormulaExpAbs {
+		return nil, fmt.Errorf("exponent %d out of bounds [-%d, %d]", e, maxFormulaExpAbs, maxFormulaExpAbs)
+	}
+	if e == 0 {
+		return big.NewRat(1, 1), nil
+	}
+	if e < 0 {
+		if base.Sign() == 0 {
+			return nil, fmt.Errorf("zero cannot be raised to a negative power")
+		}
+		base = new(big.Rat).Inv(base)
+		e = -e
+	}
+	res := big.NewRat(1, 1)
+	cur := new(big.Rat).Set(base)
+	for e > 0 {
+		if e&1 == 1 {
+			res.Mul(res, cur)
+			if err := checkRatBounds(res); err != nil {
+				return nil, err
+			}
+		}
+		e >>= 1
+		if e > 0 {
+			cur.Mul(cur, cur)
+			if err := checkRatBounds(cur); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return res, nil
+}
+
+// primary := number | '(' expr ')' | '{' ident '}' | ident [ '(' argList ')' ]
+func (p *ratFormulaParser) parsePrimary() (*big.Rat, error) {
 	p.skipSpaces()
 	if p.pos >= len(p.src) {
-		return 0, fmt.Errorf("unexpected end of formula")
+		return nil, fmt.Errorf("unexpected end of formula")
 	}
 	ch := p.src[p.pos]
 
 	// Parenthesized expression
 	if ch == '(' {
 		if err := p.enterDepth(); err != nil {
-			return 0, err
+			return nil, err
 		}
 		p.pos++
 		val, err := p.parseExpr()
 		if err != nil {
 			p.leaveDepth()
-			return 0, err
+			return nil, err
 		}
 		p.skipSpaces()
 		if p.pos >= len(p.src) || p.src[p.pos] != ')' {
 			p.leaveDepth()
-			return 0, fmt.Errorf("missing closing parenthesis")
+			return nil, fmt.Errorf("missing closing parenthesis")
 		}
 		p.pos++
 		p.leaveDepth()
 		return val, nil
 	}
 
-	// Number literal (digits and optional decimal point)
+	// Braced variable reference: {var_name}
+	if ch == '{' {
+		p.pos++
+		p.skipSpaces()
+		start := p.pos
+		for p.pos < len(p.src) {
+			c := p.src[p.pos]
+			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' {
+				p.pos++
+			} else {
+				break
+			}
+		}
+		rawIdent := p.src[start:p.pos]
+		p.skipSpaces()
+		if p.pos >= len(p.src) || p.src[p.pos] != '}' {
+			return nil, fmt.Errorf("missing closing '}' for variable %q", rawIdent)
+		}
+		p.pos++ // consume '}'
+		if rawIdent == "" {
+			return nil, fmt.Errorf("empty variable reference '{}'")
+		}
+		return p.lookupVar(rawIdent)
+	}
+
+	// Number literal (exact decimal parsed directly into big.Rat)
 	if (ch >= '0' && ch <= '9') || ch == '.' {
 		start := p.pos
 		dots := 0
@@ -200,7 +389,7 @@ func (p *formulaParser) parsePrimary() (float64, error) {
 			} else if c == '.' {
 				dots++
 				if dots > 1 {
-					return 0, fmt.Errorf("invalid number literal at position %d", start)
+					return nil, fmt.Errorf("invalid number literal at position %d", start)
 				}
 				p.pos++
 			} else {
@@ -209,16 +398,19 @@ func (p *formulaParser) parsePrimary() (float64, error) {
 		}
 		token := p.src[start:p.pos]
 		if token == "." {
-			return 0, fmt.Errorf("invalid number literal %q", token)
+			return nil, fmt.Errorf("invalid number literal %q", token)
 		}
-		num, err := strconv.ParseFloat(token, 64)
-		if err != nil || math.IsNaN(num) || math.IsInf(num, 0) {
-			return 0, fmt.Errorf("invalid number literal %q", token)
+		r, ok := new(big.Rat).SetString(token)
+		if !ok {
+			return nil, fmt.Errorf("invalid number literal %q", token)
 		}
-		return num, nil
+		if err := checkRatBounds(r); err != nil {
+			return nil, err
+		}
+		return r, nil
 	}
 
-	// Identifier (variable "age" or function "min", "max", "clamp")
+	// Identifier (bare variable or function call)
 	if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' {
 		start := p.pos
 		for p.pos < len(p.src) {
@@ -229,43 +421,51 @@ func (p *formulaParser) parsePrimary() (float64, error) {
 				break
 			}
 		}
-		ident := strings.ToLower(p.src[start:p.pos])
+		rawIdent := p.src[start:p.pos]
+		ident := strings.ToLower(rawIdent)
 		p.skipSpaces()
 		if p.pos < len(p.src) && p.src[p.pos] == '(' {
 			return p.parseFuncCall(ident)
 		}
-		if ident == "age" {
-			return p.age, nil
-		}
-		return 0, fmt.Errorf("unknown identifier %q (supported variable: age)", p.src[start:p.pos])
+		return p.lookupVar(rawIdent)
 	}
 
-	return 0, fmt.Errorf("unexpected character %q at position %d", ch, p.pos)
+	return nil, fmt.Errorf("unexpected character %q at position %d", ch, p.pos)
 }
 
-func (p *formulaParser) parseFuncCall(name string) (float64, error) {
+func (p *ratFormulaParser) lookupVar(raw string) (*big.Rat, error) {
+	key := strings.ToLower(strings.TrimSpace(raw))
+	if val, ok := p.vars[key]; ok {
+		return new(big.Rat).Set(val), nil
+	}
+	return nil, fmt.Errorf("unknown variable %q", raw)
+}
+
+func (p *ratFormulaParser) parseFuncCall(name string) (*big.Rat, error) {
+	if err := p.stepOp(); err != nil {
+		return nil, err
+	}
 	if err := p.enterDepth(); err != nil {
-		return 0, err
+		return nil, err
 	}
 	defer p.leaveDepth()
 
-	// Consume '('
-	p.pos++
-	var args []float64
+	p.pos++ // consume '('
+	var args []*big.Rat
 	p.skipSpaces()
 	if p.pos >= len(p.src) {
-		return 0, fmt.Errorf("unterminated function call %s(", name)
+		return nil, fmt.Errorf("unterminated function call %s(", name)
 	}
 	if p.src[p.pos] != ')' {
 		for {
 			arg, err := p.parseExpr()
 			if err != nil {
-				return 0, err
+				return nil, err
 			}
 			args = append(args, arg)
 			p.skipSpaces()
 			if p.pos >= len(p.src) {
-				return 0, fmt.Errorf("missing closing parenthesis in %s(...)", name)
+				return nil, fmt.Errorf("missing closing parenthesis in %s(...)", name)
 			}
 			if p.src[p.pos] == ',' {
 				p.pos++
@@ -274,7 +474,7 @@ func (p *formulaParser) parseFuncCall(name string) (float64, error) {
 			if p.src[p.pos] == ')' {
 				break
 			}
-			return 0, fmt.Errorf("expected ',' or ')' in %s(...), got %q", name, p.src[p.pos])
+			return nil, fmt.Errorf("expected ',' or ')' in %s(...), got %q", name, p.src[p.pos])
 		}
 	}
 	p.pos++ // consume ')'
@@ -282,42 +482,78 @@ func (p *formulaParser) parseFuncCall(name string) (float64, error) {
 	switch name {
 	case "min":
 		if len(args) < 2 {
-			return 0, fmt.Errorf("min() requires at least 2 arguments")
+			return nil, fmt.Errorf("min() requires at least 2 arguments")
 		}
 		best := args[0]
 		for _, a := range args[1:] {
-			if a < best {
+			if a.Cmp(best) < 0 {
 				best = a
 			}
 		}
-		return best, nil
+		return new(big.Rat).Set(best), nil
 	case "max":
 		if len(args) < 2 {
-			return 0, fmt.Errorf("max() requires at least 2 arguments")
+			return nil, fmt.Errorf("max() requires at least 2 arguments")
 		}
 		best := args[0]
 		for _, a := range args[1:] {
-			if a > best {
+			if a.Cmp(best) > 0 {
 				best = a
 			}
 		}
-		return best, nil
+		return new(big.Rat).Set(best), nil
 	case "clamp":
 		if len(args) != 3 {
-			return 0, fmt.Errorf("clamp(x, lo, hi) requires exactly 3 arguments")
+			return nil, fmt.Errorf("clamp(x, lo, hi) requires exactly 3 arguments")
 		}
 		x, lo, hi := args[0], args[1], args[2]
-		if lo > hi {
-			return 0, fmt.Errorf("clamp() requires lo <= hi")
+		if lo.Cmp(hi) > 0 {
+			return nil, fmt.Errorf("clamp() requires lo <= hi")
 		}
-		if x < lo {
-			return lo, nil
+		if x.Cmp(lo) < 0 {
+			return new(big.Rat).Set(lo), nil
 		}
-		if x > hi {
-			return hi, nil
+		if x.Cmp(hi) > 0 {
+			return new(big.Rat).Set(hi), nil
 		}
-		return x, nil
+		return new(big.Rat).Set(x), nil
+	case "abs":
+		if len(args) != 1 {
+			return nil, fmt.Errorf("abs(x) requires exactly 1 argument")
+		}
+		return new(big.Rat).Abs(args[0]), nil
+	case "round":
+		if len(args) != 1 {
+			return nil, fmt.Errorf("round(x) requires exactly 1 argument")
+		}
+		return DecimalFromRat(args[0], 0).Rat(), nil
+	case "floor":
+		if len(args) != 1 {
+			return nil, fmt.Errorf("floor(x) requires exactly 1 argument")
+		}
+		return ratFloor(args[0]), nil
+	case "ceil":
+		if len(args) != 1 {
+			return nil, fmt.Errorf("ceil(x) requires exactly 1 argument")
+		}
+		return ratCeil(args[0]), nil
 	default:
-		return 0, fmt.Errorf("unknown function %q (supported: min, max, clamp)", name)
+		return nil, fmt.Errorf("unknown function %q (supported: min, max, clamp, abs, round, floor, ceil)", name)
 	}
+}
+
+func ratFloor(r *big.Rat) *big.Rat {
+	q, rem := new(big.Int).QuoRem(r.Num(), r.Denom(), new(big.Int))
+	if r.Sign() < 0 && rem.Sign() != 0 {
+		q.Sub(q, big.NewInt(1))
+	}
+	return new(big.Rat).SetInt(q)
+}
+
+func ratCeil(r *big.Rat) *big.Rat {
+	q, rem := new(big.Int).QuoRem(r.Num(), r.Denom(), new(big.Int))
+	if r.Sign() > 0 && rem.Sign() != 0 {
+		q.Add(q, big.NewInt(1))
+	}
+	return new(big.Rat).SetInt(q)
 }

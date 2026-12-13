@@ -100,6 +100,10 @@ export function openModal(opts) {
 
   activeModalClose = dismissible ? close : null;
 
+  closeActivePayeeAutocomplete();
+  closeActiveCustomSelect();
+  closeActiveCustomDate();
+
   root.innerHTML = `
     <div class="modal-backdrop" data-modal-backdrop></div>
     <div class="modal-card modal-${escapeAttr(width)}" data-testid="${escapeAttr(testId)}">
@@ -119,10 +123,8 @@ export function openModal(opts) {
 
   if (dismissible) {
     const backdrop = root.querySelector('[data-modal-backdrop]');
-    const closeBtn = root.querySelector('[data-modal-close]');
     if (backdrop) backdrop.addEventListener('click', close);
-    if (closeBtn) closeBtn.addEventListener('click', close);
-    root.querySelectorAll('[data-modal-cancel]').forEach((btn) => {
+    root.querySelectorAll('[data-modal-close], [data-modal-cancel]').forEach((btn) => {
       btn.addEventListener('click', close);
     });
   }

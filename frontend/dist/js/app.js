@@ -1206,6 +1206,7 @@ function bindSidebarEvents() {
 
   dom.sidebar.querySelector('#sidebar-fx-settings-btn')?.addEventListener('click', () => {
     state.activeView = 'assets';
+    state.forceAssetsTab = true;
     saveSessionContext();
     renderShell();
   });
@@ -1405,6 +1406,11 @@ function renderActiveView() {
     selectedAssetId: state.selectedAssetId,
     focusAssetId: state.focusAssetId,
     clearFocusAsset: () => { state.focusAssetId = null; },
+    consumeForceAssetsTab: () => {
+      const v = Boolean(state.forceAssetsTab);
+      state.forceAssetsTab = false;
+      return v;
+    },
     accounts: state.accounts,
     positions: state.positions,
     assets: state.assets,
@@ -1441,6 +1447,7 @@ function renderActiveView() {
     onNavigateToAsset: (assetId = null) => {
       state.activeView = 'assets';
       state.focusAssetId = assetId || null;
+      state.forceAssetsTab = true;
       saveSessionContext();
       renderShell();
     },

@@ -32,7 +32,7 @@ const (
 	SaltExtension     = ".salt"
 	EnvWorkspaceDir   = "HUEY_WORKSPACE_DIR"
 	MetaAppID         = "huey-finance"
-	SchemaVersion     = "18"
+	SchemaVersion     = "21"
 	CipherLabel       = "Adiantum (XChaCha12-AES-NH-Poly1305) · Argon2id"
 	kdfSaltDomain     = "huey-finance-vault-v1"
 	saltSizeBytes     = 32
@@ -1003,51 +1003,62 @@ func (v *Vault) initSchema() error {
 }
 
 func (v *Vault) ensureSchemaMigrations() error {
-	// Fast read-only path: when an already-migrated Schema v7 vault is opened (e.g. by huey-cli),
+	// Fast read-only path: when an already-migrated Schema v20 vault is opened (e.g. by huey-cli),
 	// avoid issuing DDL writes so read commands never contend for SQLite write locks.
 	var currentSchema string
 	_ = v.db.QueryRow(`SELECT value FROM _huey_meta WHERE key = 'schema_version'`).Scan(&currentSchema)
 	if currentSchema == SchemaVersion {
-		hasFX, err0 := columnExists(v.db, "transactions", "fx_rate")
-		hasBaseMinor, err0b := columnExists(v.db, "transactions", "base_amount_minor")
-		hasExtID, err0c := columnExists(v.db, "transactions", "external_id")
-		hasFormula, err1 := columnExists(v.db, "asset_classes", "target_formula")
-		hasParserScript, err2b := columnExists(v.db, "import_parsers", "script")
-		hasCatTarget, err2c := columnExists(v.db, "categories", "target_amount_minor")
-		hasAutofillMode, err2d := columnExists(v.db, "categories", "autofill_mode")
-		hasAutofillAvg, err2e := columnExists(v.db, "categories", "autofill_avg_months")
-		hasTxAccMinorIdx, err2f := indexExists(v.db, "idx_tx_budget_account_minor")
-		hasPriceFetchers, err2i := columnExists(v.db, "price_fetchers", "script")
-		hasMatchedTxID, err2k := columnExists(v.db, "transactions", "matched_tx_id")
-		hasMatchedTxIdx, err2l := indexExists(v.db, "idx_tx_budget_matched")
-		hasParserSortOrder, err2m := columnExists(v.db, "import_parsers", "sort_order")
-		hasHookSortOrder, err2n := columnExists(v.db, "automation_hooks", "sort_order")
-		hasPriceFetcherSortOrder, err2o := columnExists(v.db, "price_fetchers", "sort_order")
-		hasSubTxFlag, err2p := columnExists(v.db, "sub_transactions", "flag")
-		hasAssetsTable, err2q := columnExists(v.db, "assets", "unit_price_micros")
-		hasPositionsTable, err2r := columnExists(v.db, "positions", "in_allocation")
-		hasAssetPricesTable, err2s := columnExists(v.db, "asset_prices", "price_micros")
-		hasTxPosID, err2t := columnExists(v.db, "transactions", "position_id")
-		hasCatAllocClass, err2u := columnExists(v.db, "categories", "allocation_asset_class_id")
-		hasTxPosIdx, err2v := indexHasColumn(v.db, "idx_tx_budget_pos_qty", "cleared")
-		hasTxPosDateIdx, err2w := indexHasColumn(v.db, "idx_tx_pos_date_qty", "cleared")
-		hasTxPosDateBudgetIdx, err2x := indexHasColumn(v.db, "idx_tx_pos_date_qty", "budget_id")
-		hasCatIsSavings, err2y := columnExists(v.db, "categories", "is_savings")
-		var nonCentMB int
-		err3 := v.db.QueryRow(`SELECT COUNT(*) FROM monthly_budgets WHERE (budgeted % 10) != 0 OR (budgeted != 0 AND budgeted_minor = 0)`).Scan(&nonCentMB)
-		if err0 == nil && err0b == nil && err0c == nil && err1 == nil && err2b == nil && err2c == nil && err2d == nil && err2e == nil && err2f == nil && err2i == nil && err2k == nil && err2l == nil && err2m == nil && err2n == nil && err2o == nil && err2p == nil && err2q == nil && err2r == nil && err2s == nil && err2t == nil && err2u == nil && err2v == nil && err2w == nil && err2x == nil && err2y == nil && err3 == nil && hasFX && hasBaseMinor && hasExtID && hasFormula && hasParserScript && hasCatTarget && hasAutofillMode && hasAutofillAvg && hasTxAccMinorIdx && hasPriceFetchers && hasMatchedTxID && hasMatchedTxIdx && hasParserSortOrder && hasHookSortOrder && hasPriceFetcherSortOrder && hasSubTxFlag && hasAssetsTable && hasPositionsTable && hasAssetPricesTable && hasTxPosID && hasCatAllocClass && hasTxPosIdx && hasTxPosDateIdx && hasTxPosDateBudgetIdx && hasCatIsSavings && nonCentMB == 0 {
+		hasTxAmtInt, err0 := columnExists(v.db, "transactions", "amount_int")
+		hasFXRateInt, err1 := columnExists(v.db, "fx_rates", "rate_int")
+		hasPortfolios, err2 := tableExists(v.db, "portfolios")
+		hasEarmarks, err3 := tableExists(v.db, "portfolio_earmarks")
+		hasPriorities, err4 := tableExists(v.db, "portfolio_account_priorities")
+		hasPosIdx, err5 := indexHasColumn(v.db, "idx_tx_budget_pos_qty", "quantity_int")
+		hasPosDateIdx, err6 := indexHasColumn(v.db, "idx_tx_pos_date_qty", "quantity_int")
+		hasAccAmtIdx, err7 := indexExists(v.db, "idx_tx_budget_account_amt")
+		hasCatIsSavings, err8 := columnExists(v.db, "categories", "is_savings")
+		hasPosGlobalIdx, err9 := indexHasColumn(v.db, "idx_tx_pos_qty_global", "quantity_int")
+		hasEarmarkAccID, err10 := columnExists(v.db, "portfolio_earmarks", "account_id")
+		hasEarmarkAccIdx, err11 := indexExists(v.db, "idx_portfolio_earmarks_account")
+		if err0 == nil && err1 == nil && err2 == nil && err3 == nil && err4 == nil && err5 == nil && err6 == nil && err7 == nil && err8 == nil && err9 == nil && err10 == nil && err11 == nil &&
+			hasTxAmtInt && hasFXRateInt && hasPortfolios && hasEarmarks && hasPriorities && hasPosIdx && hasPosDateIdx && hasAccAmtIdx && hasCatIsSavings && hasPosGlobalIdx && hasEarmarkAccID && hasEarmarkAccIdx {
 			return nil
 		}
 	}
 
-	// Pre-migration encrypted auto-backup before upgrading any pre-v18 vault; abort (vault untouched) if it fails.
+	// Pre-migration encrypted auto-backup before upgrading any pre-v21 vault; abort (vault untouched) if it fails.
 	if currentSchema != "" && currentSchema != SchemaVersion && v.path != "" {
 		if _, err := v.createBackupSnapshotLocked("pre-v"+SchemaVersion, false); err != nil {
 			return fmt.Errorf("pre-migration backup failed; vault left untouched: %w", err)
 		}
 	}
 
-	if err := execSchema(v.db); err != nil {
+	// Fast upgrade path for v20 vaults directly to v21.
+	if currentSchema == "20" {
+		return MigrateV20ToV21(v.db)
+	}
+	// Fast upgrade path for v18 and v19 vaults directly to v20 -> v21 without touching pre-v18 legacy DDL.
+	if currentSchema == "18" || currentSchema == "19" {
+		if err := ensureColumnExists(v.db, "categories", "is_savings", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+		if err := v.migrateToSchemaV20(currentSchema); err != nil {
+			return err
+		}
+		return MigrateV20ToV21(v.db)
+	}
+	if currentSchema == SchemaVersion {
+		if err := execSchema(v.db); err != nil {
+			return err
+		}
+		if err := ensureColumnExists(v.db, "categories", "is_savings", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+		return execPostMigrationIndexes(v.db)
+	}
+
+	// Pre-v18 legacy vault upgrade path: upgrade through v18 first, then v18 -> v19 -> v20.
+	if err := execSchemaV18(v.db); err != nil {
 		return err
 	}
 	// Migrate v1/v2/v3 vaults seamlessly by adding multi-currency, split-transfer, and frozen fx_rate columns if absent.
@@ -1071,9 +1082,11 @@ func (v *Vault) ensureSchemaMigrations() error {
 		}
 		// Backfill existing transactions with their account/position currency's current rate_to_base.
 		hasAccCur, _ := columnExists(v.db, "accounts", "currency_code")
-		var backfillSQL string
-		if hasAccCur {
-			backfillSQL = `
+		hasFXRateReal, _ := columnExists(v.db, "fx_rates", "rate_to_base")
+		if hasFXRateReal {
+			var backfillSQL string
+			if hasAccCur {
+				backfillSQL = `
 			UPDATE transactions
 			SET fx_rate = COALESCE(
 				(SELECT CASE
@@ -1086,8 +1099,8 @@ func (v *Vault) ensureSchemaMigrations() error {
 				 WHERE a.id = transactions.account_id),
 				1.0
 			)`
-		} else {
-			backfillSQL = `
+			} else {
+				backfillSQL = `
 			UPDATE transactions
 			SET fx_rate = COALESCE(
 				(SELECT CASE
@@ -1101,9 +1114,10 @@ func (v *Vault) ensureSchemaMigrations() error {
 				 WHERE pos.id = transactions.position_id),
 				1.0
 			)`
-		}
-		if _, err := v.db.Exec(backfillSQL); err != nil {
-			return err
+			}
+			if _, err := v.db.Exec(backfillSQL); err != nil {
+				return err
+			}
 		}
 	}
 	if err := ensureColumnExists(v.db, "sub_transactions", "payee_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
@@ -1157,7 +1171,10 @@ func (v *Vault) ensureSchemaMigrations() error {
 	}
 
 	var nonCentMB int
-	_ = v.db.QueryRow(`SELECT COUNT(*) FROM monthly_budgets WHERE (budgeted % 10) != 0 OR (budgeted != 0 AND budgeted_minor = 0)`).Scan(&nonCentMB)
+	hasMBBudgeted, _ := columnExists(v.db, "monthly_budgets", "budgeted")
+	if hasMBBudgeted {
+		_ = v.db.QueryRow(`SELECT COUNT(*) FROM monthly_budgets WHERE (budgeted % 10) != 0 OR (budgeted != 0 AND budgeted_minor = 0)`).Scan(&nonCentMB)
+	}
 
 	if !hadFXRate || !hadTxBaseMinor || (currentSchema != "5" && currentSchema != "6" && currentSchema != "7" && currentSchema != "8" && currentSchema != "9" && currentSchema != "10" && currentSchema != "11" && currentSchema != "12" && currentSchema != "13" && currentSchema != "14" && currentSchema != "15" && currentSchema != "16" && currentSchema != "17" && currentSchema != SchemaVersion) || nonCentMB > 0 {
 		if err := v.migrateToExactMinorUnits(); err != nil {
@@ -1171,6 +1188,13 @@ func (v *Vault) ensureSchemaMigrations() error {
 	}
 	// Schema v18: Multi-Asset Unified Ledger (assets, positions, asset_prices, position-based transactions) + lossless migration.
 	if err := v.migrateToSchemaV18(currentSchema); err != nil {
+		return err
+	}
+	// Schema v18 -> v19 (interim) -> v20 (clean) -> v21 (account-scoped earmarks).
+	if err := v.migrateToSchemaV20("18"); err != nil {
+		return err
+	}
+	if err := MigrateV20ToV21(v.db); err != nil {
 		return err
 	}
 	return nil
@@ -1275,6 +1299,12 @@ func (v *Vault) migrateToSchemaV14(currentSchema string) error {
 func (v *Vault) migrateToExactMinorUnits() error {
 	// Schema probes must run BEFORE Begin: the pool holds a single connection, so querying v.db while tx is open deadlocks.
 	hasAccCur, _ := columnExists(v.db, "accounts", "currency_code")
+	hasMBBudgeted, _ := columnExists(v.db, "monthly_budgets", "budgeted")
+	hasTxAmount, _ := columnExists(v.db, "transactions", "amount")
+	hasSubAmount, _ := columnExists(v.db, "sub_transactions", "amount")
+	if !hasMBBudgeted && !hasTxAmount && !hasSubAmount {
+		return nil
+	}
 	tx, err := v.db.Begin()
 	if err != nil {
 		return err
@@ -1282,88 +1312,70 @@ func (v *Vault) migrateToExactMinorUnits() error {
 	defer tx.Rollback()
 
 	// 1. Heal & backfill monthly_budgets.
-	mbRows, err := tx.Query(`
+	if hasMBBudgeted {
+		mbRows, err := tx.Query(`
 		SELECT mb.budget_id, mb.month, mb.category_id, mb.budgeted, COALESCE(b.currency_code, 'USD')
 		FROM monthly_budgets mb
 		LEFT JOIN budgets b ON b.id = mb.budget_id
 	`)
-	if err != nil {
-		return err
-	}
-	defer mbRows.Close()
-	type mbFix struct {
-		budgetID string
-		month    string
-		catID    string
-		minor    int64
-		dp       int
-		milli    int64
-	}
-	var mbFixes []mbFix
-	for mbRows.Next() {
-		var budgetID, month, catID, baseCur string
-		var budMilli int64
-		if err := mbRows.Scan(&budgetID, &month, &catID, &budMilli, &baseCur); err != nil {
+		if err != nil {
+			return err
+		}
+		defer mbRows.Close()
+		type mbFix struct {
+			budgetID string
+			month    string
+			catID    string
+			minor    int64
+			dp       int
+			milli    int64
+		}
+		var mbFixes []mbFix
+		for mbRows.Next() {
+			var budgetID, month, catID, baseCur string
+			var budMilli int64
+			if err := mbRows.Scan(&budgetID, &month, &catID, &budMilli, &baseCur); err != nil {
+				mbRows.Close()
+				return err
+			}
+			dp := CurrencyDecimalPlaces(baseCur)
+			minor := MilliToMinor(budMilli, dp)
+			mbFixes = append(mbFixes, mbFix{
+				budgetID: budgetID,
+				month:    month,
+				catID:    catID,
+				minor:    minor,
+				dp:       dp,
+				milli:    MinorToMilli(minor, dp),
+			})
+		}
+		if err := mbRows.Err(); err != nil {
 			mbRows.Close()
 			return err
 		}
-		dp := CurrencyDecimalPlaces(baseCur)
-		minor := MilliToMinor(budMilli, dp)
-		mbFixes = append(mbFixes, mbFix{
-			budgetID: budgetID,
-			month:    month,
-			catID:    catID,
-			minor:    minor,
-			dp:       dp,
-			milli:    MinorToMilli(minor, dp),
-		})
-	}
-	if err := mbRows.Err(); err != nil {
 		mbRows.Close()
-		return err
-	}
-	mbRows.Close()
 
-	if len(mbFixes) > 0 {
-		stmt, err := tx.Prepare(`
+		if len(mbFixes) > 0 {
+			stmt, err := tx.Prepare(`
 			UPDATE monthly_budgets
 			SET budgeted_minor = ?, decimal_places = ?, budgeted = ?
 			WHERE budget_id = ? AND month = ? AND category_id = ?
 		`)
-		if err != nil {
-			return err
-		}
-		defer stmt.Close()
-		for _, f := range mbFixes {
-			if _, err := stmt.Exec(f.minor, f.dp, f.milli, f.budgetID, f.month, f.catID); err != nil {
-				stmt.Close()
+			if err != nil {
 				return err
 			}
+			defer stmt.Close()
+			for _, f := range mbFixes {
+				if _, err := stmt.Exec(f.minor, f.dp, f.milli, f.budgetID, f.month, f.catID); err != nil {
+					stmt.Close()
+					return err
+				}
+			}
+			stmt.Close()
 		}
-		stmt.Close()
 	}
 
 	// 2. Backfill transactions with exact native minor units and frozen base minor units.
-	txSelectSQL := `
-		SELECT t.id, t.amount, t.fx_rate, COALESCE(ast.quote_currency, b.currency_code, 'USD'), COALESCE(b.currency_code, 'USD')
-		FROM transactions t
-		LEFT JOIN positions pos ON pos.id = t.position_id
-		LEFT JOIN assets ast ON ast.id = pos.asset_id
-		LEFT JOIN budgets b ON b.id = t.budget_id
-	`
-	if hasAccCur {
-		txSelectSQL = `
-		SELECT t.id, t.amount, t.fx_rate, COALESCE(a.currency_code, b.currency_code, 'USD'), COALESCE(b.currency_code, 'USD')
-		FROM transactions t
-		LEFT JOIN accounts a ON a.id = t.account_id
-		LEFT JOIN budgets b ON b.id = t.budget_id
-	`
-	}
-	txRows, err := tx.Query(txSelectSQL)
-	if err != nil {
-		return err
-	}
-	defer txRows.Close()
 	type txFix struct {
 		id        string
 		amtMinor  int64
@@ -1373,59 +1385,84 @@ func (v *Vault) migrateToExactMinorUnits() error {
 		fxRate    float64
 	}
 	txMap := make(map[string]txFix)
-	var txFixes []txFix
-	for txRows.Next() {
-		var id, accCur, baseCur string
-		var amtMilli int64
-		var fxRate float64
-		if err := txRows.Scan(&id, &amtMilli, &fxRate, &accCur, &baseCur); err != nil {
+	if hasTxAmount {
+		txSelectSQL := `
+		SELECT t.id, t.amount, t.fx_rate, COALESCE(ast.quote_currency, b.currency_code, 'USD'), COALESCE(b.currency_code, 'USD')
+		FROM transactions t
+		LEFT JOIN positions pos ON pos.id = t.position_id
+		LEFT JOIN assets ast ON ast.id = pos.asset_id
+		LEFT JOIN budgets b ON b.id = t.budget_id
+	`
+		if hasAccCur {
+			txSelectSQL = `
+		SELECT t.id, t.amount, t.fx_rate, COALESCE(a.currency_code, b.currency_code, 'USD'), COALESCE(b.currency_code, 'USD')
+		FROM transactions t
+		LEFT JOIN accounts a ON a.id = t.account_id
+		LEFT JOIN budgets b ON b.id = t.budget_id
+	`
+		}
+		txRows, err := tx.Query(txSelectSQL)
+		if err != nil {
+			return err
+		}
+		defer txRows.Close()
+		var txFixes []txFix
+		for txRows.Next() {
+			var id, accCur, baseCur string
+			var amtMilli int64
+			var fxRate float64
+			if err := txRows.Scan(&id, &amtMilli, &fxRate, &accCur, &baseCur); err != nil {
+				txRows.Close()
+				return err
+			}
+			if ValidateFXRate(fxRate) != nil {
+				fxRate = 1.0
+			}
+			dp := CurrencyDecimalPlaces(accCur)
+			baseDP := CurrencyDecimalPlaces(baseCur)
+			amtMinor := MilliToMinor(amtMilli, dp)
+			baseMinor := ConvertMinorWithRate(amtMinor, dp, fxRate, baseDP)
+			f := txFix{
+				id:        id,
+				amtMinor:  amtMinor,
+				dp:        dp,
+				baseMinor: baseMinor,
+				baseDP:    baseDP,
+				fxRate:    fxRate,
+			}
+			txFixes = append(txFixes, f)
+			txMap[id] = f
+		}
+		if err := txRows.Err(); err != nil {
 			txRows.Close()
 			return err
 		}
-		if ValidateFXRate(fxRate) != nil {
-			fxRate = 1.0
-		}
-		dp := CurrencyDecimalPlaces(accCur)
-		baseDP := CurrencyDecimalPlaces(baseCur)
-		amtMinor := MilliToMinor(amtMilli, dp)
-		baseMinor := ConvertMinorWithRate(amtMinor, dp, fxRate, baseDP)
-		f := txFix{
-			id:        id,
-			amtMinor:  amtMinor,
-			dp:        dp,
-			baseMinor: baseMinor,
-			baseDP:    baseDP,
-			fxRate:    fxRate,
-		}
-		txFixes = append(txFixes, f)
-		txMap[id] = f
-	}
-	if err := txRows.Err(); err != nil {
 		txRows.Close()
-		return err
-	}
-	txRows.Close()
 
-	if len(txFixes) > 0 {
-		stmt, err := tx.Prepare(`
+		if len(txFixes) > 0 {
+			stmt, err := tx.Prepare(`
 			UPDATE transactions
 			SET amount = ?, amount_minor = ?, decimal_places = ?, base_amount_minor = ?, base_decimal_places = ?
 			WHERE id = ?
 		`)
-		if err != nil {
-			return err
-		}
-		defer stmt.Close()
-		for _, f := range txFixes {
-			if _, err := stmt.Exec(MinorToMilli(f.amtMinor, f.dp), f.amtMinor, f.dp, f.baseMinor, f.baseDP, f.id); err != nil {
-				stmt.Close()
+			if err != nil {
 				return err
 			}
+			defer stmt.Close()
+			for _, f := range txFixes {
+				if _, err := stmt.Exec(MinorToMilli(f.amtMinor, f.dp), f.amtMinor, f.dp, f.baseMinor, f.baseDP, f.id); err != nil {
+					stmt.Close()
+					return err
+				}
+			}
+			stmt.Close()
 		}
-		stmt.Close()
 	}
 
 	// 3. Backfill sub_transactions grouped by parent transaction so split sums match parent identically.
+	if !hasSubAmount {
+		return tx.Commit()
+	}
 	type subRaw struct {
 		id       string
 		amtMilli int64
@@ -1552,6 +1589,169 @@ func ensureColumnExists(db *sql.DB, table, column, def string) error {
 }
 
 func execSchema(db *sql.DB) error {
+	const ddl = `
+CREATE TABLE IF NOT EXISTS _huey_meta (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS budgets (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	currency_code TEXT NOT NULL DEFAULT 'USD',
+	currency_locale TEXT NOT NULL DEFAULT 'en_US',
+	date_locale TEXT NOT NULL DEFAULT 'en_US',
+	source_type TEXT NOT NULL DEFAULT 'native',
+	source_path TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS fx_rates (
+	currency_code TEXT PRIMARY KEY,
+	rate_int TEXT NOT NULL DEFAULT '1',
+	rate_scale INTEGER NOT NULL DEFAULT 0,
+	updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS imported_ynab_sources (
+	source_path TEXT PRIMARY KEY,
+	budget_id TEXT NOT NULL REFERENCES budgets(id) ON DELETE CASCADE,
+	name TEXT NOT NULL DEFAULT '',
+	currency_code TEXT NOT NULL DEFAULT 'USD',
+	imported_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS accounts (
+	id TEXT PRIMARY KEY,
+	budget_id TEXT NOT NULL REFERENCES budgets(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	account_type TEXT NOT NULL DEFAULT 'Checking',
+	hidden BOOLEAN NOT NULL DEFAULT 0,
+	sortable_index INTEGER NOT NULL DEFAULT 0,
+	note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_accounts_budget ON accounts(budget_id);
+
+CREATE TABLE IF NOT EXISTS master_categories (
+	id TEXT PRIMARY KEY,
+	budget_id TEXT NOT NULL REFERENCES budgets(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	hidden BOOLEAN NOT NULL DEFAULT 0,
+	sortable_index INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_master_cats_budget ON master_categories(budget_id);
+
+CREATE TABLE IF NOT EXISTS categories (
+	id TEXT PRIMARY KEY,
+	budget_id TEXT NOT NULL REFERENCES budgets(id) ON DELETE CASCADE,
+	master_category_id TEXT NOT NULL REFERENCES master_categories(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	hidden BOOLEAN NOT NULL DEFAULT 0,
+	sortable_index INTEGER NOT NULL DEFAULT 0,
+	note TEXT NOT NULL DEFAULT '',
+	target_amount_int TEXT DEFAULT NULL,
+	target_amount_scale INTEGER DEFAULT NULL,
+	autofill_mode TEXT NOT NULL DEFAULT '',
+	autofill_avg_months INTEGER NOT NULL DEFAULT 0,
+	is_savings INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_cats_budget ON categories(budget_id);
+
+CREATE TABLE IF NOT EXISTS payees (
+	id TEXT PRIMARY KEY,
+	budget_id TEXT NOT NULL REFERENCES budgets(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	target_account_id TEXT NOT NULL DEFAULT '',
+	target_position_id TEXT NOT NULL DEFAULT '',
+	auto_fill_category_id TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_payees_budget ON payees(budget_id);
+
+CREATE TABLE IF NOT EXISTS monthly_budgets (
+	budget_id TEXT NOT NULL REFERENCES budgets(id) ON DELETE CASCADE,
+	month TEXT NOT NULL,
+	category_id TEXT NOT NULL,
+	budgeted_int TEXT NOT NULL DEFAULT '0',
+	budgeted_scale INTEGER NOT NULL DEFAULT 2,
+	overspending_handling TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (budget_id, month, category_id)
+);
+CREATE INDEX IF NOT EXISTS idx_monthly_budgets_lookup ON monthly_budgets(budget_id, month);
+
+CREATE TABLE IF NOT EXISTS transactions (
+	id TEXT PRIMARY KEY,
+	budget_id TEXT NOT NULL REFERENCES budgets(id) ON DELETE CASCADE,
+	account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+	position_id TEXT NOT NULL DEFAULT '',
+	date TEXT NOT NULL,
+	amount_int TEXT NOT NULL DEFAULT '0',
+	amount_scale INTEGER NOT NULL DEFAULT 2,
+	quantity_int TEXT NOT NULL DEFAULT '0',
+	quantity_scale INTEGER NOT NULL DEFAULT 2,
+	unit_price_int TEXT NOT NULL DEFAULT '0',
+	unit_price_scale INTEGER NOT NULL DEFAULT 6,
+	base_amount_int TEXT NOT NULL DEFAULT '0',
+	base_amount_scale INTEGER NOT NULL DEFAULT 2,
+	payee_id TEXT NOT NULL DEFAULT '',
+	category_id TEXT NOT NULL DEFAULT '',
+	memo TEXT NOT NULL DEFAULT '',
+	cleared TEXT NOT NULL DEFAULT 'Uncleared',
+	flag TEXT NOT NULL DEFAULT '',
+	transfer_account_id TEXT NOT NULL DEFAULT '',
+	transfer_position_id TEXT NOT NULL DEFAULT '',
+	transfer_transaction_id TEXT NOT NULL DEFAULT '',
+	exchange_rate_int TEXT NOT NULL DEFAULT '1',
+	exchange_rate_scale INTEGER NOT NULL DEFAULT 0,
+	fx_rate_int TEXT NOT NULL DEFAULT '1',
+	fx_rate_scale INTEGER NOT NULL DEFAULT 0,
+	external_id TEXT NOT NULL DEFAULT '',
+	matched_tx_id TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_tx_budget_date ON transactions(budget_id, date DESC);
+CREATE INDEX IF NOT EXISTS idx_tx_account_date ON transactions(account_id, date DESC);
+CREATE INDEX IF NOT EXISTS idx_tx_category ON transactions(budget_id, category_id);
+
+CREATE TABLE IF NOT EXISTS sub_transactions (
+	id TEXT PRIMARY KEY,
+	transaction_id TEXT NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+	category_id TEXT NOT NULL DEFAULT '',
+	amount_int TEXT NOT NULL DEFAULT '0',
+	amount_scale INTEGER NOT NULL DEFAULT 2,
+	base_amount_int TEXT NOT NULL DEFAULT '0',
+	base_amount_scale INTEGER NOT NULL DEFAULT 2,
+	memo TEXT NOT NULL DEFAULT '',
+	flag TEXT NOT NULL DEFAULT '',
+	payee_id TEXT NOT NULL DEFAULT '',
+	transfer_account_id TEXT NOT NULL DEFAULT '',
+	transfer_position_id TEXT NOT NULL DEFAULT '',
+	transfer_transaction_id TEXT NOT NULL DEFAULT '',
+	exchange_rate_int TEXT NOT NULL DEFAULT '1',
+	exchange_rate_scale INTEGER NOT NULL DEFAULT 0,
+	transfer_amount_int TEXT NOT NULL DEFAULT '0',
+	transfer_amount_scale INTEGER NOT NULL DEFAULT 3
+);
+CREATE INDEX IF NOT EXISTS idx_subtx_tx ON sub_transactions(transaction_id);
+
+CREATE TABLE IF NOT EXISTS scheduled_transactions (
+	id TEXT PRIMARY KEY,
+	budget_id TEXT NOT NULL REFERENCES budgets(id) ON DELETE CASCADE,
+	account_id TEXT NOT NULL,
+	position_id TEXT NOT NULL DEFAULT '',
+	date TEXT NOT NULL,
+	frequency TEXT NOT NULL DEFAULT '',
+	amount_int TEXT NOT NULL DEFAULT '0',
+	amount_scale INTEGER NOT NULL DEFAULT 3,
+	payee_id TEXT NOT NULL DEFAULT '',
+	category_id TEXT NOT NULL DEFAULT '',
+	memo TEXT NOT NULL DEFAULT ''
+);
+` + allocationSchemaV20DDL + multiPortfolioSchemaDDL + multiAssetSchemaV20DDL + importParsersSchemaDDL + automationHooksSchemaDDL + priceFetchersSchemaDDL
+	_, err := db.Exec(ddl)
+	return err
+}
+
+// execSchemaV18 creates the legacy Schema v18 tables when upgrading pre-v18 vaults through v18 -> v19 -> v20.
+func execSchemaV18(db *sql.DB) error {
 	const ddl = `
 CREATE TABLE IF NOT EXISTS _huey_meta (
 	key TEXT PRIMARY KEY,
@@ -1754,6 +1954,73 @@ CREATE TABLE IF NOT EXISTS import_parsers (
 CREATE INDEX IF NOT EXISTS idx_import_parsers_budget ON import_parsers(budget_id);
 `
 
+const multiAssetSchemaV20DDL = `
+CREATE TABLE IF NOT EXISTS assets (
+	id TEXT PRIMARY KEY,
+	budget_id TEXT NOT NULL REFERENCES budgets(id) ON DELETE CASCADE,
+	code TEXT NOT NULL,
+	name TEXT NOT NULL,
+	kind TEXT NOT NULL DEFAULT 'cash',
+	quote_currency TEXT NOT NULL DEFAULT '',
+	precision INTEGER NOT NULL DEFAULT 2,
+	asset_class_id TEXT NOT NULL DEFAULT '',
+	ticker TEXT NOT NULL DEFAULT '',
+	valuation_mode TEXT NOT NULL DEFAULT 'manual',
+	unit_price_int TEXT NOT NULL DEFAULT '0',
+	unit_price_scale INTEGER NOT NULL DEFAULT 6,
+	price_plugin_id TEXT NOT NULL DEFAULT '',
+	price_params_json TEXT NOT NULL DEFAULT '',
+	price_updated_at TEXT NOT NULL DEFAULT '',
+	price_error TEXT NOT NULL DEFAULT '',
+	notes TEXT NOT NULL DEFAULT '',
+	UNIQUE(budget_id, code)
+);
+CREATE INDEX IF NOT EXISTS idx_assets_budget_kind ON assets(budget_id, kind);
+
+CREATE TABLE IF NOT EXISTS positions (
+	id TEXT PRIMARY KEY,
+	budget_id TEXT NOT NULL REFERENCES budgets(id) ON DELETE CASCADE,
+	account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+	asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+	on_budget INTEGER NOT NULL DEFAULT 0,
+	hidden INTEGER NOT NULL DEFAULT 0,
+	sortable_index INTEGER NOT NULL DEFAULT 0,
+	note TEXT NOT NULL DEFAULT '',
+	UNIQUE(account_id, asset_id)
+);
+CREATE INDEX IF NOT EXISTS idx_positions_budget_account ON positions(budget_id, account_id);
+CREATE INDEX IF NOT EXISTS idx_positions_budget_asset ON positions(budget_id, asset_id);
+CREATE INDEX IF NOT EXISTS idx_positions_budget_onbudget ON positions(budget_id, on_budget);
+
+CREATE TABLE IF NOT EXISTS asset_prices (
+	asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+	date TEXT NOT NULL,
+	price_int TEXT NOT NULL DEFAULT '0',
+	price_scale INTEGER NOT NULL DEFAULT 6,
+	rate_int TEXT NOT NULL DEFAULT '0',
+	rate_scale INTEGER NOT NULL DEFAULT 0,
+	quote_currency TEXT NOT NULL DEFAULT '',
+	source TEXT NOT NULL DEFAULT 'manual',
+	updated_at TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (asset_id, date)
+);
+CREATE INDEX IF NOT EXISTS idx_asset_prices_asset_date ON asset_prices(asset_id, date DESC);
+`
+
+const allocationSchemaV20DDL = `
+CREATE TABLE IF NOT EXISTS asset_classes (
+	id TEXT PRIMARY KEY,
+	budget_id TEXT NOT NULL REFERENCES budgets(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	color TEXT NOT NULL DEFAULT '#18181B',
+	asset_kind TEXT NOT NULL DEFAULT 'variable',
+	target_pct_bps INTEGER NOT NULL DEFAULT 0,
+	target_formula TEXT NOT NULL DEFAULT '',
+	sort_order INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_asset_classes_budget ON asset_classes(budget_id);
+`
+
 const multiAssetSchemaDDL = `
 CREATE TABLE IF NOT EXISTS assets (
 	id TEXT PRIMARY KEY,
@@ -1838,32 +2105,38 @@ func tableExists(db *sql.DB, tableName string) (bool, error) {
 	return name != "", nil
 }
 
-// execPostMigrationIndexes creates indexes that depend on columns added in v5..v18 migrations.
-// It must only run on fresh DBs or after ensureColumnExists has added those columns.
+// execPostMigrationIndexes creates covering indexes for Schema v20.
 func execPostMigrationIndexes(db *sql.DB) error {
-	// Refresh v18 covering indexes on existing vaults if they were created without `cleared` (or `budget_id`).
-	if hasCleared, err := indexHasColumn(db, "idx_tx_budget_pos_qty", "cleared"); err == nil && !hasCleared {
+	// Drop any legacy v18 covering indexes if they still exist with old column sets.
+	for _, oldIdx := range []string{"idx_tx_budget_account_minor"} {
+		_, _ = db.Exec(`DROP INDEX IF EXISTS ` + oldIdx)
+	}
+	if hasQtyInt, err := indexHasColumn(db, "idx_tx_budget_pos_qty", "quantity_int"); err == nil && !hasQtyInt {
 		if _, err := db.Exec(`DROP INDEX IF EXISTS idx_tx_budget_pos_qty`); err != nil {
 			return err
 		}
 	}
-	hasDateCleared, err1 := indexHasColumn(db, "idx_tx_pos_date_qty", "cleared")
-	hasDateBudget, err2 := indexHasColumn(db, "idx_tx_pos_date_qty", "budget_id")
-	if err1 == nil && err2 == nil && (!hasDateCleared || !hasDateBudget) {
+	if hasDateQtyInt, err := indexHasColumn(db, "idx_tx_pos_date_qty", "quantity_int"); err == nil && !hasDateQtyInt {
 		if _, err := db.Exec(`DROP INDEX IF EXISTS idx_tx_pos_date_qty`); err != nil {
 			return err
 		}
 	}
 	for _, idxDDL := range []string{
-		`CREATE INDEX IF NOT EXISTS idx_tx_budget_account_minor ON transactions(budget_id, account_id, amount_minor)`,
+		`CREATE INDEX IF NOT EXISTS idx_tx_budget_account_amt ON transactions(budget_id, account_id, amount_int, amount_scale)`,
 		`CREATE INDEX IF NOT EXISTS idx_tx_budget_payee_date ON transactions(budget_id, payee_id, date)`,
 		`CREATE INDEX IF NOT EXISTS idx_subtx_payee_tx ON sub_transactions(payee_id, transaction_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_tx_budget_matched ON transactions(budget_id, matched_tx_id) WHERE matched_tx_id != ''`,
-		`CREATE INDEX IF NOT EXISTS idx_tx_budget_pos_qty ON transactions(budget_id, position_id, cleared, quantity_scaled, base_amount_minor)`,
+		`CREATE INDEX IF NOT EXISTS idx_tx_budget_pos_qty ON transactions(budget_id, position_id, cleared, quantity_int, quantity_scale, base_amount_int, base_amount_scale)`,
 		`CREATE INDEX IF NOT EXISTS idx_tx_budget_pos_date ON transactions(budget_id, position_id, date DESC)`,
-		`CREATE INDEX IF NOT EXISTS idx_tx_pos_date_qty ON transactions(budget_id, position_id, date, cleared, quantity_scaled, base_amount_minor)`,
+		`CREATE INDEX IF NOT EXISTS idx_tx_pos_date_qty ON transactions(budget_id, position_id, date, cleared, quantity_int, quantity_scale, base_amount_int, base_amount_scale)`,
+		`CREATE INDEX IF NOT EXISTS idx_tx_pos_qty_global ON transactions(position_id, quantity_int, quantity_scale)`,
 	} {
 		if _, err := db.Exec(idxDDL); err != nil {
+			return err
+		}
+	}
+	if hasAccCol, err := columnExists(db, "portfolio_earmarks", "account_id"); err == nil && hasAccCol {
+		if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_portfolio_earmarks_account ON portfolio_earmarks(account_id, asset_code)`); err != nil {
 			return err
 		}
 	}

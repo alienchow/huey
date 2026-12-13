@@ -86,19 +86,38 @@ func (v *Vault) GetPositions(budgetID string) ([]Position, error) {
 		baseCurrency = "USD"
 	}
 	baseDP := CurrencyDecimalPlaces(baseCurrency)
-	fxRates, err := LoadFXRatesMap(v.db, baseCurrency)
+	fxRatesDec, err := LoadFXRatesDecimalMap(v.db, baseCurrency)
 	if err != nil {
 		return nil, err
 	}
 
-	// Single indexed pass over transactions grouped by position_id via sqlc.
-	aggByPos := make(map[string]sqlcdb.GetPositionBalancesByBudgetRow)
-	balRows, err := q.GetPositionBalancesByBudget(ctx, budgetID)
+	// Single covering-index pass over transactions aggregated in exact Decimal arithmetic.
+	type posAgg struct {
+		qty       Decimal
+		cleared   Decimal
+		uncleared Decimal
+		bookBase  Decimal
+	}
+	aggByPos := make(map[string]*posAgg)
+	balRows, err := q.ListPositionTxRowsByBudget(ctx, budgetID)
 	if err != nil {
 		return nil, err
 	}
 	for _, br := range balRows {
-		aggByPos[br.PositionID] = br
+		agg := aggByPos[br.PositionID]
+		if agg == nil {
+			agg = &posAgg{}
+			aggByPos[br.PositionID] = agg
+		}
+		qd := MustDecimalFromDB(br.QuantityInt, int(br.QuantityScale))
+		bd := MustDecimalFromDB(br.BaseAmountInt, int(br.BaseAmountScale))
+		agg.qty = agg.qty.Add(qd)
+		if br.Cleared == "Cleared" || br.Cleared == "Reconciled" {
+			agg.cleared = agg.cleared.Add(qd)
+		} else {
+			agg.uncleared = agg.uncleared.Add(qd)
+		}
+		agg.bookBase = agg.bookBase.Add(bd)
 	}
 
 	posRows, err := q.ListPositionsWithMetaByBudget(ctx, budgetID)
@@ -108,45 +127,57 @@ func (v *Vault) GetPositions(budgetID string) ([]Position, error) {
 
 	out := make([]Position, 0, len(posRows))
 	for _, r := range posRows {
+		unitPriceDec := MustDecimalFromDB(r.UnitPriceInt, int(r.UnitPriceScale))
 		p := Position{
-			ID:                   r.ID,
-			BudgetID:             r.BudgetID,
-			AccountID:            r.AccountID,
-			AccountName:          r.AccountName,
-			AccountType:          r.AccountType,
-			AssetID:              r.AssetID,
-			AssetCode:            r.AssetCode,
-			AssetName:            r.AssetName,
-			AssetKind:            r.AssetKind,
-			QuoteCurrency:        r.QuoteCurrency,
-			Precision:            int(r.Precision),
-			UnitPriceMicros:      r.UnitPriceMicros,
-			OnBudget:             r.OnBudget != 0,
-			InAllocation:         r.InAllocation != 0,
-			AssetClassOverrideID: r.AssetClassOverrideID,
-			Hidden:               r.Hidden != 0,
-			SortableIndex:        r.SortableIndex,
-			Note:                 r.Note,
+			ID:                    r.ID,
+			BudgetID:              r.BudgetID,
+			AccountID:             r.AccountID,
+			AccountName:           r.AccountName,
+			AccountType:           r.AccountType,
+			AssetID:               r.AssetID,
+			AssetCode:             r.AssetCode,
+			AssetName:             r.AssetName,
+			AssetKind:             r.AssetKind,
+			QuoteCurrency:         r.QuoteCurrency,
+			Precision:             int(r.Precision),
+			UnitPriceMicros:       unitPriceDec.Int64AtScale(6),
+			UnitPriceDecimal:      unitPriceDec.TrimString(),
+			OnBudget:              r.OnBudget != 0,
+			InAllocation:          true,
+			EffectiveAssetClassID: r.AssetClassID,
+			Hidden:                r.Hidden != 0,
+			SortableIndex:         r.SortableIndex,
+			Note:                  r.Note,
 		}
-		p.EffectiveAssetClassID = p.AssetClassOverrideID
-		if p.EffectiveAssetClassID == "" {
-			p.EffectiveAssetClassID = r.AssetClassID
-		}
+		qtyDec := ZeroDecimal(p.Precision)
 		if agg, ok := aggByPos[p.ID]; ok {
-			p.QuantityScaled = agg.QtyScaled
-			p.ClearedQuantityScaled = agg.ClearedQtyScaled
-			p.UnclearedQuantityScaled = agg.UnclearedQtyScaled
-			p.Units = float64(agg.QtyScaled) / assetScaleFactor(p.Precision)
-			p.BookValueBaseMinor = agg.BookBaseMinor
+			qtyDec = agg.qty.Rescale(p.Precision)
+			p.QuantityScaled = qtyDec.Int64AtScale(p.Precision)
+			p.ClearedQuantityScaled = agg.cleared.Int64AtScale(p.Precision)
+			p.UnclearedQuantityScaled = agg.uncleared.Int64AtScale(p.Precision)
+			p.Units = qtyDec.Float64()
+			p.UnitsDecimal = qtyDec.TrimString()
+			p.BookValueBaseMinor = agg.bookBase.Int64AtScale(baseDP)
+		} else {
+			p.UnitsDecimal = "0"
 		}
 		quoteCur := p.QuoteCurrency
 		if quoteCur == "" {
 			quoteCur = baseCurrency
 		}
 		quoteDP := CurrencyDecimalPlaces(quoteCur)
-		p.MarketValueQuoteMinor = positionMarketValueQuoteMinor(p.AssetKind, p.QuantityScaled, p.Precision, p.UnitPriceMicros, quoteDP)
-		fx := liveRateForCurrency(fxRates, quoteCur, baseCurrency)
-		p.MarketValueBaseMinor = ConvertMinorWithRate(p.MarketValueQuoteMinor, quoteDP, fx, baseDP)
+		var quoteValDec Decimal
+		if p.AssetKind == AssetKindCash {
+			quoteValDec = qtyDec.Rescale(quoteDP)
+		} else {
+			quoteValDec = qtyDec.Mul(unitPriceDec).Rescale(quoteDP)
+		}
+		fxDec := liveRateForCurrencyDecimal(fxRatesDec, quoteCur, baseCurrency)
+		baseValDec := ConvertDecimalWithFX(quoteValDec, fxDec, baseDP)
+		p.MarketValueQuoteMinor = quoteValDec.Int64AtScale(quoteDP)
+		p.MarketValueBaseMinor = baseValDec.Int64AtScale(baseDP)
+		p.MarketValueQuoteDecimal = quoteValDec.String()
+		p.MarketValueBaseDecimal = baseValDec.String()
 		out = append(out, p)
 	}
 	return out, nil
@@ -185,7 +216,9 @@ func (v *Vault) CreatePosition(req CreatePositionRequest) (*Position, error) {
 		return nil, fmt.Errorf("asset %q not found", assetID)
 	}
 	assetCode, assetName, assetKind, quoteCur, assetDefClass := astMeta.Code, astMeta.Name, astMeta.Kind, astMeta.QuoteCurrency, astMeta.AssetClassID
-	prec, assetPriceMicros := int(astMeta.Precision), astMeta.UnitPriceMicros
+	prec := int(astMeta.Precision)
+	assetPriceDec := MustDecimalFromDB(astMeta.UnitPriceInt, int(astMeta.UnitPriceScale))
+	assetPriceMicros := assetPriceDec.Int64AtScale(6)
 
 	baseCurrency, err := qtx.GetBudgetCurrency(ctx, budgetID)
 	if err != nil {
@@ -195,34 +228,22 @@ func (v *Vault) CreatePosition(req CreatePositionRequest) (*Position, error) {
 		quoteCur = baseCurrency
 	}
 
-	// Default in_allocation: OFF for on_budget cash, ON for off-budget cash & all securities.
-	inAlloc := true
-	if req.InAllocation != nil {
-		inAlloc = *req.InAllocation
-	} else if req.OnBudget && assetKind == AssetKindCash {
-		inAlloc = false
-	}
-	onBInt, inAInt := int64(0), int64(0)
+	onBInt := int64(0)
 	if req.OnBudget {
 		onBInt = 1
-	}
-	if inAlloc {
-		inAInt = 1
 	}
 
 	sortIdx, _ := qtx.GetNextPositionSortIndex(ctx, accountID)
 
 	posID := uuid.NewString()
 	if err := qtx.InsertPosition(ctx, sqlcdb.InsertPositionParams{
-		ID:                   posID,
-		BudgetID:             budgetID,
-		AccountID:            accountID,
-		AssetID:              assetID,
-		OnBudget:             onBInt,
-		InAllocation:         inAInt,
-		AssetClassOverrideID: strings.TrimSpace(req.AssetClassOverrideID),
-		SortableIndex:        sortIdx,
-		Note:                 strings.TrimSpace(req.Note),
+		ID:            posID,
+		BudgetID:      budgetID,
+		AccountID:     accountID,
+		AssetID:       assetID,
+		OnBudget:      onBInt,
+		SortableIndex: sortIdx,
+		Note:          strings.TrimSpace(req.Note),
 	}); err != nil {
 		return nil, err
 	}
@@ -232,37 +253,55 @@ func (v *Vault) CreatePosition(req CreatePositionRequest) (*Position, error) {
 		return nil, err
 	}
 
+	openQtyDec := DecimalFromInt64(req.OpeningQtyScaled, prec)
+	if strings.TrimSpace(req.OpeningUnitsDecimal) != "" {
+		parsedQty, qerr := ParseDecimal(req.OpeningUnitsDecimal)
+		if qerr != nil {
+			return nil, fmt.Errorf("invalid openingUnitsDecimal %q: %w", req.OpeningUnitsDecimal, qerr)
+		}
+		openQtyDec = parsedQty.Rescale(prec)
+	}
+
 	var bookBaseMinor int64
-	if req.OpeningQtyScaled != 0 {
+	if !openQtyDec.IsZero() {
 		openDate := strings.TrimSpace(req.OpeningDate)
 		if openDate == "" {
 			openDate = time.Now().Format("2006-01-02")
 		} else if !validateDateYMD(openDate) {
 			return nil, fmt.Errorf("invalid openingDate %q: expected YYYY-MM-DD", openDate)
 		}
-		priceMicros := req.OpeningPriceMicros
-		if priceMicros <= 0 {
-			priceMicros = assetPriceMicros
+		priceDec := assetPriceDec
+		if strings.TrimSpace(req.OpeningUnitPriceDecimal) != "" {
+			parsedPrice, perr := ParseDecimal(req.OpeningUnitPriceDecimal)
+			if perr != nil || parsedPrice.IsNeg() {
+				return nil, fmt.Errorf("invalid openingUnitPriceDecimal %q", req.OpeningUnitPriceDecimal)
+			}
+			priceDec = parsedPrice
+		} else if req.OpeningPriceMicros > 0 {
+			priceDec = DecimalFromInt64(req.OpeningPriceMicros, 6)
 		}
 		if assetKind == AssetKindCash {
-			priceMicros = 1_000_000
+			priceDec = DecimalFromInt64(1_000_000, 6)
 		}
 		baseDP := CurrencyDecimalPlaces(baseCurrency)
 		quoteDP := CurrencyDecimalPlaces(quoteCur)
-		fxRates, err := LoadFXRatesMap(tx, baseCurrency)
+		fxRatesDec, err := LoadFXRatesDecimalMap(tx, baseCurrency)
 		if err != nil {
 			return nil, err
 		}
-		fx := liveRateForCurrency(fxRates, quoteCur, baseCurrency)
-		quoteMinor := positionMarketValueQuoteMinor(assetKind, req.OpeningQtyScaled, prec, priceMicros, quoteDP)
-		bookBaseMinor = ConvertMinorWithRate(quoteMinor, quoteDP, fx, baseDP)
-
-		amtMinor := int64(0)
-		amtMilli := int64(0)
-		txDP := prec
+		fxDec := liveRateForCurrencyDecimal(fxRatesDec, quoteCur, baseCurrency)
+		var quoteValDec Decimal
 		if assetKind == AssetKindCash {
-			amtMinor = req.OpeningQtyScaled
-			amtMilli = MinorToMilli(amtMinor, prec)
+			quoteValDec = openQtyDec.Rescale(quoteDP)
+		} else {
+			quoteValDec = openQtyDec.Mul(priceDec).Rescale(quoteDP)
+		}
+		bookBaseDec := ConvertDecimalWithFX(quoteValDec, fxDec, baseDP)
+		bookBaseMinor = bookBaseDec.Int64AtScale(baseDP)
+
+		amtDec := ZeroDecimal(prec)
+		if assetKind == AssetKindCash {
+			amtDec = openQtyDec
 		}
 		catID := ""
 		if req.OnBudget {
@@ -275,14 +314,15 @@ func (v *Vault) CreatePosition(req CreatePositionRequest) (*Position, error) {
 		if _, err := tx.Exec(`
 			INSERT INTO transactions (
 				id, budget_id, account_id, position_id, date,
-				amount, amount_minor, decimal_places, quantity_scaled, unit_price_micros,
-				base_amount_minor, base_decimal_places, payee_id, category_id, memo,
+				amount_int, amount_scale, quantity_int, quantity_scale, unit_price_int, unit_price_scale,
+				base_amount_int, base_amount_scale, payee_id, category_id, memo,
 				cleared, flag, transfer_account_id, transfer_position_id, transfer_transaction_id,
-				exchange_rate, fx_rate, external_id, matched_tx_id
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Opening balance', 'Cleared', '', '', '', '', 1.0, ?, '', '')
+				exchange_rate_int, exchange_rate_scale, fx_rate_int, fx_rate_scale, external_id, matched_tx_id
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Opening balance', 'Cleared', '', '', '', '', '1', 0, ?, ?, '', '')
 		`, uuid.NewString(), budgetID, accountID, posID, openDate,
-			amtMilli, amtMinor, txDP, req.OpeningQtyScaled, priceMicros,
-			bookBaseMinor, baseDP, obPayeeID, catID, fx); err != nil {
+			amtDec.IntString(), amtDec.ScaleInt(), openQtyDec.IntString(), openQtyDec.ScaleInt(),
+			priceDec.IntString(), priceDec.ScaleInt(), bookBaseDec.IntString(), bookBaseDec.ScaleInt(),
+			obPayeeID, catID, fxDec.IntString(), fxDec.ScaleInt()); err != nil {
 			return nil, err
 		}
 	}
@@ -291,10 +331,6 @@ func (v *Vault) CreatePosition(req CreatePositionRequest) (*Position, error) {
 		return nil, err
 	}
 
-	effClass := strings.TrimSpace(req.AssetClassOverrideID)
-	if effClass == "" {
-		effClass = assetDefClass
-	}
 	return &Position{
 		ID:                    posID,
 		BudgetID:              budgetID,
@@ -308,15 +344,16 @@ func (v *Vault) CreatePosition(req CreatePositionRequest) (*Position, error) {
 		QuoteCurrency:         quoteCur,
 		Precision:             prec,
 		UnitPriceMicros:       assetPriceMicros,
+		UnitPriceDecimal:      assetPriceDec.TrimString(),
 		OnBudget:              req.OnBudget,
-		InAllocation:          inAlloc,
-		AssetClassOverrideID:  strings.TrimSpace(req.AssetClassOverrideID),
-		EffectiveAssetClassID: effClass,
+		InAllocation:          true,
+		EffectiveAssetClassID: assetDefClass,
 		SortableIndex:         sortIdx,
 		Note:                  strings.TrimSpace(req.Note),
-		QuantityScaled:        req.OpeningQtyScaled,
-		ClearedQuantityScaled: req.OpeningQtyScaled,
-		Units:                 float64(req.OpeningQtyScaled) / assetScaleFactor(prec),
+		QuantityScaled:        openQtyDec.Int64AtScale(prec),
+		ClearedQuantityScaled: openQtyDec.Int64AtScale(prec),
+		Units:                 openQtyDec.Float64(),
+		UnitsDecimal:          openQtyDec.TrimString(),
 		BookValueBaseMinor:    bookBaseMinor,
 	}, nil
 }
@@ -427,25 +464,6 @@ func (v *Vault) UpdatePosition(req UpdatePositionRequest) (*Position, error) {
 		setCols = append(setCols, "on_budget = ?")
 		args = append(args, vInt)
 	}
-	if req.InAllocation != nil {
-		vInt := 0
-		if *req.InAllocation {
-			vInt = 1
-		}
-		setCols = append(setCols, "in_allocation = ?")
-		args = append(args, vInt)
-	}
-	if req.AssetClassOverrideID != nil {
-		clsID := strings.TrimSpace(*req.AssetClassOverrideID)
-		if clsID != "" {
-			var one int
-			if err := tx.QueryRow(`SELECT 1 FROM asset_classes WHERE id = ? AND budget_id = ?`, clsID, budgetID).Scan(&one); err != nil {
-				return nil, fmt.Errorf("assetClassOverrideId %q not found in budget", clsID)
-			}
-		}
-		setCols = append(setCols, "asset_class_override_id = ?")
-		args = append(args, clsID)
-	}
 	if req.Hidden != nil {
 		vInt := 0
 		if *req.Hidden {
@@ -485,7 +503,7 @@ func (v *Vault) UpdatePosition(req UpdatePositionRequest) (*Position, error) {
 		baseCurrency = "USD"
 	}
 	baseDP := CurrencyDecimalPlaces(baseCurrency)
-	fxRates, err := LoadFXRatesMap(tx, baseCurrency)
+	fxRatesDec, err := LoadFXRatesDecimalMap(tx, baseCurrency)
 	if err != nil {
 		return nil, err
 	}
@@ -494,47 +512,71 @@ func (v *Vault) UpdatePosition(req UpdatePositionRequest) (*Position, error) {
 	if err != nil {
 		return nil, err
 	}
+	unitPriceDec := MustDecimalFromDB(r.UnitPriceInt, int(r.UnitPriceScale))
 	p := Position{
-		ID:                   r.ID,
-		BudgetID:             r.BudgetID,
-		AccountID:            r.AccountID,
-		AccountName:          r.AccountName,
-		AccountType:          r.AccountType,
-		AssetID:              r.AssetID,
-		AssetCode:            r.AssetCode,
-		AssetName:            r.AssetName,
-		AssetKind:            r.AssetKind,
-		QuoteCurrency:        r.QuoteCurrency,
-		Precision:            int(r.Precision),
-		UnitPriceMicros:      r.UnitPriceMicros,
-		OnBudget:             r.OnBudget != 0,
-		InAllocation:         r.InAllocation != 0,
-		AssetClassOverrideID: r.AssetClassOverrideID,
-		Hidden:               r.Hidden != 0,
-		SortableIndex:        r.SortableIndex,
-		Note:                 r.Note,
+		ID:                    r.ID,
+		BudgetID:              r.BudgetID,
+		AccountID:             r.AccountID,
+		AccountName:           r.AccountName,
+		AccountType:           r.AccountType,
+		AssetID:               r.AssetID,
+		AssetCode:             r.AssetCode,
+		AssetName:             r.AssetName,
+		AssetKind:             r.AssetKind,
+		QuoteCurrency:         r.QuoteCurrency,
+		Precision:             int(r.Precision),
+		UnitPriceMicros:       unitPriceDec.Int64AtScale(6),
+		UnitPriceDecimal:      unitPriceDec.TrimString(),
+		OnBudget:              r.OnBudget != 0,
+		InAllocation:          true,
+		EffectiveAssetClassID: r.AssetClassID,
+		Hidden:                r.Hidden != 0,
+		SortableIndex:         r.SortableIndex,
+		Note:                  r.Note,
 	}
-	p.EffectiveAssetClassID = p.AssetClassOverrideID
-	if p.EffectiveAssetClassID == "" {
-		p.EffectiveAssetClassID = r.AssetClassID
-	}
-	bal, err := qtx.GetPositionBalancesByID(ctx, sqlcdb.GetPositionBalancesByIDParams{BudgetID: budgetID, PositionID: posID})
+	txRows, err := qtx.ListPositionTxRowsByID(ctx, sqlcdb.ListPositionTxRowsByIDParams{BudgetID: budgetID, PositionID: posID})
 	if err != nil {
 		return nil, err
 	}
-	p.QuantityScaled = bal.QtyScaled
-	p.ClearedQuantityScaled = bal.ClearedQtyScaled
-	p.UnclearedQuantityScaled = bal.UnclearedQtyScaled
-	p.BookValueBaseMinor = bal.BookBaseMinor
-	p.Units = float64(p.QuantityScaled) / assetScaleFactor(p.Precision)
+	qtyDec := ZeroDecimal(p.Precision)
+	clearedDec := ZeroDecimal(p.Precision)
+	unclearedDec := ZeroDecimal(p.Precision)
+	bookBaseDec := ZeroDecimal(baseDP)
+	for _, tr := range txRows {
+		qd := MustDecimalFromDB(tr.QuantityInt, int(tr.QuantityScale))
+		bd := MustDecimalFromDB(tr.BaseAmountInt, int(tr.BaseAmountScale))
+		qtyDec = qtyDec.Add(qd)
+		if tr.Cleared == "Cleared" || tr.Cleared == "Reconciled" {
+			clearedDec = clearedDec.Add(qd)
+		} else {
+			unclearedDec = unclearedDec.Add(qd)
+		}
+		bookBaseDec = bookBaseDec.Add(bd)
+	}
+	qtyDec = qtyDec.Rescale(p.Precision)
+	p.QuantityScaled = qtyDec.Int64AtScale(p.Precision)
+	p.ClearedQuantityScaled = clearedDec.Int64AtScale(p.Precision)
+	p.UnclearedQuantityScaled = unclearedDec.Int64AtScale(p.Precision)
+	p.BookValueBaseMinor = bookBaseDec.Int64AtScale(baseDP)
+	p.Units = qtyDec.Float64()
+	p.UnitsDecimal = qtyDec.TrimString()
 	quoteCur := p.QuoteCurrency
 	if quoteCur == "" {
 		quoteCur = baseCurrency
 	}
 	quoteDP := CurrencyDecimalPlaces(quoteCur)
-	p.MarketValueQuoteMinor = positionMarketValueQuoteMinor(p.AssetKind, p.QuantityScaled, p.Precision, p.UnitPriceMicros, quoteDP)
-	fx := liveRateForCurrency(fxRates, quoteCur, baseCurrency)
-	p.MarketValueBaseMinor = ConvertMinorWithRate(p.MarketValueQuoteMinor, quoteDP, fx, baseDP)
+	var quoteValDec Decimal
+	if p.AssetKind == AssetKindCash {
+		quoteValDec = qtyDec.Rescale(quoteDP)
+	} else {
+		quoteValDec = qtyDec.Mul(unitPriceDec).Rescale(quoteDP)
+	}
+	fxDec := liveRateForCurrencyDecimal(fxRatesDec, quoteCur, baseCurrency)
+	baseValDec := ConvertDecimalWithFX(quoteValDec, fxDec, baseDP)
+	p.MarketValueQuoteMinor = quoteValDec.Int64AtScale(quoteDP)
+	p.MarketValueBaseMinor = baseValDec.Int64AtScale(baseDP)
+	p.MarketValueQuoteDecimal = quoteValDec.String()
+	p.MarketValueBaseDecimal = baseValDec.String()
 
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -629,7 +671,7 @@ func (v *Vault) ReconcilePosition(req ReconcilePositionRequest) (*ReconcilePosit
 	} else if !validateDateYMD(stmtDate) {
 		return nil, fmt.Errorf("invalid statementDate %q: expected YYYY-MM-DD", stmtDate)
 	}
-	if req.StatementQtyScaled > MaxMonetaryMilliunits || req.StatementQtyScaled < -MaxMonetaryMilliunits {
+	if strings.TrimSpace(req.StatementUnitsDecimal) == "" && (req.StatementQtyScaled > MaxMonetaryMilliunits || req.StatementQtyScaled < -MaxMonetaryMilliunits) {
 		return nil, fmt.Errorf("statementQuantityScaled out of supported range")
 	}
 
@@ -639,39 +681,65 @@ func (v *Vault) ReconcilePosition(req ReconcilePositionRequest) (*ReconcilePosit
 	}
 	defer tx.Rollback()
 
-	var accID, accName, assetCode, assetKind, quoteCur string
-	var prec, onBInt int
-	var priceMicros int64
+	var accID, accName, assetCode, assetKind, quoteCur, priceInt string
+	var prec, onBInt, priceScale int
 	if err := tx.QueryRow(`
 		SELECT p.account_id, acc.name, ast.code, ast.kind, ast.quote_currency, ast.precision,
-		       ast.unit_price_micros, p.on_budget
+		       ast.unit_price_int, ast.unit_price_scale, p.on_budget
 		FROM positions p
 		JOIN accounts acc ON acc.id = p.account_id
 		JOIN assets ast ON ast.id = p.asset_id
 		WHERE p.id = ? AND p.budget_id = ?
-	`, posID, budgetID).Scan(&accID, &accName, &assetCode, &assetKind, &quoteCur, &prec, &priceMicros, &onBInt); err != nil {
+	`, posID, budgetID).Scan(&accID, &accName, &assetCode, &assetKind, &quoteCur, &prec, &priceInt, &priceScale, &onBInt); err != nil {
 		return nil, fmt.Errorf("position %q not found", posID)
 	}
 	onBudget := onBInt != 0
+	priceDec := MustDecimalFromDB(priceInt, priceScale)
+	priceMicros := priceDec.Int64AtScale(6)
 
-	var clearedQty int64
-	if err := tx.QueryRow(`
-		SELECT COALESCE(SUM(quantity_scaled), 0)
+	clearedDec := ZeroDecimal(prec)
+	cRows, err := tx.Query(`
+		SELECT quantity_int, quantity_scale
 		FROM transactions
 		WHERE budget_id = ? AND position_id = ?
 		  AND date <= ?
 		  AND lower(cleared) IN ('cleared', 'reconciled')
-	`, budgetID, posID, stmtDate).Scan(&clearedQty); err != nil {
+	`, budgetID, posID, stmtDate)
+	if err != nil {
 		return nil, err
 	}
-
-	delta := req.StatementQtyScaled - clearedQty
-	if delta != 0 && !req.CreateAdjustmentIfDif {
-		return nil, fmt.Errorf("cleared balance (%d) does not match statement (%d); delta=%d", clearedQty, req.StatementQtyScaled, delta)
+	defer cRows.Close()
+	for cRows.Next() {
+		var qInt string
+		var qScale int
+		if err := cRows.Scan(&qInt, &qScale); err != nil {
+			return nil, err
+		}
+		clearedDec = clearedDec.Add(MustDecimalFromDB(qInt, qScale))
+	}
+	if err := cRows.Err(); err != nil {
+		return nil, err
+	}
+	_ = cRows.Close()
+	var stmtDec Decimal
+	if strings.TrimSpace(req.StatementUnitsDecimal) != "" {
+		parsed, perr := ParseDecimal(req.StatementUnitsDecimal)
+		if perr != nil {
+			return nil, fmt.Errorf("invalid statementUnitsDecimal %q: %w", req.StatementUnitsDecimal, perr)
+		}
+		stmtDec = parsed.Rescale(prec)
+	} else {
+		stmtDec = DecimalFromInt64(req.StatementQtyScaled, prec)
+	}
+	clearedDec = clearedDec.Rescale(prec)
+	deltaDec := stmtDec.Sub(clearedDec).Rescale(prec)
+	delta := deltaDec.Int64AtScale(prec)
+	if !deltaDec.IsZero() && !req.CreateAdjustmentIfDif {
+		return nil, fmt.Errorf("cleared balance (%s) does not match statement (%s); delta=%s", clearedDec.TrimString(), stmtDec.TrimString(), deltaDec.TrimString())
 	}
 
 	var adjTx *Transaction
-	if delta != 0 {
+	if !deltaDec.IsZero() {
 		var baseCurrency string
 		_ = tx.QueryRow(`SELECT currency_code FROM budgets WHERE id = ?`, budgetID).Scan(&baseCurrency)
 		if baseCurrency == "" {
@@ -682,13 +750,14 @@ func (v *Vault) ReconcilePosition(req ReconcilePositionRequest) (*ReconcilePosit
 		}
 		baseDP := CurrencyDecimalPlaces(baseCurrency)
 		quoteDP := CurrencyDecimalPlaces(quoteCur)
-		fxRates, err := LoadFXRatesMap(tx, baseCurrency)
+		fxRatesDec, err := LoadFXRatesDecimalMap(tx, baseCurrency)
 		if err != nil {
 			return nil, err
 		}
-		fx := liveRateForCurrency(fxRates, quoteCur, baseCurrency)
-		quoteMinor := positionMarketValueQuoteMinor(assetKind, delta, prec, priceMicros, quoteDP)
-		baseMinor := ConvertMinorWithRate(quoteMinor, quoteDP, fx, baseDP)
+		fxDec := liveRateForCurrencyDecimal(fxRatesDec, quoteCur, baseCurrency)
+		fx := fxDec.Float64()
+		quoteMinor := positionMarketValueQuoteMinorDec(assetKind, deltaDec, priceDec, quoteDP)
+		baseMinor := ConvertDecimalWithFX(DecimalFromInt64(quoteMinor, quoteDP), fxDec, baseDP).Int64AtScale(baseDP)
 
 		amtMinor := int64(0)
 		amtMilli := int64(0)
@@ -696,6 +765,7 @@ func (v *Vault) ReconcilePosition(req ReconcilePositionRequest) (*ReconcilePosit
 			amtMinor = delta
 			amtMilli = MinorToMilli(delta, prec)
 			priceMicros = 1_000_000
+			priceDec = DecimalFromInt64(1_000_000, 6)
 		}
 		catID := ""
 		if onBudget {
@@ -723,21 +793,24 @@ func (v *Vault) ReconcilePosition(req ReconcilePositionRequest) (*ReconcilePosit
 		if _, err := tx.Exec(`
 			INSERT INTO transactions (
 				id, budget_id, account_id, position_id, date,
-				amount, amount_minor, decimal_places, quantity_scaled, unit_price_micros,
-				base_amount_minor, base_decimal_places, payee_id, category_id, memo,
+				amount_int, amount_scale, quantity_int, quantity_scale, unit_price_int, unit_price_scale,
+				base_amount_int, base_amount_scale, payee_id, category_id, memo,
 				cleared, flag, transfer_account_id, transfer_position_id, transfer_transaction_id,
-				exchange_rate, fx_rate, external_id, matched_tx_id
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Reconciled', '', '', '', '', 1.0, ?, '', '')
+				exchange_rate_int, exchange_rate_scale, fx_rate_int, fx_rate_scale, external_id, matched_tx_id
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Reconciled', '', '', '', '', '1', 0, ?, ?, '', '')
 		`, adjID, budgetID, accID, posID, stmtDate,
-			amtMilli, amtMinor, prec, delta, priceMicros,
-			baseMinor, baseDP, payeeID, catID, memo, fx); err != nil {
+			DecimalFromInt64(amtMinor, prec).IntString(), prec,
+			deltaDec.IntString(), deltaDec.Scale,
+			priceDec.IntString(), priceDec.Scale,
+			DecimalFromInt64(baseMinor, baseDP).IntString(), baseDP,
+			payeeID, catID, memo, fxDec.IntString(), fxDec.Scale); err != nil {
 			return nil, err
 		}
 		adjTx = &Transaction{
 			ID: adjID, BudgetID: budgetID, AccountID: accID, AccountName: accName,
 			PositionID: posID, AssetCode: assetCode, AssetKind: assetKind, AssetPrecision: prec,
 			Date: stmtDate, Amount: amtMilli, AmountMinor: amtMinor, DecimalPlaces: prec,
-			QuantityScaled: delta, UnitPriceMicros: priceMicros,
+			QuantityScaled: delta, QuantityDecimal: deltaDec.TrimString(), UnitPriceMicros: priceMicros, UnitPriceDecimal: priceDec.TrimString(),
 			BaseAmountMinor: baseMinor, BaseDecimalPlaces: baseDP,
 			PayeeID: payeeID, PayeeName: "Reconciliation Balance Adjustment",
 			CategoryID: catID, Memo: memo, Cleared: "Reconciled", FXRate: fx,
@@ -759,10 +832,11 @@ func (v *Vault) ReconcilePosition(req ReconcilePositionRequest) (*ReconcilePosit
 		return nil, err
 	}
 	return &ReconcilePositionResult{
-		PositionID:      posID,
-		ReconciledCount: int(reconciledCnt),
-		DeltaQtyScaled:  delta,
-		AdjustmentTx:    adjTx,
+		PositionID:        posID,
+		ReconciledCount:   int(reconciledCnt),
+		DeltaQtyScaled:    delta,
+		DeltaUnitsDecimal: deltaDec.TrimString(),
+		AdjustmentTx:      adjTx,
 	}, nil
 }
 
@@ -796,19 +870,20 @@ func (v *Vault) RevaluePositionToMarketWithMemo(budgetID, positionID, date, memo
 	}
 	defer tx.Rollback()
 
-	var accID, accName, assetCode, assetKind, quoteCur string
-	var prec, onBInt int
-	var priceMicros int64
+	var accID, accName, assetCode, assetKind, quoteCur, priceInt string
+	var prec, onBInt, priceScale int
 	if err := tx.QueryRow(`
 		SELECT p.account_id, acc.name, ast.code, ast.kind, ast.quote_currency, ast.precision,
-		       ast.unit_price_micros, p.on_budget
+		       ast.unit_price_int, ast.unit_price_scale, p.on_budget
 		FROM positions p
 		JOIN accounts acc ON acc.id = p.account_id
 		JOIN assets ast ON ast.id = p.asset_id
 		WHERE p.id = ? AND p.budget_id = ?
-	`, positionID, budgetID).Scan(&accID, &accName, &assetCode, &assetKind, &quoteCur, &prec, &priceMicros, &onBInt); err != nil {
+	`, positionID, budgetID).Scan(&accID, &accName, &assetCode, &assetKind, &quoteCur, &prec, &priceInt, &priceScale, &onBInt); err != nil {
 		return nil, fmt.Errorf("position %q not found", positionID)
 	}
+	priceDec := MustDecimalFromDB(priceInt, priceScale)
+	priceMicros := priceDec.Int64AtScale(6)
 	if onBInt == 0 {
 		return nil, fmt.Errorf("position %q is off-budget; Revalue to Market applies to on-budget positions only", positionID)
 	}
@@ -826,25 +901,43 @@ func (v *Vault) RevaluePositionToMarketWithMemo(budgetID, positionID, date, memo
 	}
 	baseDP := CurrencyDecimalPlaces(baseCurrency)
 	quoteDP := CurrencyDecimalPlaces(quoteCur)
-	fxRates, err := LoadFXRatesMap(tx, baseCurrency)
+	fxRatesDec, err := LoadFXRatesDecimalMap(tx, baseCurrency)
 	if err != nil {
 		return nil, err
 	}
-	fx := liveRateForCurrency(fxRates, quoteCur, baseCurrency)
+	fxDec := liveRateForCurrencyDecimal(fxRatesDec, quoteCur, baseCurrency)
+	fx := fxDec.Float64()
 
-	var qtyScaled, bookBaseMinor int64
-	if err := tx.QueryRow(`
-		SELECT COALESCE(SUM(quantity_scaled), 0), COALESCE(SUM(base_amount_minor), 0)
+	qtyDec := ZeroDecimal(prec)
+	bookBaseDec := ZeroDecimal(baseDP)
+	tRows, err := tx.Query(`
+		SELECT quantity_int, quantity_scale, base_amount_int, base_amount_scale
 		FROM transactions
 		WHERE budget_id = ? AND position_id = ?
-	`, budgetID, positionID).Scan(&qtyScaled, &bookBaseMinor); err != nil {
+	`, budgetID, positionID)
+	if err != nil {
 		return nil, err
 	}
+	defer tRows.Close()
+	for tRows.Next() {
+		var qInt, bInt string
+		var qScale, bScale int
+		if err := tRows.Scan(&qInt, &qScale, &bInt, &bScale); err != nil {
+			return nil, err
+		}
+		qtyDec = qtyDec.Add(MustDecimalFromDB(qInt, qScale))
+		bookBaseDec = bookBaseDec.Add(MustDecimalFromDB(bInt, bScale))
+	}
+	if err := tRows.Err(); err != nil {
+		return nil, err
+	}
+	_ = tRows.Close()
 
-	quoteMinor := positionMarketValueQuoteMinor(assetKind, qtyScaled, prec, priceMicros, quoteDP)
-	marketBaseMinor := ConvertMinorWithRate(quoteMinor, quoteDP, fx, baseDP)
-	deltaBaseMinor := marketBaseMinor - bookBaseMinor
-	if deltaBaseMinor == 0 {
+	quoteValDec := qtyDec.Mul(priceDec).Rescale(quoteDP)
+	marketBaseDec := ConvertDecimalWithFX(quoteValDec, fxDec, baseDP)
+	deltaBaseDec := marketBaseDec.Sub(bookBaseDec).Rescale(baseDP)
+	deltaBaseMinor := deltaBaseDec.Int64AtScale(baseDP)
+	if deltaBaseDec.IsZero() {
 		return nil, nil
 	}
 
@@ -860,13 +953,14 @@ func (v *Vault) RevaluePositionToMarketWithMemo(budgetID, positionID, date, memo
 	if _, err := tx.Exec(`
 		INSERT INTO transactions (
 			id, budget_id, account_id, position_id, date,
-			amount, amount_minor, decimal_places, quantity_scaled, unit_price_micros,
-			base_amount_minor, base_decimal_places, payee_id, category_id, memo,
+			amount_int, amount_scale, quantity_int, quantity_scale, unit_price_int, unit_price_scale,
+			base_amount_int, base_amount_scale, payee_id, category_id, memo,
 			cleared, flag, transfer_account_id, transfer_position_id, transfer_transaction_id,
-			exchange_rate, fx_rate, external_id, matched_tx_id
-		) VALUES (?, ?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?, ?, 'Cleared', '', '', '', '', 1.0, ?, '', '')
+			exchange_rate_int, exchange_rate_scale, fx_rate_int, fx_rate_scale, external_id, matched_tx_id
+		) VALUES (?, ?, ?, ?, ?, '0', ?, '0', ?, ?, ?, ?, ?, ?, ?, ?, 'Cleared', '', '', '', '', '1', 0, ?, ?, '', '')
 	`, txID, budgetID, accID, positionID, date,
-		prec, priceMicros, deltaBaseMinor, baseDP, payeeID, CatImmediateIncome, memo, fx); err != nil {
+		prec, prec, priceDec.IntString(), priceDec.ScaleInt(), deltaBaseDec.IntString(), deltaBaseDec.ScaleInt(),
+		payeeID, CatImmediateIncome, memo, fxDec.IntString(), fxDec.ScaleInt()); err != nil {
 		return nil, err
 	}
 

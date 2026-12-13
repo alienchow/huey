@@ -516,10 +516,11 @@ func TestListPayeesWithStatsScaleAndQueryPlan(t *testing.T) {
 
 	tStmt, err := tx.Prepare(`
 		INSERT INTO transactions (
-			id, budget_id, account_id, date, amount, amount_minor, decimal_places,
-			base_amount_minor, base_decimal_places, payee_id, category_id, memo, cleared, flag,
-			transfer_account_id, transfer_transaction_id, exchange_rate, fx_rate, external_id
-		) VALUES (?, ?, ?, ?, -10000, -1000, 2, -1000, 2, ?, '', '', 'Cleared', '', '', '', 1.0, 1.0, '')
+			id, budget_id, account_id, date, amount_int, amount_scale,
+			quantity_int, quantity_scale, unit_price_int, unit_price_scale,
+			base_amount_int, base_amount_scale, payee_id, category_id, memo, cleared, flag,
+			transfer_account_id, transfer_transaction_id, exchange_rate_int, exchange_rate_scale, fx_rate_int, fx_rate_scale, external_id
+		) VALUES (?, ?, ?, ?, '-1000', 2, '-1000', 2, '1000000', 6, '-1000', 2, ?, '', '', 'Cleared', '', '', '', '1', 0, '1', 0, '')
 	`)
 	if err != nil {
 		t.Fatalf("prepare tx: %v", err)
@@ -664,10 +665,11 @@ func TestMergePayeesIntoName(t *testing.T) {
 	}
 	if _, err := v.db.Exec(`
 		INSERT INTO transactions (
-			id, budget_id, account_id, date, amount, amount_minor, decimal_places,
-			base_amount_minor, base_decimal_places, payee_id, category_id, memo, cleared, flag,
-			transfer_account_id, transfer_transaction_id, exchange_rate, fx_rate, external_id
-		) VALUES ('tx-usd-1', ?, ?, '2026-04-04', -5000, -500, 2, -500, 2, 'aaa-usd', '', '', 'Cleared', '', '', '', 1.0, 1.0, '')
+			id, budget_id, account_id, date, amount_int, amount_scale,
+			quantity_int, quantity_scale, unit_price_int, unit_price_scale,
+			base_amount_int, base_amount_scale, payee_id, category_id, memo, cleared, flag,
+			transfer_account_id, transfer_transaction_id, exchange_rate_int, exchange_rate_scale, fx_rate_int, fx_rate_scale, external_id
+		) VALUES ('tx-usd-1', ?, ?, '2026-04-04', '-500', 2, '-500', 2, '1000000', 6, '-500', 2, 'aaa-usd', '', '', 'Cleared', '', '', '', '1', 0, '1', 0, '')
 	`, bud.ID, acc.ID); err != nil {
 		t.Fatalf("insert dup tx: %v", err)
 	}
@@ -800,12 +802,13 @@ func TestFindDuplicateAndSimilarPayees(t *testing.T) {
 	}
 	if _, err := v.db.Exec(`
 		INSERT INTO transactions (
-			id, budget_id, account_id, date, amount, amount_minor, decimal_places,
-			base_amount_minor, base_decimal_places, payee_id, category_id, memo, cleared, flag,
-			transfer_account_id, transfer_transaction_id, exchange_rate, fx_rate, external_id
+			id, budget_id, account_id, date, amount_int, amount_scale,
+			quantity_int, quantity_scale, unit_price_int, unit_price_scale,
+			base_amount_int, base_amount_scale, payee_id, category_id, memo, cleared, flag,
+			transfer_account_id, transfer_transaction_id, exchange_rate_int, exchange_rate_scale, fx_rate_int, fx_rate_scale, external_id
 		) VALUES
-			('t-dup-1', ?, ?, '2026-04-01', -1000, -100, 2, -100, 2, 'dup-1', '', '', 'Cleared', '', '', '', 1.0, 1.0, ''),
-			('t-dup-2', ?, ?, '2026-04-02', -1000, -100, 2, -100, 2, 'dup-1', '', '', 'Cleared', '', '', '', 1.0, 1.0, '')
+			('t-dup-1', ?, ?, '2026-04-01', '-100', 2, '-100', 2, '1000000', 6, '-100', 2, 'dup-1', '', '', 'Cleared', '', '', '', '1', 0, '1', 0, ''),
+			('t-dup-2', ?, ?, '2026-04-02', '-100', 2, '-100', 2, '1000000', 6, '-100', 2, 'dup-1', '', '', 'Cleared', '', '', '', '1', 0, '1', 0, '')
 	`, bud.ID, accChk.ID, bud.ID, accChk.ID); err != nil {
 		t.Fatalf("insert dup txs: %v", err)
 	}

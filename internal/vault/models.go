@@ -43,6 +43,7 @@ type Budget struct {
 type FXRate struct {
 	CurrencyCode string  `json:"currencyCode"`
 	RateToBase   float64 `json:"rateToBase"`
+	RateDecimal  string  `json:"rateDecimal,omitempty"`
 	UpdatedAt    string  `json:"updatedAt"`
 }
 
@@ -155,10 +156,14 @@ type Transaction struct {
 	Date               string           `json:"date"` // YYYY-MM-DD
 	Amount             int64            `json:"amount"`
 	AmountMinor        int64            `json:"amountMinor"`
+	AmountDecimal      string           `json:"amountDecimal,omitempty"`
 	DecimalPlaces      int              `json:"decimalPlaces"`
 	QuantityScaled     int64            `json:"quantityScaled"`
+	QuantityDecimal    string           `json:"quantityDecimal,omitempty"`
 	UnitPriceMicros    int64            `json:"unitPriceMicros,omitempty"`
+	UnitPriceDecimal   string           `json:"unitPriceDecimal,omitempty"`
 	BaseAmountMinor    int64            `json:"baseAmountMinor"`
+	BaseAmountDecimal  string           `json:"baseAmountDecimal,omitempty"`
 	BaseDecimalPlaces  int              `json:"baseDecimalPlaces"`
 	PayeeID            string           `json:"payeeId,omitempty"`
 	PayeeName          string           `json:"payeeName,omitempty"`
@@ -188,7 +193,9 @@ type SaveTransactionRequest struct {
 	Date               string           `json:"date"`
 	Amount             int64            `json:"amount"` // native currency milliunits (negative = outflow, positive = inflow)
 	QuantityScaled     *int64           `json:"quantityScaled,omitempty"`
+	QuantityDecimal    string           `json:"quantityDecimal,omitempty"`
 	UnitPriceMicros    int64            `json:"unitPriceMicros,omitempty"`
+	UnitPriceDecimal   string           `json:"unitPriceDecimal,omitempty"`
 	PayeeName          string           `json:"payeeName"`
 	CategoryID         string           `json:"categoryId"`
 	Memo               string           `json:"memo"`
@@ -452,12 +459,13 @@ type Asset struct {
 	Name                 string  `json:"name"`
 	Kind                 string  `json:"kind"` // "cash" | "security"
 	QuoteCurrency        string  `json:"quoteCurrency"`
-	Precision            int     `json:"precision"` // 0-8 decimal places for quantity_scaled
+	Precision            int     `json:"precision"` // 0-24 decimal places for quantity
 	AssetClassID         string  `json:"assetClassId,omitempty"`
 	AssetClassName       string  `json:"assetClassName,omitempty"`
 	Ticker               string  `json:"ticker,omitempty"`
 	ValuationMode        string  `json:"valuationMode"` // "manual" | "live_ticker" | "price_plugin"
 	UnitPriceMicros      int64   `json:"unitPriceMicros"`
+	UnitPriceDecimal     string  `json:"unitPriceDecimal,omitempty"`
 	PricePluginID        string  `json:"pricePluginId,omitempty"`
 	PriceParamsJSON      string  `json:"priceParamsJson,omitempty"`
 	PriceUpdatedAt       string  `json:"priceUpdatedAt,omitempty"`
@@ -465,26 +473,28 @@ type Asset struct {
 	Notes                string  `json:"notes,omitempty"`
 	TotalQuantityScaled  int64   `json:"totalQuantityScaled,omitempty"`
 	TotalUnits           float64 `json:"totalUnits,omitempty"`
+	TotalUnitsDecimal    string  `json:"totalUnitsDecimal,omitempty"`
 	TotalMarketBaseMinor int64   `json:"totalMarketBaseMinor,omitempty"`
 	PositionCount        int     `json:"positionCount,omitempty"`
 }
 
 // SaveAssetRequest creates or updates an Asset in the shared catalog.
 type SaveAssetRequest struct {
-	ID              string `json:"id,omitempty"`
-	BudgetID        string `json:"budgetId"`
-	Code            string `json:"code"`
-	Name            string `json:"name"`
-	Kind            string `json:"kind"` // "cash" | "security"
-	QuoteCurrency   string `json:"quoteCurrency"`
-	Precision       int    `json:"precision"`
-	AssetClassID    string `json:"assetClassId,omitempty"`
-	Ticker          string `json:"ticker,omitempty"`
-	ValuationMode   string `json:"valuationMode,omitempty"`
-	UnitPriceMicros int64  `json:"unitPriceMicros,omitempty"`
-	PricePluginID   string `json:"pricePluginId,omitempty"`
-	PriceParamsJSON string `json:"priceParamsJson,omitempty"`
-	Notes           string `json:"notes,omitempty"`
+	ID               string `json:"id,omitempty"`
+	BudgetID         string `json:"budgetId"`
+	Code             string `json:"code"`
+	Name             string `json:"name"`
+	Kind             string `json:"kind"` // "cash" | "security"
+	QuoteCurrency    string `json:"quoteCurrency"`
+	Precision        int    `json:"precision"`
+	AssetClassID     string `json:"assetClassId,omitempty"`
+	Ticker           string `json:"ticker,omitempty"`
+	ValuationMode    string `json:"valuationMode,omitempty"`
+	UnitPriceMicros  int64  `json:"unitPriceMicros,omitempty"`
+	UnitPriceDecimal string `json:"unitPriceDecimal,omitempty"`
+	PricePluginID    string `json:"pricePluginId,omitempty"`
+	PriceParamsJSON  string `json:"priceParamsJson,omitempty"`
+	Notes            string `json:"notes,omitempty"`
 }
 
 // Position is the true ledger leaf: UNIQUE(account_id, asset_id).
@@ -501,6 +511,7 @@ type Position struct {
 	QuoteCurrency           string  `json:"quoteCurrency,omitempty"`
 	Precision               int     `json:"precision"`
 	UnitPriceMicros         int64   `json:"unitPriceMicros,omitempty"`
+	UnitPriceDecimal        string  `json:"unitPriceDecimal,omitempty"`
 	OnBudget                bool    `json:"onBudget"`
 	InAllocation            bool    `json:"inAllocation"`
 	AssetClassOverrideID    string  `json:"assetClassOverrideId,omitempty"`
@@ -512,23 +523,28 @@ type Position struct {
 	ClearedQuantityScaled   int64   `json:"clearedQuantityScaled"`
 	UnclearedQuantityScaled int64   `json:"unclearedQuantityScaled"`
 	Units                   float64 `json:"units"`
+	UnitsDecimal            string  `json:"unitsDecimal,omitempty"`
 	BookValueBaseMinor      int64   `json:"bookValueBaseMinor"`
 	MarketValueQuoteMinor   int64   `json:"marketValueQuoteMinor"`
 	MarketValueBaseMinor    int64   `json:"marketValueBaseMinor"`
+	MarketValueQuoteDecimal string  `json:"marketValueQuoteDecimal,omitempty"`
+	MarketValueBaseDecimal  string  `json:"marketValueBaseDecimal,omitempty"`
 }
 
 // CreatePositionRequest adds a new (account, asset) position with an optional opening balance/units.
 type CreatePositionRequest struct {
-	BudgetID             string `json:"budgetId"`
-	AccountID            string `json:"accountId"`
-	AssetID              string `json:"assetId"`
-	OnBudget             bool   `json:"onBudget"`
-	InAllocation         *bool  `json:"inAllocation,omitempty"`
-	AssetClassOverrideID string `json:"assetClassOverrideId,omitempty"`
-	Note                 string `json:"note,omitempty"`
-	OpeningQtyScaled     int64  `json:"openingQuantityScaled,omitempty"`
-	OpeningPriceMicros   int64  `json:"openingUnitPriceMicros,omitempty"`
-	OpeningDate          string `json:"openingDate,omitempty"`
+	BudgetID                string `json:"budgetId"`
+	AccountID               string `json:"accountId"`
+	AssetID                 string `json:"assetId"`
+	OnBudget                bool   `json:"onBudget"`
+	InAllocation            *bool  `json:"inAllocation,omitempty"`
+	AssetClassOverrideID    string `json:"assetClassOverrideId,omitempty"`
+	Note                    string `json:"note,omitempty"`
+	OpeningQtyScaled        int64  `json:"openingQuantityScaled,omitempty"`
+	OpeningUnitsDecimal     string `json:"openingUnitsDecimal,omitempty"`
+	OpeningPriceMicros      int64  `json:"openingUnitPriceMicros,omitempty"`
+	OpeningUnitPriceDecimal string `json:"openingUnitPriceDecimal,omitempty"`
+	OpeningDate             string `json:"openingDate,omitempty"`
 }
 
 // UpdatePositionRequest modifies a position's budget/allocation/visibility flags.
@@ -548,17 +564,20 @@ type AssetPrice struct {
 	AssetID       string  `json:"assetId"`
 	Date          string  `json:"date"` // YYYY-MM-DD
 	PriceMicros   int64   `json:"priceMicros"`
+	PriceDecimal  string  `json:"priceDecimal,omitempty"`
 	Rate          float64 `json:"rate,omitempty"`
+	RateDecimal   string  `json:"rateDecimal,omitempty"`
 	QuoteCurrency string  `json:"quoteCurrency"`
 	Source        string  `json:"source"` // "manual" | "live" | "plugin" | "trade" | "migration"
 	UpdatedAt     string  `json:"updatedAt"`
 }
 
-// ReconcilePositionRequest reconciles either a cash position (minor units) or a security position (quantity_scaled).
+// ReconcilePositionRequest reconciles either a cash position (minor units) or a security position (quantity_scaled / exact decimal).
 type ReconcilePositionRequest struct {
 	BudgetID              string `json:"budgetId"`
 	PositionID            string `json:"positionId"`
 	StatementQtyScaled    int64  `json:"statementQuantityScaled"`
+	StatementUnitsDecimal string `json:"statementUnitsDecimal,omitempty"`
 	StatementDate         string `json:"statementDate,omitempty"`
 	CategoryID            string `json:"categoryId,omitempty"`
 	Memo                  string `json:"memo,omitempty"`
@@ -567,10 +586,11 @@ type ReconcilePositionRequest struct {
 
 // ReconcilePositionResult summarizes a completed position reconciliation.
 type ReconcilePositionResult struct {
-	PositionID      string       `json:"positionId"`
-	ReconciledCount int          `json:"reconciledCount"`
-	DeltaQtyScaled  int64        `json:"deltaQuantityScaled"`
-	AdjustmentTx    *Transaction `json:"adjustmentTx,omitempty"`
+	PositionID        string       `json:"positionId"`
+	ReconciledCount   int          `json:"reconciledCount"`
+	DeltaQtyScaled    int64        `json:"deltaQuantityScaled"`
+	DeltaUnitsDecimal string       `json:"deltaUnitsDecimal,omitempty"`
+	AdjustmentTx      *Transaction `json:"adjustmentTx,omitempty"`
 }
 
 // TradeOrConvertRequest creates a unified 2-leg Transfer, FX Conversion, or Buy/Sell Trade
@@ -580,10 +600,13 @@ type TradeOrConvertRequest struct {
 	Date               string `json:"date"`
 	FromPositionID     string `json:"fromPositionId"`
 	FromQuantityScaled int64  `json:"fromQuantityScaled"` // positive magnitude leaving FromPosition
+	FromUnitsDecimal   string `json:"fromUnitsDecimal,omitempty"`
 	ToPositionID       string `json:"toPositionId"`
 	ToQuantityScaled   int64  `json:"toQuantityScaled"` // positive magnitude entering ToPosition
+	ToUnitsDecimal     string `json:"toUnitsDecimal,omitempty"`
 	FeeMinor           int64  `json:"feeMinor,omitempty"`
 	FeeQuantityScaled  int64  `json:"feeQuantityScaled,omitempty"`
+	FeeDecimal         string `json:"feeDecimal,omitempty"`
 	FeeCategoryID      string `json:"feeCategoryId,omitempty"`
 	CategoryID         string `json:"categoryId,omitempty"` // required when crossing On-Budget <-> Off-Budget
 	Cleared            string `json:"cleared,omitempty"`

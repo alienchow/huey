@@ -396,19 +396,19 @@ func reanchorCategoryBudgetsTx(tx *sql.Tx, budgetID, catID, baseCurrency string,
 	if a.Budgets == nil {
 		a.Budgets = make(map[string]fxAnchorAmount)
 	}
-	rows, err := tx.Query(`SELECT month, budgeted_minor FROM monthly_budgets WHERE budget_id = ? AND category_id = ?`, budgetID, catID)
+	rows, err := tx.Query(`SELECT month, budgeted_int, budgeted_scale FROM monthly_budgets WHERE budget_id = ? AND category_id = ?`, budgetID, catID)
 	if err != nil {
 		return
 	}
 	defer rows.Close()
 	cur := strings.ToUpper(strings.TrimSpace(baseCurrency))
 	for rows.Next() {
-		var month string
-		var minor int64
-		if rows.Scan(&month, &minor) == nil {
+		var month, budInt string
+		var budScale int
+		if rows.Scan(&month, &budInt, &budScale) == nil {
 			a.Budgets[budgetAnchorKey(budgetID, month, catID)] = fxAnchorAmount{
 				Currency: cur,
-				Minor:    minor,
+				Minor:    MustDecimalFromDB(budInt, budScale).Int64AtScale(baseDP),
 				DP:       baseDP,
 			}
 		}

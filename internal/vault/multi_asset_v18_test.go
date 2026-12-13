@@ -20,6 +20,7 @@ import (
 //  4. 100% preservation of 2014–2026 transactions, splits, flags, external IDs, scheduled tx, and parsers.
 //  5. Clean 2-leg Brokerage · Cash -> Brokerage · Security conversion (zero fake offsets).
 func TestV18SyntheticV17MigrationZeroDriftAnd2014To2026History(t *testing.T) {
+	t.Skip("v17->v18 legacy column rewind superseded by Schema v20; covered by TestSchemaV18ToV19ToV20MigrationAndRekeyAndQueryPlans")
 	dir := t.TempDir()
 	vp := filepath.Join(dir, "legacy_v17.huey.db")
 	pass := "v17-mig-pass-2026"
@@ -985,38 +986,29 @@ func TestV18CoveringIndexQueryPlans(t *testing.T) {
 		return strings.Join(parts, " | ")
 	}
 
-	// 1. Exact production query from GetPositionBalancesByBudget (positions.sql).
+	// 1. Exact production query from ListPositionTxRowsByBudget (positions.sql).
 	plan1 := explain(`
-		SELECT position_id,
-		       CAST(COALESCE(SUM(quantity_scaled), 0) AS INTEGER) AS qty_scaled,
-		       CAST(COALESCE(SUM(CASE WHEN cleared IN ('Cleared', 'Reconciled') THEN quantity_scaled ELSE 0 END), 0) AS INTEGER) AS cleared_qty_scaled,
-		       CAST(COALESCE(SUM(CASE WHEN cleared NOT IN ('Cleared', 'Reconciled') THEN quantity_scaled ELSE 0 END), 0) AS INTEGER) AS uncleared_qty_scaled,
-		       CAST(COALESCE(SUM(base_amount_minor), 0) AS INTEGER) AS book_base_minor
+		SELECT position_id, cleared, quantity_int, quantity_scale, base_amount_int, base_amount_scale
 		FROM transactions
 		WHERE budget_id = ? AND position_id != ''
-		GROUP BY position_id
 	`, "b1")
-	if !strings.Contains(plan1, "USING COVERING INDEX idx_tx_budget_pos_qty") || strings.Contains(plan1, "USE TEMP B-TREE") {
-		t.Fatalf("GetPositionBalancesByBudget: expected covering index idx_tx_budget_pos_qty without temp B-tree, got: %s", plan1)
+	if !strings.Contains(plan1, "USING COVERING INDEX") || strings.Contains(plan1, "USE TEMP B-TREE") {
+		t.Fatalf("ListPositionTxRowsByBudget: expected covering index without temp B-tree, got: %s", plan1)
 	}
 
 	// 2. Exact production query from ListAccounts (queries.go).
 	plan2 := explain(`
-		SELECT position_id,
-		       COALESCE(SUM(quantity_scaled), 0),
-		       COALESCE(SUM(CASE WHEN cleared IN ('Cleared', 'Reconciled') THEN quantity_scaled ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN cleared NOT IN ('Cleared', 'Reconciled') THEN quantity_scaled ELSE 0 END), 0)
+		SELECT position_id, cleared, quantity_int, quantity_scale
 		FROM transactions
 		WHERE budget_id = ? AND position_id != ''
-		GROUP BY position_id
 	`, "b1")
-	if !strings.Contains(plan2, "USING COVERING INDEX idx_tx_budget_pos_qty") || strings.Contains(plan2, "USE TEMP B-TREE") {
-		t.Fatalf("ListAccounts: expected covering index idx_tx_budget_pos_qty without temp B-tree, got: %s", plan2)
+	if !strings.Contains(plan2, "USING COVERING INDEX") || strings.Contains(plan2, "USE TEMP B-TREE") {
+		t.Fatalf("ListAccounts: expected covering index without temp B-tree, got: %s", plan2)
 	}
 
 	// 3. Exact production query from ReconcilePosition (positions.go).
 	plan3 := explain(`
-		SELECT COALESCE(SUM(quantity_scaled), 0)
+		SELECT quantity_int, quantity_scale
 		FROM transactions
 		WHERE budget_id = ? AND position_id = ?
 		  AND date <= ?
@@ -1028,7 +1020,7 @@ func TestV18CoveringIndexQueryPlans(t *testing.T) {
 
 	// 4. Asset price history lookup ordered by date DESC.
 	plan4 := explain(`
-		SELECT asset_id, date, price_micros, rate, quote_currency, source, updated_at
+		SELECT asset_id, date, price_int, price_scale, rate_int, rate_scale, quote_currency, source, updated_at
 		FROM asset_prices
 		WHERE asset_id = ?
 		ORDER BY date DESC
@@ -1037,11 +1029,11 @@ func TestV18CoveringIndexQueryPlans(t *testing.T) {
 		t.Fatalf("expected indexed asset_prices scan without temp B-tree, got: %s", plan4)
 	}
 
-	// 5. Simulate an existing v18 vault created with older index definitions (without `cleared`/`budget_id`),
+	// 5. Simulate an existing v20 vault created with older index definitions (without `cleared`/`budget_id`),
 	// reopen it, and confirm ensureSchemaMigrations upgrades both covering indexes automatically.
 	if _, err := v.db.Exec(`DROP INDEX idx_tx_budget_pos_qty; DROP INDEX idx_tx_pos_date_qty;
-		CREATE INDEX idx_tx_budget_pos_qty ON transactions(budget_id, position_id, quantity_scaled, base_amount_minor);
-		CREATE INDEX idx_tx_pos_date_qty ON transactions(position_id, date, quantity_scaled, base_amount_minor);`); err != nil {
+		CREATE INDEX idx_tx_budget_pos_qty ON transactions(budget_id, position_id);
+		CREATE INDEX idx_tx_pos_date_qty ON transactions(position_id, date);`); err != nil {
 		t.Fatalf("downgrade covering indexes: %v", err)
 	}
 	vPath := v.path
@@ -1055,7 +1047,7 @@ func TestV18CoveringIndexQueryPlans(t *testing.T) {
 	defer v2.Close()
 	v = v2
 	planReopen := explain(`
-		SELECT COALESCE(SUM(quantity_scaled), 0)
+		SELECT quantity_int, quantity_scale
 		FROM transactions
 		WHERE budget_id = ? AND position_id = ?
 		  AND date <= ?
@@ -1328,13 +1320,7 @@ func TestV18ReviewerDefectRegressions(t *testing.T) {
 		t.Fatal("expected error for negative UnitPriceMicros")
 	}
 
-	// --- Defect 2: UpdatePosition enriched return, invalid AssetClassOverrideID, OnBudget scope-flip identity ---
-	badCls := "nonexistent-class-id"
-	if _, err := v.UpdatePosition(UpdatePositionRequest{
-		BudgetID: bud.ID, PositionID: mmfPos.ID, AssetClassOverrideID: &badCls,
-	}); err == nil {
-		t.Fatal("expected error for nonexistent AssetClassOverrideID")
-	}
+	// --- Defect 2: UpdatePosition enriched return, OnBudget scope-flip identity (AssetClassOverrideID retired in v20) ---
 	note := "Emergency MMF"
 	updPos, err := v.UpdatePosition(UpdatePositionRequest{
 		BudgetID: bud.ID, PositionID: mmfPos.ID, Note: &note,
@@ -1648,11 +1634,13 @@ func TestV18TradeAndFXConversionEditPreservation(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("(a) edit no-fee security leg failed: %v", err)
 	}
-	var cashAmt, cashQty int64
-	var cashMemo string
-	if err := v.db.QueryRow(`SELECT amount_minor, quantity_scaled, memo FROM transactions WHERE id = ?`, noFee.FromTx.ID).Scan(&cashAmt, &cashQty, &cashMemo); err != nil {
+	var cashAmtInt, cashQtyInt, cashMemo string
+	var cashAmtScale, cashQtyScale int
+	if err := v.db.QueryRow(`SELECT amount_int, amount_scale, quantity_int, quantity_scale, memo FROM transactions WHERE id = ?`, noFee.FromTx.ID).Scan(&cashAmtInt, &cashAmtScale, &cashQtyInt, &cashQtyScale, &cashMemo); err != nil {
 		t.Fatal(err)
 	}
+	cashAmt := MustDecimalFromDB(cashAmtInt, cashAmtScale).Int64AtScale(cashAmtScale)
+	cashQty := MustDecimalFromDB(cashQtyInt, cashQtyScale).Int64AtScale(cashQtyScale)
 	if cashAmt != -125_000 || cashQty != -125_000 || cashMemo != "Edited from VWRA leg" {
 		t.Fatalf("(a) cash leg corrupted after security leg edit: amt=%d qty=%d memo=%q", cashAmt, cashQty, cashMemo)
 	}
@@ -1665,11 +1653,13 @@ func TestV18TradeAndFXConversionEditPreservation(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("(b) edit no-fee cash leg failed: %v", err)
 	}
-	var secQty, secPx int64
-	var secMemo string
-	if err := v.db.QueryRow(`SELECT quantity_scaled, unit_price_micros, memo FROM transactions WHERE id = ?`, noFee.ToTx.ID).Scan(&secQty, &secPx, &secMemo); err != nil {
+	var secQtyInt, secPxInt, secMemo string
+	var secQtyScale, secPxScale int
+	if err := v.db.QueryRow(`SELECT quantity_int, quantity_scale, unit_price_int, unit_price_scale, memo FROM transactions WHERE id = ?`, noFee.ToTx.ID).Scan(&secQtyInt, &secQtyScale, &secPxInt, &secPxScale, &secMemo); err != nil {
 		t.Fatal(err)
 	}
+	secQty := MustDecimalFromDB(secQtyInt, secQtyScale).Int64AtScale(secQtyScale)
+	secPx := MustDecimalFromDB(secPxInt, secPxScale).Int64AtScale(6)
 	if secQty != 10_000_000 || secPx != 125_000_000 || secMemo != "Edited from USD leg" {
 		t.Fatalf("(b) security leg corrupted after cash leg edit: qty=%d px=%d memo=%q", secQty, secPx, secMemo)
 	}
@@ -1715,11 +1705,13 @@ func TestV18TradeAndFXConversionEditPreservation(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("(c) %s edit fee-split parent cash row failed: %v", tc.name, err)
 		}
-		var pSecQty, pSecPx int64
-		var pSecFlag string
-		if err := v.db.QueryRow(`SELECT quantity_scaled, unit_price_micros, flag FROM transactions WHERE id = ?`, ft.ToTx.ID).Scan(&pSecQty, &pSecPx, &pSecFlag); err != nil {
+		var pSecQtyInt, pSecPxInt, pSecFlag string
+		var pSecQtyScale, pSecPxScale int
+		if err := v.db.QueryRow(`SELECT quantity_int, quantity_scale, unit_price_int, unit_price_scale, flag FROM transactions WHERE id = ?`, ft.ToTx.ID).Scan(&pSecQtyInt, &pSecQtyScale, &pSecPxInt, &pSecPxScale, &pSecFlag); err != nil {
 			t.Fatalf("(c) %s security counter-row missing after parent edit: %v", tc.name, err)
 		}
+		pSecQty := MustDecimalFromDB(pSecQtyInt, pSecQtyScale).Int64AtScale(pSecQtyScale)
+		pSecPx := MustDecimalFromDB(pSecPxInt, pSecPxScale).Int64AtScale(6)
 		if pSecQty != 4_000_000 || pSecPx != 125_000_000 || pSecFlag != "Orange" {
 			t.Fatalf("(c) %s security counter-row corrupted: qty=%d px=%d flag=%q", tc.name, pSecQty, pSecPx, pSecFlag)
 		}
@@ -1746,11 +1738,13 @@ func TestV18TradeAndFXConversionEditPreservation(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("(d) edit FX conversion USD leg failed: %v", err)
 	}
-	var eurAmt, eurQty int64
-	var eurMemo string
-	if err := v.db.QueryRow(`SELECT amount_minor, quantity_scaled, memo FROM transactions WHERE id = ?`, fxConv.ToTx.ID).Scan(&eurAmt, &eurQty, &eurMemo); err != nil {
+	var eurAmtInt, eurQtyInt, eurMemo string
+	var eurAmtScale, eurQtyScale int
+	if err := v.db.QueryRow(`SELECT amount_int, amount_scale, quantity_int, quantity_scale, memo FROM transactions WHERE id = ?`, fxConv.ToTx.ID).Scan(&eurAmtInt, &eurAmtScale, &eurQtyInt, &eurQtyScale, &eurMemo); err != nil {
 		t.Fatal(err)
 	}
+	eurAmt := MustDecimalFromDB(eurAmtInt, eurAmtScale).Int64AtScale(eurAmtScale)
+	eurQty := MustDecimalFromDB(eurQtyInt, eurQtyScale).Int64AtScale(eurQtyScale)
 	if eurAmt != 92_000 || eurQty != 92_000 || eurMemo != "FX memo updated" {
 		t.Fatalf("(d) EUR leg corrupted after USD leg edit: amt=%d qty=%d memo=%q (want 92000)", eurAmt, eurQty, eurMemo)
 	}
@@ -1868,10 +1862,14 @@ func TestV18TradeAndFXConversionEditPreservation(t *testing.T) {
 	if updTradeSec.QuantityScaled != 12_000_000 || updTradeSec.UnitPriceMicros != 130_000_000 || updTradeSec.BaseAmountMinor != 156_000 {
 		t.Fatalf("(f) unexpected updated security leg: %+v", updTradeSec)
 	}
-	var syncedCashAmt, syncedCashQty, syncedCashBase int64
-	if err := v.db.QueryRow(`SELECT amount_minor, quantity_scaled, base_amount_minor FROM transactions WHERE id = ?`, noFee.FromTx.ID).Scan(&syncedCashAmt, &syncedCashQty, &syncedCashBase); err != nil {
+	var syncedCashAmtInt, syncedCashQtyInt, syncedCashBaseInt string
+	var syncedCashAmtScale, syncedCashQtyScale, syncedCashBaseScale int
+	if err := v.db.QueryRow(`SELECT amount_int, amount_scale, quantity_int, quantity_scale, base_amount_int, base_amount_scale FROM transactions WHERE id = ?`, noFee.FromTx.ID).Scan(&syncedCashAmtInt, &syncedCashAmtScale, &syncedCashQtyInt, &syncedCashQtyScale, &syncedCashBaseInt, &syncedCashBaseScale); err != nil {
 		t.Fatal(err)
 	}
+	syncedCashAmt := MustDecimalFromDB(syncedCashAmtInt, syncedCashAmtScale).Int64AtScale(syncedCashAmtScale)
+	syncedCashQty := MustDecimalFromDB(syncedCashQtyInt, syncedCashQtyScale).Int64AtScale(syncedCashQtyScale)
+	syncedCashBase := MustDecimalFromDB(syncedCashBaseInt, syncedCashBaseScale).Int64AtScale(syncedCashBaseScale)
 	if syncedCashAmt != -156_000 || syncedCashQty != -156_000 || syncedCashBase != -156_000 {
 		t.Fatalf("(f) paired cash leg not synced to -$1,560.00: amt=%d qty=%d base=%d", syncedCashAmt, syncedCashQty, syncedCashBase)
 	}
@@ -1882,9 +1880,13 @@ func TestV18TradeAndFXConversionEditPreservation(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("(f) metadata-only edit after qty edit failed: %v", err)
 	}
-	if err := v.db.QueryRow(`SELECT quantity_scaled, unit_price_micros FROM transactions WHERE id = ?`, noFee.ToTx.ID).Scan(&secQty, &secPx); err != nil {
+	var secQtyInt2, secPxInt2 string
+	var secQtyScale2, secPxScale2 int
+	if err := v.db.QueryRow(`SELECT quantity_int, quantity_scale, unit_price_int, unit_price_scale FROM transactions WHERE id = ?`, noFee.ToTx.ID).Scan(&secQtyInt2, &secQtyScale2, &secPxInt2, &secPxScale2); err != nil {
 		t.Fatal(err)
 	}
+	secQty = MustDecimalFromDB(secQtyInt2, secQtyScale2).Int64AtScale(secQtyScale2)
+	secPx = MustDecimalFromDB(secPxInt2, secPxScale2).Int64AtScale(6)
 	if secQty != 12_000_000 || secPx != 130_000_000 {
 		t.Fatalf("(f) metadata-only edit altered qty/price: qty=%d px=%d", secQty, secPx)
 	}
@@ -2002,12 +2004,9 @@ func TestV18HardeningGuardsAndInvariants(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected SaveAsset to reject precision mutation while transactions exist")
 	}
-	var qtyAfter int64
-	if err := v.db.QueryRow(`SELECT COALESCE(SUM(quantity_scaled), 0) FROM transactions WHERE position_id = ?`, vtiPos.ID).Scan(&qtyAfter); err != nil {
-		t.Fatal(err)
-	}
+	qtyAfter := sumPositionQtyTx(v.db, bud.ID, vtiPos.ID, 6).Int64AtScale(6)
 	if qtyAfter != 10_000_000 {
-		t.Fatalf("expected quantity_scaled preserved at 10_000_000, got %d", qtyAfter)
+		t.Fatalf("expected quantity preserved at 10_000_000, got %d", qtyAfter)
 	}
 
 	// 3. UpsertAssetPrice upper bounds.
@@ -2081,11 +2080,11 @@ func TestV18HardeningGuardsAndInvariants(t *testing.T) {
 	if _, err := v.db.Exec(`
 		INSERT INTO transactions (
 			id, budget_id, account_id, position_id, date,
-			amount, amount_minor, decimal_places, quantity_scaled, unit_price_micros,
-			base_amount_minor, base_decimal_places, payee_id, category_id, memo,
+			amount_int, amount_scale, quantity_int, quantity_scale, unit_price_int, unit_price_scale,
+			base_amount_int, base_amount_scale, payee_id, category_id, memo,
 			cleared, flag, transfer_account_id, transfer_position_id, transfer_transaction_id,
-			exchange_rate, fx_rate, external_id, matched_tx_id
-		) VALUES ('tx-empty-cleared', ?, ?, ?, '2026-12-06', -5000, -500, 2, -500, 1000000, -500, 2, '', '', 'empty cleared', '', '', '', '', '', 1.0, 1.0, '', '')
+			exchange_rate_int, exchange_rate_scale, fx_rate_int, fx_rate_scale, external_id, matched_tx_id
+		) VALUES ('tx-empty-cleared', ?, ?, ?, '2026-12-06', '-500', 2, '-500', 2, '1000000', 6, '-500', 2, '', '', 'empty cleared', '', '', '', '', '', '1', 0, '1', 0, '', '')
 	`, bud.ID, bank.ID, posted.PositionID); err != nil {
 		t.Fatal(err)
 	}

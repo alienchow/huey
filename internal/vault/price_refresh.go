@@ -300,10 +300,11 @@ func (v *Vault) RefreshHoldingPricesWith(ctx context.Context, budgetID, holdingI
 			res.Items = append(res.Items, item)
 			continue
 		}
+		pDec := DecimalFromInt64(micros, 6)
 		if _, err := tx.Exec(`
 			UPDATE assets
-			SET unit_price_micros = ?, price_updated_at = ?, price_error = ''
-			WHERE id = ? AND budget_id = ?`, micros, now, j.holdingID, budgetID); err != nil {
+			SET unit_price_int = ?, unit_price_scale = ?, price_updated_at = ?, price_error = ''
+			WHERE id = ? AND budget_id = ?`, pDec.IntString(), pDec.ScaleInt(), now, j.holdingID, budgetID); err != nil {
 			return nil, err
 		}
 		src := "live"
@@ -311,8 +312,8 @@ func (v *Vault) RefreshHoldingPricesWith(ctx context.Context, budgetID, holdingI
 			src = "plugin"
 		}
 		if _, err := tx.Exec(`
-			INSERT OR REPLACE INTO asset_prices (asset_id, date, price_micros, rate, quote_currency, source, updated_at)
-			VALUES (?, ?, ?, 0, ?, ?, ?)`, j.holdingID, today, micros, strings.ToUpper(curCur), src, now); err != nil {
+			INSERT OR REPLACE INTO asset_prices (asset_id, date, price_int, price_scale, rate_int, rate_scale, quote_currency, source, updated_at)
+			VALUES (?, ?, ?, ?, '0', 0, ?, ?, ?)`, j.holdingID, today, pDec.IntString(), pDec.ScaleInt(), strings.ToUpper(curCur), src, now); err != nil {
 			return nil, err
 		}
 		if err := EnsureFXRateTx(tx, curCur, baseCurrency); err != nil {

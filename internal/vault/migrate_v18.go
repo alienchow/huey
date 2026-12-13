@@ -38,8 +38,41 @@ func EnsureCashAssetTx(tx *sql.Tx, budgetID, currencyCode, cashClassID string) (
 	return ensureCashAssetTx(tx, budgetID, currencyCode, cashClassID)
 }
 
-// ensureCashAssetTx ensures a kind='cash' Asset exists in budgetID for currencyCode and returns its ID.
+// ensureCashAssetTx ensures a kind='cash' Asset exists in budgetID for currencyCode and returns its ID (Schema v20).
 func ensureCashAssetTx(tx *sql.Tx, budgetID, currencyCode, cashClassID string) (string, error) {
+	cc := strings.ToUpper(strings.TrimSpace(currencyCode))
+	if cc == "" {
+		cc = "USD"
+	}
+	if strings.TrimSpace(cashClassID) == "" {
+		cashClassID = findCashClassID(tx, budgetID)
+	}
+	var existingID, existingClassID string
+	err := tx.QueryRow(`SELECT id, asset_class_id FROM assets WHERE budget_id = ? AND upper(code) = ? LIMIT 1`, budgetID, cc).Scan(&existingID, &existingClassID)
+	if err == nil && existingID != "" {
+		if existingClassID == "" && cashClassID != "" {
+			_, _ = tx.Exec(`UPDATE assets SET asset_class_id = ? WHERE id = ?`, cashClassID, existingID)
+		}
+		return existingID, nil
+	}
+	if err != nil && err != sql.ErrNoRows {
+		return "", err
+	}
+	id := uuid.NewString()
+	dp := CurrencyDecimalPlaces(cc)
+	if _, err := tx.Exec(`
+		INSERT INTO assets (
+			id, budget_id, code, name, kind, quote_currency, precision, asset_class_id,
+			ticker, valuation_mode, unit_price_int, unit_price_scale, price_plugin_id, price_params_json, price_updated_at, price_error, notes
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', 'manual', '1000000', 6, '', '', '', '', '')
+	`, id, budgetID, cc, cc, AssetKindCash, cc, dp, cashClassID); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// ensureCashAssetV18Tx is used exclusively during pre-v18 -> v18 migration before v19/v20 columns exist.
+func ensureCashAssetV18Tx(tx *sql.Tx, budgetID, currencyCode, cashClassID string) (string, error) {
 	cc := strings.ToUpper(strings.TrimSpace(currencyCode))
 	if cc == "" {
 		cc = "USD"
@@ -74,8 +107,19 @@ func ensureCashAssetTx(tx *sql.Tx, budgetID, currencyCode, cashClassID string) (
 // migrateToSchemaV18 upgrades any pre-v18 vault to the Multi-Asset Unified Ledger (Schema v18)
 // inside a single atomic SQLite transaction with zero Net Worth or Budget drift.
 func (v *Vault) migrateToSchemaV18(currentSchema string) error {
-	if currentSchema == SchemaVersion {
-		return execPostMigrationIndexes(v.db)
+	if currentSchema == "18" || currentSchema == "19" || currentSchema == "20" || currentSchema == SchemaVersion {
+		return nil
+	}
+	// If transactions already uses v20 amount_int (e.g., downgraded-version test on a v20 DB), skip v18 legacy backfill.
+	if hasTxAmt, _ := columnExists(v.db, "transactions", "amount"); !hasTxAmt {
+		if hasTxAmtInt, _ := columnExists(v.db, "transactions", "amount_int"); hasTxAmtInt {
+			return nil
+		}
+	}
+	if hasAssetMicros, _ := columnExists(v.db, "assets", "unit_price_micros"); !hasAssetMicros {
+		if hasAssetPriceInt, _ := columnExists(v.db, "assets", "unit_price_int"); hasAssetPriceInt {
+			return nil
+		}
 	}
 
 	// Disable foreign key checks during the accounts table rebuild, then re-enable afterward.
@@ -159,7 +203,7 @@ func (v *Vault) migrateToSchemaV18(currentSchema string) error {
 		cashClassID := findCashClassID(tx, bud.id)
 
 		// Seed cash assets for baseCurrency + all tracked fx_rates currencies, plus initial daily asset_prices FX snapshots.
-		if baseAssetID, err := ensureCashAssetTx(tx, bud.id, baseCurrency, cashClassID); err != nil {
+		if baseAssetID, err := ensureCashAssetV18Tx(tx, bud.id, baseCurrency, cashClassID); err != nil {
 			return err
 		} else {
 			_, _ = tx.Exec(`
@@ -168,7 +212,7 @@ func (v *Vault) migrateToSchemaV18(currentSchema string) error {
 			`, baseAssetID, migDate, baseCurrency, now)
 		}
 		for _, cc := range fxCurrencies {
-			cashID, err := ensureCashAssetTx(tx, bud.id, cc, cashClassID)
+			cashID, err := ensureCashAssetV18Tx(tx, bud.id, cc, cashClassID)
 			if err != nil {
 				return err
 			}
@@ -286,7 +330,7 @@ func (v *Vault) migrateToSchemaV18(currentSchema string) error {
 
 			for _, h := range allHoldings {
 				// Seed cash asset for holding currency.
-				if _, err := ensureCashAssetTx(tx, bud.id, h.currency, cashClassID); err != nil {
+				if _, err := ensureCashAssetV18Tx(tx, bud.id, h.currency, cashClassID); err != nil {
 					return err
 				}
 				switch h.valMode {
@@ -400,7 +444,7 @@ func (v *Vault) migrateToSchemaV18(currentSchema string) error {
 		primaryPosByAcc := make(map[string]string, len(accounts))
 
 		for _, acc := range accounts {
-			cashAssetID, err := ensureCashAssetTx(tx, bud.id, acc.currency, cashClassID)
+			cashAssetID, err := ensureCashAssetV18Tx(tx, bud.id, acc.currency, cashClassID)
 			if err != nil {
 				return err
 			}
@@ -784,7 +828,7 @@ func (v *Vault) migrateToSchemaV18(currentSchema string) error {
 		return err
 	}
 
-	if _, err := tx.Exec(`INSERT OR REPLACE INTO _huey_meta (key, value) VALUES ('schema_version', ?)`, SchemaVersion); err != nil {
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO _huey_meta (key, value) VALUES ('schema_version', '18')`); err != nil {
 		return err
 	}
 
@@ -795,7 +839,7 @@ func (v *Vault) migrateToSchemaV18(currentSchema string) error {
 	if _, err := v.db.Exec(`PRAGMA foreign_keys = ON`); err != nil {
 		return err
 	}
-	return execPostMigrationIndexes(v.db)
+	return nil
 }
 
 // ensurePositionTransferPayeeTx finds or creates a transfer payee anchored to targetPositionID.

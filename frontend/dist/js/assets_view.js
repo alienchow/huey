@@ -8,6 +8,27 @@ import { api } from './api.js';
 import { escapeHtml, escapeAttr, formatMoney, formatCount, currencyDecimalPlaces } from './format.js';
 export { currencyDecimalPlaces };
 import { openModal, confirmDialog, showToast, getTrackedCurrencies } from './ui.js';
+import { createAllocationViewController, themeChartColor } from './allocation_view.js';
+
+const STORAGE_KEY_ASSETS_TAB = 'huey_assets_active_tab';
+
+function loadSavedAssetsTab() {
+  try {
+    const v = localStorage.getItem(STORAGE_KEY_ASSETS_TAB);
+    if (v === 'assets' || v === 'allocation') return v;
+  } catch {
+    // ignore storage errors
+  }
+  return 'assets';
+}
+
+function saveAssetsTab(tab) {
+  try {
+    localStorage.setItem(STORAGE_KEY_ASSETS_TAB, tab);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export function formatScaledUnits(scaled, precision = 2) {
   const p = Math.max(0, Math.min(8, Number(precision ?? 2)));
@@ -98,7 +119,7 @@ export function openAssetTypeModal({ budget, assetClass = null, sortOrder = 0, o
                 type="button"
                 class="asset-type-swatch ${hex.toLowerCase() === selectedColor.toLowerCase() ? 'is-selected' : ''}"
                 data-swatch-color="${escapeAttr(hex)}"
-                style="background: ${escapeAttr(hex)};"
+                style="background: ${themeChartColor(hex)};"
                 aria-label="Color ${escapeAttr(hex)}"
               ></button>
             `).join('')}
@@ -494,6 +515,7 @@ export function openAssetEditorModal({
 }
 
 export function createAssetsViewController() {
+  let activeTab = loadSavedAssetsTab(); // 'assets' | 'allocation'
   let assets = [];
   let positions = [];
   let assetClasses = [];
@@ -503,8 +525,47 @@ export function createAssetsViewController() {
   let typeFilter = 'all'; // 'all' | 'cash' | 'unclassified' | <assetClassId>
   let refreshing = false;
   let localSeq = 0;
+  let latestCtx = null;
+  const allocationView = createAllocationViewController();
+
+  function buildTabBarHtml() {
+    return `
+      <div class="reports-tabs" role="tablist" aria-label="Assets sections" data-testid="assets-tab-bar">
+        <button
+          type="button"
+          role="tab"
+          aria-selected="${activeTab === 'assets' ? 'true' : 'false'}"
+          class="reports-tab-btn ${activeTab === 'assets' ? 'active' : ''}"
+          data-assets-tab="assets"
+          data-testid="assets-tab-assets"
+        >Assets</button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected="${activeTab === 'allocation' ? 'true' : 'false'}"
+          class="reports-tab-btn ${activeTab === 'allocation' ? 'active' : ''}"
+          data-assets-tab="allocation"
+          data-testid="assets-tab-allocation"
+        >Asset Allocation</button>
+      </div>
+    `;
+  }
+
+  function bindTabClicks(container, ctx) {
+    container.querySelectorAll('[data-assets-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.getAttribute('data-assets-tab');
+        if (!next || next === activeTab) return;
+        activeTab = next;
+        saveAssetsTab(activeTab);
+        container.scrollTop = 0;
+        render(container, { ...(latestCtx || ctx), focusAssetId: null });
+      });
+    });
+  }
 
   async function render(container, ctx) {
+    latestCtx = ctx;
     localSeq += 1;
     const mySeq = localSeq;
     const stale = () => mySeq !== localSeq || Boolean(ctx.isStale?.());
@@ -512,6 +573,48 @@ export function createAssetsViewController() {
     const { budget } = ctx;
     if (!budget) {
       container.innerHTML = `<div class="view-page"><div class="panel-card"><div class="panel-body"><div class="chart-empty">Create a budget first to manage assets.</div></div></div></div>`;
+      return;
+    }
+
+    const pendingFocusAssetId = ctx.focusAssetId || null;
+    const forceAssetsTab = Boolean(ctx.consumeForceAssetsTab?.());
+    if (pendingFocusAssetId || forceAssetsTab) {
+      activeTab = 'assets';
+      saveAssetsTab('assets');
+    }
+    if (pendingFocusAssetId) {
+      ctx.clearFocusAsset?.();
+      ctx.focusAssetId = null;
+      if (latestCtx) latestCtx.focusAssetId = null;
+    }
+
+    if (activeTab === 'allocation') {
+      const baseCcy = (budget.currencyCode || 'USD').toUpperCase();
+      const existingSlot = container.querySelector('#assets-allocation-slot');
+      if (!existingSlot) {
+        container.innerHTML = `
+          <div class="view-page assets-page" data-testid="assets-view">
+            <header class="view-header">
+              <div class="view-header-left">
+                <h1 class="view-title">Assets</h1>
+                <span class="swiss-tag mono-text" id="assets-alloc-base-tag">BASE · ${escapeHtml(baseCcy)}</span>
+              </div>
+              <div class="view-header-actions reports-header-actions">
+                ${buildTabBarHtml()}
+              </div>
+            </header>
+            <div id="assets-allocation-slot" data-testid="assets-allocation-slot"></div>
+          </div>
+        `;
+        bindTabClicks(container, ctx);
+      }
+      const slot = container.querySelector('#assets-allocation-slot');
+      if (slot) {
+        await allocationView.render(slot, {
+          ...ctx,
+          isStale: () => stale() || activeTab !== 'allocation',
+        });
+      }
       return;
     }
 
@@ -527,7 +630,7 @@ export function createAssetsViewController() {
         api.listPriceFetchers(budget.id).catch(() => []),
         api.listFXRates().catch(() => ctx.fxRates || []),
       ]);
-      if (stale()) return;
+      if (stale() || activeTab !== 'assets') return;
       assets = Array.isArray(assetList) ? assetList : [];
       positions = Array.isArray(posList) ? posList : [];
       assetClasses = Array.isArray(allocReport?.classes) ? allocReport.classes : [];
@@ -542,10 +645,9 @@ export function createAssetsViewController() {
     draw(container, ctx);
 
     // If caller requested opening a specific asset detail immediately (e.g. jump from Allocation)
-    if (ctx.focusAssetId) {
-      const target = assets.find((a) => a.id === ctx.focusAssetId);
+    if (pendingFocusAssetId) {
+      const target = assets.find((a) => a.id === pendingFocusAssetId);
       if (target) {
-        ctx.clearFocusAsset?.();
         openAssetDetailModal(target, container, ctx);
       }
     }
@@ -675,11 +777,10 @@ export function createAssetsViewController() {
         <button type="button" class="btn btn-danger-outline btn-sm" id="asset-detail-delete-btn" data-testid="asset-detail-delete-btn" ${asset.positionCount > 0 ? 'disabled title="Delete or empty all positions using this asset first"' : ''}>Delete Asset</button>
         <div class="asset-detail-footer-right">
           <button type="button" class="btn btn-secondary btn-sm" id="asset-detail-edit-btn" data-testid="asset-detail-edit-btn">Edit Settings</button>
-          <button type="button" class="btn btn-primary btn-sm" data-modal-close>Done</button>
+          <button type="button" class="btn btn-primary btn-sm" data-modal-close data-testid="asset-detail-done-btn">Done</button>
         </div>
       `,
       onMount: (card, close) => {
-        card.querySelector('[data-modal-close]')?.addEventListener('click', close);
 
         card.querySelectorAll('[data-jump-pos]').forEach((row) => {
           row.addEventListener('click', () => {
@@ -847,7 +948,7 @@ export function createAssetsViewController() {
         <section class="panel-card table-card" data-testid="${escapeAttr(testId)}">
           <div class="panel-header">
             <h2 class="panel-title asset-group-title">
-              ${assetClass?.color ? `<span class="asset-type-dot" style="background: ${escapeAttr(assetClass.color)};" aria-hidden="true"></span>` : ''}
+              ${assetClass?.color ? `<span class="asset-type-dot" style="background: ${themeChartColor(assetClass.color)};" aria-hidden="true"></span>` : ''}
               ${escapeHtml(title)}
             </h2>
             <div class="asset-group-hdr-actions">
@@ -920,14 +1021,15 @@ export function createAssetsViewController() {
         <header class="view-header">
           <div class="view-header-left">
             <h1 class="view-title">Assets</h1>
-            <span class="swiss-tag">BASE · ${escapeHtml(baseCcy)}</span>
+            <span class="swiss-tag mono-text">BASE · ${escapeHtml(baseCcy)}</span>
           </div>
-          <div class="view-header-actions">
+          <div class="view-header-actions reports-header-actions">
             <button type="button" class="btn btn-secondary btn-sm" id="assets-refresh-all-btn" data-testid="assets-refresh-all-btn" ${refreshing ? 'disabled' : ''}>
               ${refreshing ? 'Refreshing…' : 'Refresh All Prices & FX'}
             </button>
             <button type="button" class="btn btn-secondary btn-sm" id="assets-new-type-btn" data-testid="assets-new-type-btn">+ Asset Type</button>
             <button type="button" class="btn btn-primary btn-sm" id="assets-new-btn" data-testid="assets-new-btn">+ New Asset</button>
+            ${buildTabBarHtml()}
           </div>
         </header>
 
@@ -959,6 +1061,8 @@ export function createAssetsViewController() {
         ${groupsHtml}
       </div>
     `;
+
+    bindTabClicks(container, ctx);
 
     const searchInp = container.querySelector('#assets-search-input');
     searchInp?.addEventListener('input', (e) => {
@@ -1048,6 +1152,7 @@ export function createAssetsViewController() {
     container.querySelector('#assets-refresh-all-btn')?.addEventListener('click', async () => {
       if (refreshing) return;
       refreshing = true;
+      const refreshSeq = localSeq;
       draw(container, ctx);
       try {
         const res = await api.refreshAllPricesAndFX(budget.id);
@@ -1064,7 +1169,7 @@ export function createAssetsViewController() {
       } catch (err) {
         refreshing = false;
         showToast(err.message || 'Refresh failed', 'error');
-        if (!ctx.isStale?.()) {
+        if (!ctx.isStale?.() && activeTab === 'assets' && refreshSeq === localSeq) {
           draw(container, ctx);
         }
       }

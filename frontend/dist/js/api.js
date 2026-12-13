@@ -286,4 +286,38 @@ export const api = {
     callRPC('ListTransactionsFiltered', req),
   setCategoryAllocationAssetClass: (budgetID, categoryID, assetClassID) =>
     callRPC('SetCategoryAllocationAssetClass', budgetID, categoryID, assetClassID),
+
+  // Multi-Portfolio Asset Allocation (Schema v20)
+  listPortfolios: () =>
+    callRPC('ListPortfolios'),
+  savePortfolio: (req) =>
+    callRPC('SavePortfolio', req),
+  deletePortfolio: (id) =>
+    callRPC('DeletePortfolio', id),
+  listPortfolioVariables: (portfolioID) =>
+    callRPC('ListPortfolioVariables', portfolioID),
+  savePortfolioVariable: (req) =>
+    callRPC('SavePortfolioVariable', req),
+  deletePortfolioVariable: (portfolioID, id) =>
+    callRPC('DeletePortfolioVariable', portfolioID, id),
+  listPortfolioAssetClasses: (portfolioID) =>
+    callRPC('ListPortfolioAssetClasses', portfolioID),
+  savePortfolioAssetClass: (req) =>
+    callRPC('SavePortfolioAssetClass', req),
+  deletePortfolioAssetClass: (portfolioID, id) =>
+    callRPC('DeletePortfolioAssetClass', portfolioID, id),
+  savePortfolioEarmark: (req) =>
+    callRPC('SavePortfolioEarmark', req),
+  deletePortfolioEarmark: (portfolioID, id) =>
+    callRPC('DeletePortfolioEarmark', portfolioID, id),
+  listPortfolioAccountPriorities: (portfolioID) =>
+    callRPC('ListPortfolioAccountPriorities', portfolioID),
+  setPortfolioAccountPriorities: (req) =>
+    callRPC('SetPortfolioAccountPriorities', req),
+  listAllAccountsGlobal: () =>
+    callRPC('ListAllAccountsGlobal'),
+  getAggregatedAssets: (baseCurrency = '') =>
+    callRPC('GetAggregatedAssets', baseCurrency),
+  evaluatePortfolio: (portfolioID, newCashDecimal = '0') =>
+    callRPC('EvaluatePortfolio', portfolioID, newCashDecimal),
 };

@@ -145,7 +145,7 @@ func (v *Vault) ListScheduledTransactions(budgetID, accountID string) ([]Schedul
 		SELECT
 			st.id, st.budget_id, st.account_id, st.position_id, COALESCE(a.name, ''),
 			COALESCE(ast.quote_currency, ''),
-			st.date, st.frequency, st.amount, st.payee_id, COALESCE(p.name, ''),
+			st.date, st.frequency, st.amount_int, st.amount_scale, st.payee_id, COALESCE(p.name, ''),
 			st.category_id, COALESCE(c.name, ''), st.memo
 		FROM scheduled_transactions st
 		JOIN accounts a ON a.id = st.account_id
@@ -171,13 +171,16 @@ func (v *Vault) ListScheduledTransactions(budgetID, accountID string) ([]Schedul
 	list := make([]ScheduledTransaction, 0)
 	for rows.Next() {
 		var st ScheduledTransaction
+		var amtInt string
+		var amtScale int
 		if err := rows.Scan(
 			&st.ID, &st.BudgetID, &st.AccountID, &st.PositionID, &st.AccountName, &st.AccountCurrency,
-			&st.Date, &st.Frequency, &st.Amount, &st.PayeeID, &st.PayeeName,
+			&st.Date, &st.Frequency, &amtInt, &amtScale, &st.PayeeID, &st.PayeeName,
 			&st.CategoryID, &st.CategoryName, &st.Memo,
 		); err != nil {
 			return nil, err
 		}
+		st.Amount = MustDecimalFromDB(amtInt, amtScale).Int64AtScale(3)
 		if st.AccountCurrency == "" {
 			st.AccountCurrency = baseCurrency
 		}
@@ -270,20 +273,21 @@ func (v *Vault) SaveScheduledTransaction(req SaveScheduledTransactionRequest) (*
 	catName = resolveSpecialCategoryName(req.CategoryID, catName)
 
 	stID := strings.TrimSpace(req.ID)
+	amtDec := DecimalFromInt64(req.Amount, 3)
 	if stID == "" {
 		stID = uuid.NewString()
 		if _, err := tx.Exec(`
-			INSERT INTO scheduled_transactions (id, budget_id, account_id, position_id, date, frequency, amount, payee_id, category_id, memo)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, stID, req.BudgetID, req.AccountID, posID, req.Date, freq, req.Amount, payeeID, req.CategoryID, req.Memo); err != nil {
+			INSERT INTO scheduled_transactions (id, budget_id, account_id, position_id, date, frequency, amount_int, amount_scale, payee_id, category_id, memo)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 3, ?, ?, ?)
+		`, stID, req.BudgetID, req.AccountID, posID, req.Date, freq, amtDec.IntString(), payeeID, req.CategoryID, req.Memo); err != nil {
 			return nil, err
 		}
 	} else {
 		res, err := tx.Exec(`
 			UPDATE scheduled_transactions
-			SET account_id = ?, position_id = ?, date = ?, frequency = ?, amount = ?, payee_id = ?, category_id = ?, memo = ?
+			SET account_id = ?, position_id = ?, date = ?, frequency = ?, amount_int = ?, amount_scale = 3, payee_id = ?, category_id = ?, memo = ?
 			WHERE id = ? AND budget_id = ?
-		`, req.AccountID, posID, req.Date, freq, req.Amount, payeeID, req.CategoryID, req.Memo, stID, req.BudgetID)
+		`, req.AccountID, posID, req.Date, freq, amtDec.IntString(), payeeID, req.CategoryID, req.Memo, stID, req.BudgetID)
 		if err != nil {
 			return nil, err
 		}
@@ -338,10 +342,12 @@ func enterScheduledTxOnceTx(tx *sql.Tx, budgetID, id string) (*Transaction, stri
 		catID, catName, memo              string
 		amount                            int64
 	)
+	var amtInt string
+	var amtScale int
 	if err := tx.QueryRow(`
 		SELECT
 			st.account_id, st.position_id, a.name, COALESCE(ast.quote_currency, ''), COALESCE(pos.on_budget, 1),
-			st.date, st.frequency, st.amount, st.payee_id,
+			st.date, st.frequency, st.amount_int, st.amount_scale, st.payee_id,
 			COALESCE(p.name, ''), COALESCE(p.target_account_id, ''), COALESCE(p.target_position_id, ''),
 			st.category_id, COALESCE(c.name, ''), st.memo
 		FROM scheduled_transactions st
@@ -353,12 +359,13 @@ func enterScheduledTxOnceTx(tx *sql.Tx, budgetID, id string) (*Transaction, stri
 		WHERE st.id = ? AND st.budget_id = ?
 	`, id, budgetID).Scan(
 		&accountID, &posID, &accName, &accCur, &srcOnBudgetInt,
-		&date, &freq, &amount, &payeeID,
+		&date, &freq, &amtInt, &amtScale, &payeeID,
 		&payeeName, &targetAccID, &tgtPosID,
 		&catID, &catName, &memo,
 	); err != nil {
 		return nil, "", false, fmt.Errorf("scheduled transaction not found: %w", err)
 	}
+	amount = MustDecimalFromDB(amtInt, amtScale).Int64AtScale(3)
 	srcOnBudget := srcOnBudgetInt != 0
 	if posID == "" {
 		if pID, _, _, _, qCur, _, ob, perr := resolveAccountPrimaryPositionTx(tx, budgetID, accountID); perr == nil {
@@ -450,27 +457,39 @@ func enterScheduledTxOnceTx(tx *sql.Tx, budgetID, id string) (*Transaction, stri
 			transferAmount = cAmtMilli
 			cBaseMinor := ConvertMinorWithRate(cAmtMinor, targetDP, counterFXToBase, baseDP)
 
+			cRateInt, cRateScale := rateToDB(cRate)
+			cFXInt, cFXScale := rateToDB(counterFXToBase)
 			if _, err := tx.Exec(`
 				INSERT INTO transactions (
-					id, budget_id, account_id, position_id, date, amount, amount_minor, decimal_places,
-					quantity_scaled, unit_price_micros, base_amount_minor, base_decimal_places,
+					id, budget_id, account_id, position_id, date, amount_int, amount_scale,
+					quantity_int, quantity_scale, unit_price_int, unit_price_scale, base_amount_int, base_amount_scale,
 					payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_position_id, transfer_transaction_id,
-					exchange_rate, fx_rate
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1000000, ?, ?, ?, ?, ?, 'Uncleared', '', ?, ?, ?, ?, ?)
-			`, transferTxID, budgetID, targetAccID, tgtPosID, date, cAmtMilli, cAmtMinor, targetDP, cAmtMinor, cBaseMinor, baseDP, counterPayeeID, counterCatID, memo, accountID, posID, txID, cRate, counterFXToBase); err != nil {
+					exchange_rate_int, exchange_rate_scale, fx_rate_int, fx_rate_scale
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '1000000', 6, ?, ?, ?, ?, ?, 'Uncleared', '', ?, ?, ?, ?, ?, ?, ?)
+			`, transferTxID, budgetID, targetAccID, tgtPosID, date,
+				DecimalFromInt64(cAmtMinor, targetDP).IntString(), targetDP,
+				DecimalFromInt64(cAmtMinor, targetDP).IntString(), targetDP,
+				DecimalFromInt64(cBaseMinor, baseDP).IntString(), baseDP,
+				counterPayeeID, counterCatID, memo, accountID, posID, txID, cRateInt, cRateScale, cFXInt, cFXScale); err != nil {
 				return nil, "", false, err
 			}
 		}
 	}
 
+	sExInt, sExScale := rateToDB(exchangeRate)
+	sFXInt, sFXScale := rateToDB(srcFXToBase)
 	if _, err := tx.Exec(`
 		INSERT INTO transactions (
-			id, budget_id, account_id, position_id, date, amount, amount_minor, decimal_places,
-			quantity_scaled, unit_price_micros, base_amount_minor, base_decimal_places,
+			id, budget_id, account_id, position_id, date, amount_int, amount_scale,
+			quantity_int, quantity_scale, unit_price_int, unit_price_scale, base_amount_int, base_amount_scale,
 			payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_position_id, transfer_transaction_id,
-			exchange_rate, fx_rate
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1000000, ?, ?, ?, ?, ?, 'Uncleared', '', ?, ?, ?, ?, ?)
-	`, txID, budgetID, accountID, posID, date, srcAmtMilli, srcAmtMinor, srcDP, srcAmtMinor, srcBaseMinor, baseDP, payeeID, srcCatID, memo, transferAccID, transferPosID, transferTxID, exchangeRate, srcFXToBase); err != nil {
+			exchange_rate_int, exchange_rate_scale, fx_rate_int, fx_rate_scale
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '1000000', 6, ?, ?, ?, ?, ?, 'Uncleared', '', ?, ?, ?, ?, ?, ?, ?)
+	`, txID, budgetID, accountID, posID, date,
+		DecimalFromInt64(srcAmtMinor, srcDP).IntString(), srcDP,
+		DecimalFromInt64(srcAmtMinor, srcDP).IntString(), srcDP,
+		DecimalFromInt64(srcBaseMinor, baseDP).IntString(), baseDP,
+		payeeID, srcCatID, memo, transferAccID, transferPosID, transferTxID, sExInt, sExScale, sFXInt, sFXScale); err != nil {
 		return nil, "", false, err
 	}
 

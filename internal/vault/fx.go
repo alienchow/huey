@@ -82,6 +82,87 @@ type sqlQuerier interface {
 	QueryRow(query string, args ...any) *sql.Row
 }
 
+func rateToDB(rate float64) (string, int) {
+	d, err := DecimalFromFloat64Trimmed(rate, DefaultRateScale)
+	if err != nil || d.Sign() <= 0 {
+		return "1", 0
+	}
+	return d.IntString(), d.ScaleInt()
+}
+
+// LoadFXRatesDecimalMap reads all fx_rates as exact Decimals, guaranteeing rates[baseCurrency] == 1.
+// Gracefully supports pre-v19 vaults (rate_to_base) during migration.
+func LoadFXRatesDecimalMap(q sqlQuerier, baseCurrency string) (map[string]Decimal, error) {
+	rates := make(map[string]Decimal)
+	rows, err := q.Query(`SELECT currency_code, rate_int, rate_scale FROM fx_rates`)
+	if err != nil {
+		if strings.Contains(err.Error(), "no such column: rate_int") {
+			// Pre-v19 legacy fallback during migration.
+			lRows, lerr := q.Query(`SELECT currency_code, rate_to_base FROM fx_rates`)
+			if lerr != nil {
+				return nil, lerr
+			}
+			defer lRows.Close()
+			for lRows.Next() {
+				var cc string
+				var r float64
+				if err := lRows.Scan(&cc, &r); err != nil {
+					return nil, err
+				}
+				if d, derr := DecimalFromFloat64Trimmed(r, DefaultRateScale); derr == nil && d.IsPos() {
+					rates[strings.ToUpper(cc)] = d
+				}
+			}
+			if err := lRows.Err(); err != nil {
+				return nil, err
+			}
+			if baseCurrency != "" {
+				rates[strings.ToUpper(baseCurrency)] = DecimalFromInt64(1, 0)
+			}
+			return rates, nil
+		}
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cc, rInt string
+		var rScale int
+		if err := rows.Scan(&cc, &rInt, &rScale); err != nil {
+			return nil, err
+		}
+		d, derr := DecimalFromIntScale(rInt, rScale)
+		if derr == nil && d.IsPos() {
+			rates[strings.ToUpper(cc)] = d
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if baseCurrency != "" {
+		rates[strings.ToUpper(baseCurrency)] = DecimalFromInt64(1, 0)
+	}
+	return rates, nil
+}
+
+// liveRateForCurrencyDecimal returns the exact Decimal FX rate converting 1 unit of currency into baseCurrency.
+func liveRateForCurrencyDecimal(rates map[string]Decimal, currency, baseCurrency string) Decimal {
+	cur := strings.ToUpper(strings.TrimSpace(currency))
+	base := strings.ToUpper(strings.TrimSpace(baseCurrency))
+	if cur == "" || base == "" || cur == base {
+		return DecimalFromInt64(1, 0)
+	}
+	if r, ok := rates[cur]; ok && r.IsPos() {
+		return r
+	}
+	fallback := DefaultRateToBase(cur, base)
+	if fallback > 0 {
+		if d, err := DecimalFromFloat64Trimmed(fallback, DefaultRateScale); err == nil && d.IsPos() {
+			return d
+		}
+	}
+	return DecimalFromInt64(1, 0)
+}
+
 func seedDefaultFXRatesDB(ex sqlExecer, baseCurrency string) error {
 	base, err := NormalizeCurrencyCode(baseCurrency)
 	if err != nil {
@@ -106,10 +187,20 @@ func seedDefaultFXRatesDB(ex sqlExecer, baseCurrency string) error {
 		if c == base {
 			rate = 1.0
 		}
+		rInt, rScale := rateToDB(rate)
 		if _, err := ex.Exec(`
-			INSERT OR REPLACE INTO fx_rates (currency_code, rate_to_base, updated_at)
-			VALUES (?, ?, ?)
-		`, c, rate, now); err != nil {
+			INSERT OR REPLACE INTO fx_rates (currency_code, rate_int, rate_scale, updated_at)
+			VALUES (?, ?, ?, ?)
+		`, c, rInt, rScale, now); err != nil {
+			if strings.Contains(err.Error(), "no column named rate_int") {
+				if _, lerr := ex.Exec(`
+					INSERT OR REPLACE INTO fx_rates (currency_code, rate_to_base, updated_at)
+					VALUES (?, ?, ?)
+				`, c, rate, now); lerr != nil {
+					return lerr
+				}
+				continue
+			}
 			return err
 		}
 	}
@@ -131,10 +222,11 @@ func EnsureFXRateTx(tx *sql.Tx, currencyCode, baseCurrency string) error {
 		rate = 1.0
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
+	rInt, rScale := rateToDB(rate)
 	_, err = tx.Exec(`
-		INSERT OR IGNORE INTO fx_rates (currency_code, rate_to_base, updated_at)
-		VALUES (?, ?, ?)
-	`, c, rate, now)
+		INSERT OR IGNORE INTO fx_rates (currency_code, rate_int, rate_scale, updated_at)
+		VALUES (?, ?, ?, ?)
+	`, c, rInt, rScale, now)
 	return err
 }
 
@@ -146,24 +238,16 @@ func SeedBaseFXRatesTx(tx *sql.Tx, baseCurrency string) error {
 
 // LoadFXRatesMap reads all fx_rates into a map, guaranteeing rates[baseCurrency] == 1.0.
 func LoadFXRatesMap(q sqlQuerier, baseCurrency string) (map[string]float64, error) {
-	rates := make(map[string]float64)
-	rows, err := q.Query(`SELECT currency_code, rate_to_base FROM fx_rates`)
+	decMap, err := LoadFXRatesDecimalMap(q, baseCurrency)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var cc string
-		var r float64
-		if err := rows.Scan(&cc, &r); err != nil {
-			return nil, err
+	rates := make(map[string]float64, len(decMap))
+	for cc, d := range decMap {
+		r := d.Float64()
+		if ValidateFXRate(r) == nil {
+			rates[cc] = r
 		}
-		if err := ValidateFXRate(r); err == nil {
-			rates[strings.ToUpper(cc)] = r
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	if baseCurrency != "" {
 		rates[strings.ToUpper(baseCurrency)] = 1.0
@@ -323,10 +407,14 @@ func LookupRateToBaseTx(q sqlQuerier, accCurrency, baseCurrency string) float64 
 	if c == "" || b == "" || c == b {
 		return 1.0
 	}
-	var r float64
-	if err := q.QueryRow(`SELECT rate_to_base FROM fx_rates WHERE upper(currency_code) = ?`, c).Scan(&r); err == nil {
-		if ValidateFXRate(r) == nil {
-			return r
+	var rInt string
+	var rScale int
+	if err := q.QueryRow(`SELECT rate_int, rate_scale FROM fx_rates WHERE upper(currency_code) = ?`, c).Scan(&rInt, &rScale); err == nil {
+		if d, derr := DecimalFromIntScale(rInt, rScale); derr == nil && d.IsPos() {
+			r := d.Float64()
+			if ValidateFXRate(r) == nil {
+				return r
+			}
 		}
 	}
 	return DefaultRateToBase(c, b)
@@ -439,7 +527,7 @@ func (v *Vault) ListFXRates() ([]FXRate, error) {
 	baseCurrency := "USD"
 	_ = v.db.QueryRow(`SELECT currency_code FROM budgets ORDER BY created_at ASC LIMIT 1`).Scan(&baseCurrency)
 
-	rows, err := v.db.Query(`SELECT currency_code, rate_to_base, updated_at FROM fx_rates ORDER BY currency_code ASC`)
+	rows, err := v.db.Query(`SELECT currency_code, rate_int, rate_scale, updated_at FROM fx_rates ORDER BY currency_code ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -448,9 +536,14 @@ func (v *Vault) ListFXRates() ([]FXRate, error) {
 	list := make([]FXRate, 0)
 	for rows.Next() {
 		var r FXRate
-		if err := rows.Scan(&r.CurrencyCode, &r.RateToBase, &r.UpdatedAt); err != nil {
+		var rInt string
+		var rScale int
+		if err := rows.Scan(&r.CurrencyCode, &rInt, &rScale, &r.UpdatedAt); err != nil {
 			return nil, err
 		}
+		d := MustDecimalFromDB(rInt, rScale)
+		r.RateToBase = d.Float64()
+		r.RateDecimal = d.TrimString()
 		list = append(list, r)
 	}
 	if err := rows.Err(); err != nil {
@@ -492,21 +585,22 @@ func (v *Vault) SetFXRate(currencyCode string, rateToBase float64) error {
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
+	rInt, rScale := rateToDB(rateToBase)
 	if _, err := v.db.Exec(`
-		INSERT OR REPLACE INTO fx_rates (currency_code, rate_to_base, updated_at)
-		VALUES (?, ?, ?)
-	`, cc, rateToBase, now); err != nil {
+		INSERT OR REPLACE INTO fx_rates (currency_code, rate_int, rate_scale, updated_at)
+		VALUES (?, ?, ?, ?)
+	`, cc, rInt, rScale, now); err != nil {
 		return err
 	}
 	// Record daily FX snapshot in asset_prices for all matching cash assets.
 	if baseCurrency != "" {
 		today := time.Now().Format("2006-01-02")
 		_, _ = v.db.Exec(`
-			INSERT OR REPLACE INTO asset_prices (asset_id, date, price_micros, rate, quote_currency, source, updated_at)
-			SELECT id, ?, 1000000, ?, ?, 'manual', ?
+			INSERT OR REPLACE INTO asset_prices (asset_id, date, price_int, price_scale, rate_int, rate_scale, quote_currency, source, updated_at)
+			SELECT id, ?, '1000000', 6, ?, ?, ?, 'manual', ?
 			FROM assets
 			WHERE kind = 'cash' AND upper(code) = ?
-		`, today, rateToBase, strings.ToUpper(baseCurrency), now, cc)
+		`, today, rInt, rScale, strings.ToUpper(baseCurrency), now, cc)
 	}
 	return syncCanonicalFXRate(v.db, v.db, baseCurrency, cc, rateToBase)
 }
@@ -548,9 +642,14 @@ func (v *Vault) AddCurrency(budgetID, code string, rate float64) error {
 		baseCurrency = "USD"
 	}
 
-	var existingRate float64
-	existsErr := tx.QueryRow(`SELECT rate_to_base FROM fx_rates WHERE upper(currency_code) = ?`, cc).Scan(&existingRate)
+	var existingRateInt string
+	var existingRateScale int
+	existsErr := tx.QueryRow(`SELECT rate_int, rate_scale FROM fx_rates WHERE upper(currency_code) = ?`, cc).Scan(&existingRateInt, &existingRateScale)
 	alreadyExists := existsErr == nil
+	existingRate := 0.0
+	if alreadyExists {
+		existingRate = MustDecimalFromDB(existingRateInt, existingRateScale).Float64()
+	}
 
 	effRate := rate
 	if effRate == 0 {
@@ -570,10 +669,11 @@ func (v *Vault) AddCurrency(budgetID, code string, rate float64) error {
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
+	rInt, rScale := rateToDB(effRate)
 	if _, err := tx.Exec(`
-		INSERT OR REPLACE INTO fx_rates (currency_code, rate_to_base, updated_at)
-		VALUES (?, ?, ?)
-	`, cc, effRate, now); err != nil {
+		INSERT OR REPLACE INTO fx_rates (currency_code, rate_int, rate_scale, updated_at)
+		VALUES (?, ?, ?, ?)
+	`, cc, rInt, rScale, now); err != nil {
 		return err
 	}
 	if err := syncCanonicalFXRate(tx, tx, baseCurrency, cc, effRate); err != nil {
@@ -761,10 +861,11 @@ func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {
 			} else {
 				normalized = DefaultRateToBase(cc, newBase)
 			}
+			nInt, nScale := rateToDB(normalized)
 			if _, err := tx.Exec(`
-				INSERT OR REPLACE INTO fx_rates (currency_code, rate_to_base, updated_at)
-				VALUES (?, ?, ?)
-			`, cc, normalized, now); err != nil {
+				INSERT OR REPLACE INTO fx_rates (currency_code, rate_int, rate_scale, updated_at)
+				VALUES (?, ?, ?, ?)
+			`, cc, nInt, nScale, now); err != nil {
 				return nil, err
 			}
 		}
@@ -775,7 +876,7 @@ func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {
 
 		// Convert monthly_budgets targets directly from each entry's canonical anchor currency to newBase
 		// (exact restoration when returning to anchor currency; single-hop conversion otherwise).
-		mbRows, err := tx.Query(`SELECT month, category_id, budgeted_minor, decimal_places FROM monthly_budgets WHERE budget_id = ?`, bud.ID)
+		mbRows, err := tx.Query(`SELECT month, category_id, budgeted_int, budgeted_scale FROM monthly_budgets WHERE budget_id = ?`, bud.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -788,14 +889,16 @@ func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {
 		var updates []mbUpdate
 		for mbRows.Next() {
 			var u mbUpdate
+			var budInt string
 			var rowDP int
-			if err := mbRows.Scan(&u.month, &u.catID, &u.budMinor, &rowDP); err != nil {
+			if err := mbRows.Scan(&u.month, &u.catID, &budInt, &rowDP); err != nil {
 				mbRows.Close()
 				return nil, err
 			}
 			if rowDP < 0 || rowDP > 3 {
 				rowDP = oldDP
 			}
+			u.budMinor = MustDecimalFromDB(budInt, rowDP).Int64AtScale(rowDP)
 			key := budgetAnchorKey(bud.ID, u.month, u.catID)
 			anc, ok := bAnchor.Budgets[key]
 			if !ok {
@@ -813,15 +916,15 @@ func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {
 
 		for _, u := range updates {
 			if _, err := tx.Exec(`
-				UPDATE monthly_budgets SET budgeted_minor = ?, decimal_places = ?, budgeted = ?
+				UPDATE monthly_budgets SET budgeted_int = ?, budgeted_scale = ?
 				WHERE budget_id = ? AND month = ? AND category_id = ?
-			`, u.budMinor, newDP, MinorToMilli(u.budMinor, newDP), bud.ID, u.month, u.catID); err != nil {
+			`, DecimalFromInt64(u.budMinor, newDP).IntString(), newDP, bud.ID, u.month, u.catID); err != nil {
 				return nil, err
 			}
 		}
 
 		// Convert optional monthly category target amounts from each entry's canonical anchor currency to newBase.
-		catRows, err := tx.Query(`SELECT id, target_amount_minor FROM categories WHERE budget_id = ? AND target_amount_minor IS NOT NULL`, bud.ID)
+		catRows, err := tx.Query(`SELECT id, target_amount_int, COALESCE(target_amount_scale, ?) FROM categories WHERE budget_id = ? AND target_amount_int IS NOT NULL`, oldDP, bud.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -833,10 +936,13 @@ func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {
 		var catTargetUpdates []catTargetUpdate
 		for catRows.Next() {
 			var u catTargetUpdate
-			if err := catRows.Scan(&u.catID, &u.targetMinor); err != nil {
+			var tInt string
+			var tScale int
+			if err := catRows.Scan(&u.catID, &tInt, &tScale); err != nil {
 				catRows.Close()
 				return nil, err
 			}
+			u.targetMinor = MustDecimalFromDB(tInt, tScale).Int64AtScale(oldDP)
 			key := targetAnchorKey(bud.ID, u.catID)
 			anc, ok := bAnchor.Targets[key]
 			if !ok {
@@ -854,9 +960,9 @@ func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {
 
 		for _, u := range catTargetUpdates {
 			if _, err := tx.Exec(`
-				UPDATE categories SET target_amount_minor = ?
+				UPDATE categories SET target_amount_int = ?, target_amount_scale = ?
 				WHERE id = ? AND budget_id = ?
-			`, u.targetMinor, u.catID, bud.ID); err != nil {
+			`, DecimalFromInt64(u.targetMinor, newDP).IntString(), newDP, u.catID, bud.ID); err != nil {
 				return nil, err
 			}
 		}
@@ -865,7 +971,7 @@ func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {
 		}
 
 		// Re-scale frozen transaction fx_rates using {Base, Rate} per-tx anchors:
-		//   - Native currency (accCur == newBase) ALWAYS gets exact fx_rate = 1.0 and base_amount_minor = amount_minor.
+		//   - Native currency (accCur == newBase) ALWAYS gets exact fx_rate = 1.0 and base_amount = amount.
 		//   - Returning to the anchor's Base restores exact historical anc.Rate (immune to intermediate FX refreshes).
 		//   - Rebuilds the anchor map from live rows only so deleted transactions are GC'd automatically.
 		oldTxAnchor := make(map[string]fxTxAnchorEntry)
@@ -873,8 +979,8 @@ func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {
 		nextTxAnchor := make(map[string]fxTxAnchorEntry)
 
 		txRows, err := tx.Query(`
-			SELECT t.id, t.amount_minor, t.decimal_places, t.base_amount_minor, t.base_decimal_places,
-			       t.fx_rate, COALESCE(ast.kind, 'cash'), COALESCE(ast.quote_currency, '')
+			SELECT t.id, t.amount_int, t.amount_scale, t.base_amount_int, t.base_amount_scale,
+			       t.fx_rate_int, t.fx_rate_scale, COALESCE(ast.kind, 'cash'), COALESCE(ast.quote_currency, '')
 			FROM transactions t
 			LEFT JOIN positions pos ON pos.id = t.position_id
 			LEFT JOIN assets ast ON ast.id = pos.asset_id
@@ -894,14 +1000,16 @@ func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {
 		var txUpdates []txRescale
 		for txRows.Next() {
 			var r txRescale
-			var curBaseMinor int64
-			var curBaseDP int
-			var oldFX float64
+			var amtInt, baseInt, fxInt string
+			var curBaseDP, fxScale int
 			var assetKind, accCur string
-			if err := txRows.Scan(&r.id, &r.amtMinor, &r.dp, &curBaseMinor, &curBaseDP, &oldFX, &assetKind, &accCur); err != nil {
+			if err := txRows.Scan(&r.id, &amtInt, &r.dp, &baseInt, &curBaseDP, &fxInt, &fxScale, &assetKind, &accCur); err != nil {
 				txRows.Close()
 				return nil, err
 			}
+			r.amtMinor = MustDecimalFromDB(amtInt, r.dp).Int64AtScale(r.dp)
+			curBaseMinor := MustDecimalFromDB(baseInt, curBaseDP).Int64AtScale(curBaseDP)
+			oldFX := MustDecimalFromDB(fxInt, fxScale).Float64()
 			if ValidateFXRate(oldFX) != nil {
 				oldFX = 1.0
 			}
@@ -965,7 +1073,7 @@ func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {
 
 		txUpdStmt, err := tx.Prepare(`
 			UPDATE transactions
-			SET fx_rate = ?, base_amount_minor = ?, base_decimal_places = ?
+			SET fx_rate_int = ?, fx_rate_scale = ?, base_amount_int = ?, base_amount_scale = ?
 			WHERE id = ? AND budget_id = ?
 		`)
 		if err != nil {
@@ -973,21 +1081,22 @@ func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {
 		}
 		defer txUpdStmt.Close()
 		for _, r := range txUpdates {
-			if _, err := txUpdStmt.Exec(r.newFX, r.baseMinor, newDP, r.id, bud.ID); err != nil {
+			fxInt, fxScale := rateToDB(r.newFX)
+			if _, err := txUpdStmt.Exec(fxInt, fxScale, DecimalFromInt64(r.baseMinor, newDP).IntString(), newDP, r.id, bud.ID); err != nil {
 				txUpdStmt.Close()
 				return nil, err
 			}
 		}
 		txUpdStmt.Close()
 
-		// Recompute frozen base_amount_minor on split sub_transactions preserving parent sum identity.
+		// Recompute frozen base_amount on split sub_transactions preserving parent sum identity.
 		type subRaw struct {
 			id       string
 			amtMinor int64
 		}
 		subByParent := make(map[string][]subRaw)
 		sRows, err := tx.Query(`
-			SELECT st.transaction_id, st.id, st.amount_minor
+			SELECT st.transaction_id, st.id, st.amount_int, st.amount_scale
 			FROM sub_transactions st
 			JOIN transactions t ON t.id = st.transaction_id
 			WHERE t.budget_id = ?
@@ -998,13 +1107,13 @@ func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {
 		}
 		defer sRows.Close()
 		for sRows.Next() {
-			var pid, sid string
-			var am int64
-			if err := sRows.Scan(&pid, &sid, &am); err != nil {
+			var pid, sid, amInt string
+			var amScale int
+			if err := sRows.Scan(&pid, &sid, &amInt, &amScale); err != nil {
 				sRows.Close()
 				return nil, err
 			}
-			subByParent[pid] = append(subByParent[pid], subRaw{id: sid, amtMinor: am})
+			subByParent[pid] = append(subByParent[pid], subRaw{id: sid, amtMinor: MustDecimalFromDB(amInt, amScale).Int64AtScale(amScale)})
 		}
 		if err := sRows.Err(); err != nil {
 			sRows.Close()
@@ -1013,7 +1122,7 @@ func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {
 		sRows.Close()
 
 		if len(subByParent) > 0 {
-			subUpdStmt, err := tx.Prepare(`UPDATE sub_transactions SET base_amount_minor = ?, base_decimal_places = ? WHERE id = ?`)
+			subUpdStmt, err := tx.Prepare(`UPDATE sub_transactions SET base_amount_int = ?, base_amount_scale = ? WHERE id = ?`)
 			if err != nil {
 				return nil, err
 			}
@@ -1029,7 +1138,7 @@ func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {
 				}
 				baseSubs := ConvertSplitMinorWithRate(r.amtMinor, raws, r.dp, r.newFX, newDP)
 				for i, s := range subs {
-					if _, err := subUpdStmt.Exec(baseSubs[i], newDP, s.id); err != nil {
+					if _, err := subUpdStmt.Exec(DecimalFromInt64(baseSubs[i], newDP).IntString(), newDP, s.id); err != nil {
 						subUpdStmt.Close()
 						return nil, err
 					}
@@ -1044,8 +1153,8 @@ func (v *Vault) SetBaseCurrency(currencyCode string) (*Budget, error) {
 		bud.CurrencyCode = newBase
 	} else {
 		if _, err := tx.Exec(`
-			INSERT OR REPLACE INTO fx_rates (currency_code, rate_to_base, updated_at)
-			VALUES (?, 1.0, ?)
+			INSERT OR REPLACE INTO fx_rates (currency_code, rate_int, rate_scale, updated_at)
+			VALUES (?, '1', 0, ?)
 		`, newBase, now); err != nil {
 			return nil, err
 		}

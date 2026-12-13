@@ -3,6 +3,7 @@ package vault
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -150,9 +151,9 @@ func (v *Vault) CreateBudget(name, currencyCode string, withDefaults bool) (*Bud
 		}
 		if _, err := tx.Exec(`
 			INSERT INTO positions (
-				id, budget_id, account_id, asset_id, on_budget, in_allocation,
-				asset_class_override_id, hidden, sortable_index, note
-			) VALUES (?, ?, ?, ?, 1, 0, '', 0, 1000, '')
+				id, budget_id, account_id, asset_id, on_budget,
+				hidden, sortable_index, note
+			) VALUES (?, ?, ?, ?, 1, 0, 1000, '')
 		`, uuid.NewString(), id, accID, cashAssetID); err != nil {
 			return nil, err
 		}
@@ -182,15 +183,25 @@ func (v *Vault) CreateBudget(name, currencyCode string, withDefaults bool) (*Bud
 	}, nil
 }
 
-// DeleteBudget deletes a budget and cascades to all child records.
+// DeleteBudget deletes a budget and cascades to all child records, including account-scoped portfolio earmarks.
 func (v *Vault) DeleteBudget(budgetID string) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.db == nil {
 		return ErrVaultLocked
 	}
-	_, err := v.db.Exec(`DELETE FROM budgets WHERE id = ?`, budgetID)
-	return err
+	tx, err := v.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := sqlcdb.New(tx).DeletePortfolioEarmarksByBudget(context.Background(), budgetID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM budgets WHERE id = ?`, budgetID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ListAccounts returns all accounts for a budget along with native and Base Currency balances.
@@ -209,34 +220,41 @@ func (v *Vault) ListAccounts(budgetID string) ([]Account, error) {
 		return nil, err
 	}
 
-	// Pre-aggregate transaction sums by position_id.
-	type posAgg struct {
-		qty       int64
-		cleared   int64
-		uncleared int64
+	// Pre-aggregate transaction sums by position_id via covering index in exact Decimal arithmetic.
+	type posAggDec struct {
+		qty       Decimal
+		cleared   Decimal
+		uncleared Decimal
 	}
-	aggByPos := make(map[string]posAgg)
+	aggByPosDec := make(map[string]*posAggDec)
 	tRows, err := v.db.Query(`
-		SELECT position_id,
-		       COALESCE(SUM(quantity_scaled), 0),
-		       COALESCE(SUM(CASE WHEN cleared IN ('Cleared', 'Reconciled') THEN quantity_scaled ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN cleared NOT IN ('Cleared', 'Reconciled') THEN quantity_scaled ELSE 0 END), 0)
+		SELECT position_id, cleared, quantity_int, quantity_scale
 		FROM transactions
 		WHERE budget_id = ? AND position_id != ''
-		GROUP BY position_id
 	`, budgetID)
 	if err != nil {
 		return nil, err
 	}
 	defer tRows.Close()
 	for tRows.Next() {
-		var pid string
-		var pa posAgg
-		if err := tRows.Scan(&pid, &pa.qty, &pa.cleared, &pa.uncleared); err != nil {
+		var pid, cleared, qInt string
+		var qScale int
+		if err := tRows.Scan(&pid, &cleared, &qInt, &qScale); err != nil {
 			tRows.Close()
 			return nil, err
 		}
-		aggByPos[pid] = pa
+		pa := aggByPosDec[pid]
+		if pa == nil {
+			pa = &posAggDec{}
+			aggByPosDec[pid] = pa
+		}
+		qd := MustDecimalFromDB(qInt, qScale)
+		pa.qty = pa.qty.Add(qd)
+		if cleared == "Cleared" || cleared == "Reconciled" {
+			pa.cleared = pa.cleared.Add(qd)
+		} else {
+			pa.uncleared = pa.uncleared.Add(qd)
+		}
 	}
 	if err := tRows.Err(); err != nil {
 		tRows.Close()
@@ -248,12 +266,12 @@ func (v *Vault) ListAccounts(budgetID string) ([]Account, error) {
 	type posSummary struct {
 		id, accID, kind, quoteCur string
 		prec                      int
-		priceMicros               int64
+		priceDec                  Decimal
 		onBudget, hidden          bool
 	}
 	posByAcc := make(map[string][]posSummary)
 	pRows, err := v.db.Query(`
-		SELECT p.id, p.account_id, ast.kind, ast.quote_currency, ast.precision, ast.unit_price_micros, p.on_budget, p.hidden
+		SELECT p.id, p.account_id, ast.kind, ast.quote_currency, ast.precision, ast.unit_price_int, ast.unit_price_scale, p.on_budget, p.hidden
 		FROM positions p
 		JOIN assets ast ON ast.id = p.asset_id
 		WHERE p.budget_id = ?
@@ -265,11 +283,13 @@ func (v *Vault) ListAccounts(budgetID string) ([]Account, error) {
 	defer pRows.Close()
 	for pRows.Next() {
 		var ps posSummary
-		var onB, hid int
-		if err := pRows.Scan(&ps.id, &ps.accID, &ps.kind, &ps.quoteCur, &ps.prec, &ps.priceMicros, &onB, &hid); err != nil {
+		var pInt string
+		var pScale, onB, hid int
+		if err := pRows.Scan(&ps.id, &ps.accID, &ps.kind, &ps.quoteCur, &ps.prec, &pInt, &pScale, &onB, &hid); err != nil {
 			pRows.Close()
 			return nil, err
 		}
+		ps.priceDec = MustDecimalFromDB(pInt, pScale)
 		ps.onBudget = onB != 0
 		ps.hidden = hid != 0
 		posByAcc[ps.accID] = append(posByAcc[ps.accID], ps)
@@ -310,10 +330,11 @@ func (v *Vault) ListAccounts(budgetID string) ([]Account, error) {
 				a.CurrencyCode = primary.quoteCur
 			}
 			if primary.kind == AssetKindCash {
-				agg := aggByPos[primary.id]
-				balMinor = agg.qty
-				clearedMinor = agg.cleared
-				unclearedMinor = agg.uncleared
+				if pa := aggByPosDec[primary.id]; pa != nil {
+					balMinor = pa.qty.Int64AtScale(primary.prec)
+					clearedMinor = pa.cleared.Int64AtScale(primary.prec)
+					unclearedMinor = pa.uncleared.Int64AtScale(primary.prec)
+				}
 			}
 			for _, ps := range positions {
 				if ps.hidden {
@@ -323,13 +344,16 @@ func (v *Vault) ListAccounts(budgetID string) ([]Account, error) {
 				if ps.kind == AssetKindSecurity {
 					hasSecurity = true
 				}
-				agg := aggByPos[ps.id]
+				qtyDec := ZeroDecimal(ps.prec)
+				if pa := aggByPosDec[ps.id]; pa != nil {
+					qtyDec = pa.qty
+				}
 				qCur := ps.quoteCur
 				if qCur == "" {
 					qCur = baseCurrency
 				}
 				qDP := CurrencyDecimalPlaces(qCur)
-				qMinor := positionMarketValueQuoteMinor(ps.kind, agg.qty, ps.prec, ps.priceMicros, qDP)
+				qMinor := positionMarketValueQuoteMinorDec(ps.kind, qtyDec, ps.priceDec, qDP)
 				fx := liveRateForCurrency(rates, qCur, baseCurrency)
 				totalMVBaseMinor += ConvertMinorWithRate(qMinor, qDP, fx, baseDP)
 			}
@@ -435,16 +459,15 @@ func (v *Vault) CreateAccount(budgetID, name, accountType, currencyCode string, 
 		return nil, err
 	}
 
-	onBInt, inAInt := 0, 1
+	onBInt := 0
 	if onBudget {
 		onBInt = 1
-		inAInt = 0
 	}
 	posID := uuid.NewString()
 	if _, err := tx.Exec(`
-		INSERT INTO positions (id, budget_id, account_id, asset_id, on_budget, in_allocation, asset_class_override_id, hidden, sortable_index, note)
-		VALUES (?, ?, ?, ?, ?, ?, '', 0, 0, '')
-	`, posID, budgetID, accID, cashAssetID, onBInt, inAInt); err != nil {
+		INSERT INTO positions (id, budget_id, account_id, asset_id, on_budget, hidden, sortable_index, note)
+		VALUES (?, ?, ?, ?, ?, 0, 0, '')
+	`, posID, budgetID, accID, cashAssetID, onBInt); err != nil {
 		return nil, err
 	}
 
@@ -463,15 +486,18 @@ func (v *Vault) CreateAccount(budgetID, name, accountType, currencyCode string, 
 			catID = CatImmediateIncome
 		}
 		fxToBase := LookupRateToBaseTx(tx, currencyCode, baseCurrency)
+		fxInt, fxScale := rateToDB(fxToBase)
 		baseMinor := ConvertMinorWithRate(startAmtMinor, accDP, fxToBase, baseDP)
+		amtStr := DecimalFromInt64(startAmtMinor, accDP).IntString()
+		baseStr := DecimalFromInt64(baseMinor, baseDP).IntString()
 		if _, err := tx.Exec(`
 			INSERT INTO transactions (
-				id, budget_id, account_id, position_id, date, amount, amount_minor, decimal_places,
-				quantity_scaled, unit_price_micros, base_amount_minor, base_decimal_places,
+				id, budget_id, account_id, position_id, date, amount_int, amount_scale,
+				quantity_int, quantity_scale, unit_price_int, unit_price_scale, base_amount_int, base_amount_scale,
 				payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_position_id, transfer_transaction_id,
-				exchange_rate, fx_rate
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1000000, ?, ?, ?, ?, 'Opening balance', 'Cleared', '', '', '', '', 1.0, ?)
-		`, uuid.NewString(), budgetID, accID, posID, time.Now().Format("2006-01-02"), startAmtMilli, startAmtMinor, accDP, startAmtMinor, baseMinor, baseDP, payeeID, catID, fxToBase); err != nil {
+				exchange_rate_int, exchange_rate_scale, fx_rate_int, fx_rate_scale
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '1000000', 6, ?, ?, ?, ?, 'Opening balance', 'Cleared', '', '', '', '', '1', 0, ?, ?)
+		`, uuid.NewString(), budgetID, accID, posID, time.Now().Format("2006-01-02"), amtStr, accDP, amtStr, accDP, baseStr, baseDP, payeeID, catID, fxInt, fxScale); err != nil {
 			return nil, err
 		}
 	}
@@ -591,7 +617,7 @@ func (v *Vault) UpdateAccount(budgetID, accountID, name, accountType, currencyCo
 		newFX := LookupRateToBaseTx(tx, currencyCode, baseCurrency)
 
 		tRows, err := tx.Query(`
-			SELECT id, amount FROM transactions WHERE budget_id = ? AND position_id = ?
+			SELECT id, amount_int, amount_scale FROM transactions WHERE budget_id = ? AND position_id = ?
 		`, budgetID, primaryPosID)
 		if err != nil {
 			return err
@@ -599,23 +625,21 @@ func (v *Vault) UpdateAccount(budgetID, accountID, name, accountType, currencyCo
 		defer tRows.Close()
 		type txRecompute struct {
 			id        string
-			amtMilli  int64
 			amtMinor  int64
 			baseMinor int64
 		}
 		txByID := make(map[string]txRecompute)
 		var txList []txRecompute
 		for tRows.Next() {
-			var id string
-			var rawAmt int64
-			if err := tRows.Scan(&id, &rawAmt); err != nil {
+			var id, amtInt string
+			var amtScale int
+			if err := tRows.Scan(&id, &amtInt, &amtScale); err != nil {
 				tRows.Close()
 				return err
 			}
-			amtMinor := MilliToMinor(rawAmt, newDP)
+			amtMinor := MustDecimalFromDB(amtInt, amtScale).Int64AtScale(newDP)
 			rec := txRecompute{
 				id:        id,
-				amtMilli:  MinorToMilli(amtMinor, newDP),
 				amtMinor:  amtMinor,
 				baseMinor: ConvertMinorWithRate(amtMinor, newDP, newFX, baseDP),
 			}
@@ -629,9 +653,11 @@ func (v *Vault) UpdateAccount(budgetID, accountID, name, accountType, currencyCo
 		tRows.Close()
 
 		if len(txList) > 0 {
+			newFXInt, newFXScale := rateToDB(newFX)
 			txUpd, err := tx.Prepare(`
 				UPDATE transactions
-				SET amount = ?, amount_minor = ?, decimal_places = ?, quantity_scaled = ?, base_amount_minor = ?, base_decimal_places = ?, fx_rate = ?
+				SET amount_int = ?, amount_scale = ?, quantity_int = ?, quantity_scale = ?,
+				    base_amount_int = ?, base_amount_scale = ?, fx_rate_int = ?, fx_rate_scale = ?
 				WHERE id = ? AND budget_id = ?
 			`)
 			if err != nil {
@@ -639,7 +665,9 @@ func (v *Vault) UpdateAccount(budgetID, accountID, name, accountType, currencyCo
 			}
 			defer txUpd.Close()
 			for _, r := range txList {
-				if _, err := txUpd.Exec(r.amtMilli, r.amtMinor, newDP, r.amtMinor, r.baseMinor, baseDP, newFX, r.id, budgetID); err != nil {
+				aStr := DecimalFromInt64(r.amtMinor, newDP).IntString()
+				bStr := DecimalFromInt64(r.baseMinor, baseDP).IntString()
+				if _, err := txUpd.Exec(aStr, newDP, aStr, newDP, bStr, baseDP, newFXInt, newFXScale, r.id, budgetID); err != nil {
 					txUpd.Close()
 					return err
 				}
@@ -658,7 +686,7 @@ func (v *Vault) UpdateAccount(budgetID, accountID, name, accountType, currencyCo
 			}
 			subsByParent := make(map[string][]subRaw)
 			sRows, err := tx.Query(`
-				SELECT st.id, st.transaction_id, st.amount
+				SELECT st.id, st.transaction_id, st.amount_int, st.amount_scale
 				FROM sub_transactions st
 				JOIN transactions t ON t.id = st.transaction_id
 				WHERE t.budget_id = ? AND t.position_id = ?
@@ -669,13 +697,13 @@ func (v *Vault) UpdateAccount(budgetID, accountID, name, accountType, currencyCo
 			}
 			defer sRows.Close()
 			for sRows.Next() {
-				var sid, pid string
-				var amtMilli int64
-				if err := sRows.Scan(&sid, &pid, &amtMilli); err != nil {
+				var sid, pid, sAmtInt string
+				var sAmtScale int
+				if err := sRows.Scan(&sid, &pid, &sAmtInt, &sAmtScale); err != nil {
 					sRows.Close()
 					return err
 				}
-				subsByParent[pid] = append(subsByParent[pid], subRaw{id: sid, amtMilli: amtMilli})
+				subsByParent[pid] = append(subsByParent[pid], subRaw{id: sid, amtMilli: MustDecimalFromDB(sAmtInt, sAmtScale).Int64AtScale(3)})
 			}
 			if err := sRows.Err(); err != nil {
 				sRows.Close()
@@ -686,7 +714,7 @@ func (v *Vault) UpdateAccount(budgetID, accountID, name, accountType, currencyCo
 			if len(subsByParent) > 0 {
 				subUpd, err := tx.Prepare(`
 					UPDATE sub_transactions
-					SET amount = ?, amount_minor = ?, decimal_places = ?, base_amount_minor = ?, base_decimal_places = ?
+					SET amount_int = ?, amount_scale = ?, base_amount_int = ?, base_amount_scale = ?
 					WHERE id = ?
 				`)
 				if err != nil {
@@ -705,7 +733,10 @@ func (v *Vault) UpdateAccount(budgetID, accountID, name, accountType, currencyCo
 					subMinors := ConvertSplitMilliToMinor(parent.amtMinor, rawMillis, newDP)
 					subBaseMinors := ConvertSplitMinorWithRate(parent.amtMinor, subMinors, newDP, newFX, baseDP)
 					for i, s := range subs {
-						if _, err := subUpd.Exec(MinorToMilli(subMinors[i], newDP), subMinors[i], newDP, subBaseMinors[i], baseDP, s.id); err != nil {
+						if _, err := subUpd.Exec(
+							DecimalFromInt64(subMinors[i], newDP).IntString(), newDP,
+							DecimalFromInt64(subBaseMinors[i], baseDP).IntString(), baseDP, s.id,
+						); err != nil {
 							subUpd.Close()
 							return err
 						}
@@ -759,8 +790,16 @@ func (v *Vault) DeleteAccount(budgetID, accountID string) error {
 	if _, err := tx.Exec(`UPDATE import_parsers SET account_id = '', position_id = '' WHERE budget_id = ? AND account_id = ?`, budgetID, accountID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM accounts WHERE id = ? AND budget_id = ?`, accountID, budgetID); err != nil {
+	res, err := tx.Exec(`DELETE FROM accounts WHERE id = ? AND budget_id = ?`, accountID, budgetID)
+	if err != nil {
 		return err
+	}
+	if strings.TrimSpace(accountID) != "" {
+		if n, _ := res.RowsAffected(); n > 0 {
+			if err := sqlcdb.New(tx).DeletePortfolioEarmarksByAccount(context.Background(), accountID); err != nil {
+				return err
+			}
+		}
 	}
 	return tx.Commit()
 }
@@ -807,7 +846,7 @@ func listCategoryGroupsDB(q sqlQuerier, budgetID string) ([]MasterCategory, erro
 	}
 
 	cRows, err := q.Query(`
-		SELECT id, budget_id, master_category_id, name, hidden, sortable_index, note, target_amount_minor, autofill_mode, autofill_avg_months, is_savings
+		SELECT id, budget_id, master_category_id, name, hidden, sortable_index, note, target_amount_int, target_amount_scale, autofill_mode, autofill_avg_months, is_savings
 		FROM categories
 		WHERE budget_id = ?
 		ORDER BY hidden ASC, sortable_index ASC, name ASC
@@ -819,14 +858,19 @@ func listCategoryGroupsDB(q sqlQuerier, budgetID string) ([]MasterCategory, erro
 
 	for cRows.Next() {
 		var c Category
-		var targetMinor sql.NullInt64
+		var targetInt sql.NullString
+		var targetScale sql.NullInt64
 		var isSavingsInt int
-		if err := cRows.Scan(&c.ID, &c.BudgetID, &c.MasterCategoryID, &c.Name, &c.Hidden, &c.SortableIndex, &c.Note, &targetMinor, &c.AutofillMode, &c.AutofillAvgMonths, &isSavingsInt); err != nil {
+		if err := cRows.Scan(&c.ID, &c.BudgetID, &c.MasterCategoryID, &c.Name, &c.Hidden, &c.SortableIndex, &c.Note, &targetInt, &targetScale, &c.AutofillMode, &c.AutofillAvgMonths, &isSavingsInt); err != nil {
 			return nil, err
 		}
 		c.IsSavings = isSavingsInt != 0
-		if targetMinor.Valid {
-			milli := MinorToMilli(targetMinor.Int64, baseDP)
+		if targetInt.Valid {
+			tScale := baseDP
+			if targetScale.Valid {
+				tScale = int(targetScale.Int64)
+			}
+			milli := MinorToMilli(MustDecimalFromDB(targetInt.String, tScale).Int64AtScale(baseDP), baseDP)
 			c.TargetAmount = &milli
 			if c.AutofillMode == "" {
 				c.AutofillMode = AutofillModeTarget
@@ -1202,7 +1246,7 @@ func MergeCategoriesTx(tx *sql.Tx, budgetID, sourceCategoryID, targetCategoryID 
 
 	loadCatActivity := func(catID string, dst map[string]int64) error {
 		rows, err := tx.Query(`
-			SELECT substr(t.date, 1, 7), t.base_amount_minor
+			SELECT substr(t.date, 1, 7), t.base_amount_int, t.base_amount_scale
 			FROM transactions t
 			JOIN positions pos ON pos.id = t.position_id
 			WHERE t.budget_id = ? AND pos.on_budget = 1 AND t.category_id = ?
@@ -1213,15 +1257,15 @@ func MergeCategoriesTx(tx *sql.Tx, budgetID, sourceCategoryID, targetCategoryID 
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var m string
-			var baseMinor int64
-			if err := rows.Scan(&m, &baseMinor); err != nil {
+			var m, bInt string
+			var bScale int
+			if err := rows.Scan(&m, &bInt, &bScale); err != nil {
 				rows.Close()
 				return err
 			}
 			if len(m) == 7 {
 				monthSet[m] = struct{}{}
-				dst[m] += baseMinor
+				dst[m] += MustDecimalFromDB(bInt, bScale).Int64AtScale(baseDP)
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -1230,9 +1274,9 @@ func MergeCategoriesTx(tx *sql.Tx, budgetID, sourceCategoryID, targetCategoryID 
 		}
 		rows.Close()
 
-		// Sum frozen integer base_amount_minor directly from split sub_transactions matching catID.
+		// Sum frozen base_amount directly from split sub_transactions matching catID.
 		sRows, err := tx.Query(`
-			SELECT substr(t.date, 1, 7), st.base_amount_minor
+			SELECT substr(t.date, 1, 7), st.base_amount_int, st.base_amount_scale
 			FROM sub_transactions st
 			JOIN transactions t ON t.id = st.transaction_id
 			JOIN positions pos ON pos.id = t.position_id
@@ -1243,15 +1287,15 @@ func MergeCategoriesTx(tx *sql.Tx, budgetID, sourceCategoryID, targetCategoryID 
 		}
 		defer sRows.Close()
 		for sRows.Next() {
-			var m string
-			var baseMinor int64
-			if err := sRows.Scan(&m, &baseMinor); err != nil {
+			var m, bInt string
+			var bScale int
+			if err := sRows.Scan(&m, &bInt, &bScale); err != nil {
 				sRows.Close()
 				return err
 			}
 			if len(m) == 7 {
 				monthSet[m] = struct{}{}
-				dst[m] += baseMinor
+				dst[m] += MustDecimalFromDB(bInt, bScale).Int64AtScale(baseDP)
 			}
 		}
 		if err := sRows.Err(); err != nil {
@@ -1279,7 +1323,7 @@ func MergeCategoriesTx(tx *sql.Tx, budgetID, sourceCategoryID, targetCategoryID 
 
 	loadCatMB := func(catID string, dst map[string]mbRow) error {
 		rows, err := tx.Query(`
-			SELECT month, budgeted_minor, overspending_handling
+			SELECT month, budgeted_int, budgeted_scale, overspending_handling
 			FROM monthly_budgets
 			WHERE budget_id = ? AND category_id = ?
 		`, budgetID, catID)
@@ -1289,9 +1333,12 @@ func MergeCategoriesTx(tx *sql.Tx, budgetID, sourceCategoryID, targetCategoryID 
 		defer rows.Close()
 		for rows.Next() {
 			var r mbRow
-			if err := rows.Scan(&r.month, &r.budMinor, &r.handling); err != nil {
+			var bInt string
+			var bScale int
+			if err := rows.Scan(&r.month, &bInt, &bScale, &r.handling); err != nil {
 				return err
 			}
+			r.budMinor = MustDecimalFromDB(bInt, bScale).Int64AtScale(baseDP)
 			if len(r.month) == 7 {
 				monthSet[r.month] = struct{}{}
 				dst[r.month] = r
@@ -1382,39 +1429,38 @@ func MergeCategoriesTx(tx *sql.Tx, budgetID, sourceCategoryID, targetCategoryID 
 		return err
 	}
 
-	// 3. Merge monthly_budgets: sum exact integer budgeted_minor per month and preserve 'Confined'.
-	for _, r := range budSrc {
-		budMilli := MinorToMilli(r.budMinor, baseDP)
-		if _, err := tx.Exec(`
-			INSERT INTO monthly_budgets (budget_id, month, category_id, budgeted, budgeted_minor, decimal_places, overspending_handling)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(budget_id, month, category_id) DO UPDATE SET
-				budgeted_minor = monthly_budgets.budgeted_minor + excluded.budgeted_minor,
-				budgeted = monthly_budgets.budgeted + excluded.budgeted,
-				decimal_places = excluded.decimal_places,
-				overspending_handling = CASE
-					WHEN excluded.overspending_handling = 'Confined' OR monthly_budgets.overspending_handling = 'Confined' THEN 'Confined'
-					ELSE ''
-				END
-		`, budgetID, r.month, targetCategoryID, budMilli, r.budMinor, baseDP, r.handling); err != nil {
-			return err
-		}
+	// 3. Merge monthly_budgets: sum exact budgeted per month in Go and preserve 'Confined'.
+	mergedMB := make(map[string]mbRow)
+	for m, d := range budDst {
+		mergedMB[m] = d
 	}
-
-	// 4. Apply exact integer overspending-preservation adjustments to targetCategoryID in subsequent months.
+	for m, s := range budSrc {
+		cur := mergedMB[m]
+		cur.month = m
+		cur.budMinor += s.budMinor
+		if s.handling == "Confined" {
+			cur.handling = "Confined"
+		}
+		mergedMB[m] = cur
+	}
 	for m, adj := range adjByMonth {
 		if adj == 0 {
 			continue
 		}
-		adjMilli := MinorToMilli(adj, baseDP)
+		cur := mergedMB[m]
+		cur.month = m
+		cur.budMinor += adj
+		mergedMB[m] = cur
+	}
+	for m, r := range mergedMB {
 		if _, err := tx.Exec(`
-			INSERT INTO monthly_budgets (budget_id, month, category_id, budgeted, budgeted_minor, decimal_places, overspending_handling)
-			VALUES (?, ?, ?, ?, ?, ?, '')
+			INSERT INTO monthly_budgets (budget_id, month, category_id, budgeted_int, budgeted_scale, overspending_handling)
+			VALUES (?, ?, ?, ?, ?, ?)
 			ON CONFLICT(budget_id, month, category_id) DO UPDATE SET
-				budgeted_minor = monthly_budgets.budgeted_minor + excluded.budgeted_minor,
-				budgeted = monthly_budgets.budgeted + excluded.budgeted,
-				decimal_places = excluded.decimal_places
-		`, budgetID, m, targetCategoryID, adjMilli, adj, baseDP); err != nil {
+				budgeted_int = excluded.budgeted_int,
+				budgeted_scale = excluded.budgeted_scale,
+				overspending_handling = excluded.overspending_handling
+		`, budgetID, m, targetCategoryID, DecimalFromInt64(r.budMinor, baseDP).IntString(), baseDP, r.handling); err != nil {
 			return err
 		}
 	}
@@ -1559,15 +1605,13 @@ func (v *Vault) SetCategoryBudget(budgetID, month, categoryID string, budgeted i
 	_ = v.db.QueryRow(`SELECT currency_code FROM budgets WHERE id = ?`, budgetID).Scan(&baseCurrency)
 	baseDP := CurrencyDecimalPlaces(baseCurrency)
 	budMinor := MilliToMinor(budgeted, baseDP)
-	budMilli := MinorToMilli(budMinor, baseDP)
 	if _, err := v.db.Exec(`
-		INSERT INTO monthly_budgets (budget_id, month, category_id, budgeted, budgeted_minor, decimal_places, overspending_handling)
-		VALUES (?, ?, ?, ?, ?, ?, '')
+		INSERT INTO monthly_budgets (budget_id, month, category_id, budgeted_int, budgeted_scale, overspending_handling)
+		VALUES (?, ?, ?, ?, ?, '')
 		ON CONFLICT(budget_id, month, category_id) DO UPDATE SET
-			budgeted = excluded.budgeted,
-			budgeted_minor = excluded.budgeted_minor,
-			decimal_places = excluded.decimal_places
-	`, budgetID, month, categoryID, budMilli, budMinor, baseDP); err != nil {
+			budgeted_int = excluded.budgeted_int,
+			budgeted_scale = excluded.budgeted_scale
+	`, budgetID, month, categoryID, DecimalFromInt64(budMinor, baseDP).IntString(), baseDP); err != nil {
 		return err
 	}
 	recordBudgetAnchor(v.db, v.db, budgetID, month, categoryID, baseCurrency, budMinor, baseDP)
@@ -1594,8 +1638,8 @@ func (v *Vault) SetOverspendingHandling(budgetID, month, categoryID, handling st
 	_ = v.db.QueryRow(`SELECT currency_code FROM budgets WHERE id = ?`, budgetID).Scan(&baseCurrency)
 	baseDP := CurrencyDecimalPlaces(baseCurrency)
 	_, err := v.db.Exec(`
-		INSERT INTO monthly_budgets (budget_id, month, category_id, budgeted, budgeted_minor, decimal_places, overspending_handling)
-		VALUES (?, ?, ?, 0, 0, ?, ?)
+		INSERT INTO monthly_budgets (budget_id, month, category_id, budgeted_int, budgeted_scale, overspending_handling)
+		VALUES (?, ?, ?, '0', ?, ?)
 		ON CONFLICT(budget_id, month, category_id) DO UPDATE SET overspending_handling = excluded.overspending_handling
 	`, budgetID, month, categoryID, baseDP, handling)
 	return err
@@ -1654,11 +1698,17 @@ func (v *Vault) SetCategoryAutofill(budgetID, categoryID, mode string, target *i
 		return fmt.Errorf("invalid autofill mode %q: expected '', 'target', 'recurring', or 'avg'", mode)
 	}
 
+	var targetIntArg any = nil
+	var targetScaleArg any = nil
+	if tm, ok := targetMinor.(int64); ok {
+		targetIntArg = DecimalFromInt64(tm, baseDP).IntString()
+		targetScaleArg = baseDP
+	}
 	res, err := v.db.Exec(`
 		UPDATE categories
-		SET autofill_mode = ?, target_amount_minor = ?, autofill_avg_months = ?
+		SET autofill_mode = ?, target_amount_int = ?, target_amount_scale = ?, autofill_avg_months = ?
 		WHERE id = ? AND budget_id = ?
-	`, normMode, targetMinor, storeAvgMonths, categoryID, budgetID)
+	`, normMode, targetIntArg, targetScaleArg, storeAvgMonths, categoryID, budgetID)
 	if err != nil {
 		return err
 	}
@@ -1904,7 +1954,7 @@ func (v *Vault) AutoBudgetMonth(budgetID, targetMonth string) (*AutoBudgetResult
 	}
 	subsByTx := make(map[string][]rawSub)
 	subRows, err := tx.Query(`
-		SELECT st.transaction_id, st.category_id, st.base_amount_minor
+		SELECT st.transaction_id, st.category_id, st.base_amount_int, st.base_amount_scale
 		FROM sub_transactions st
 		JOIN transactions t ON t.id = st.transaction_id
 		JOIN positions pos ON pos.id = t.position_id
@@ -1916,13 +1966,13 @@ func (v *Vault) AutoBudgetMonth(budgetID, targetMonth string) (*AutoBudgetResult
 	}
 	defer subRows.Close()
 	for subRows.Next() {
-		var txID, cid string
-		var baseMinor int64
-		if err := subRows.Scan(&txID, &cid, &baseMinor); err != nil {
+		var txID, cid, bInt string
+		var bScale int
+		if err := subRows.Scan(&txID, &cid, &bInt, &bScale); err != nil {
 			subRows.Close()
 			return nil, err
 		}
-		subsByTx[txID] = append(subsByTx[txID], rawSub{catID: cid, baseMinor: baseMinor})
+		subsByTx[txID] = append(subsByTx[txID], rawSub{catID: cid, baseMinor: MustDecimalFromDB(bInt, bScale).Int64AtScale(baseDP)})
 	}
 	if err := subRows.Err(); err != nil {
 		subRows.Close()
@@ -1951,7 +2001,7 @@ func (v *Vault) AutoBudgetMonth(budgetID, targetMonth string) (*AutoBudgetResult
 	}
 
 	txRows, err := tx.Query(`
-		SELECT t.id, substr(t.date, 1, 7), t.category_id, t.base_amount_minor
+		SELECT t.id, substr(t.date, 1, 7), t.category_id, t.base_amount_int, t.base_amount_scale
 		FROM transactions t
 		JOIN positions pos ON pos.id = t.position_id
 		WHERE t.budget_id = ? AND pos.on_budget = 1
@@ -1961,12 +2011,13 @@ func (v *Vault) AutoBudgetMonth(budgetID, targetMonth string) (*AutoBudgetResult
 	}
 	defer txRows.Close()
 	for txRows.Next() {
-		var txID, m, cid string
-		var baseMinor int64
-		if err := txRows.Scan(&txID, &m, &cid, &baseMinor); err != nil {
+		var txID, m, cid, bInt string
+		var bScale int
+		if err := txRows.Scan(&txID, &m, &cid, &bInt, &bScale); err != nil {
 			txRows.Close()
 			return nil, err
 		}
+		baseMinor := MustDecimalFromDB(bInt, bScale).Int64AtScale(baseDP)
 		if subs := subsByTx[txID]; len(subs) > 0 {
 			for _, s := range subs {
 				if s.catID != "" {
@@ -1991,7 +2042,7 @@ func (v *Vault) AutoBudgetMonth(budgetID, targetMonth string) (*AutoBudgetResult
 
 	monthlyBudgeted := make(map[string]map[string]mbEntry)
 	mbRows, err := tx.Query(`
-		SELECT month, category_id, budgeted_minor, overspending_handling
+		SELECT month, category_id, budgeted_int, budgeted_scale, overspending_handling
 		FROM monthly_budgets
 		WHERE budget_id = ?
 	`, budgetID)
@@ -2000,9 +2051,9 @@ func (v *Vault) AutoBudgetMonth(budgetID, targetMonth string) (*AutoBudgetResult
 	}
 	defer mbRows.Close()
 	for mbRows.Next() {
-		var m, cid, handling string
-		var budMinor int64
-		if err := mbRows.Scan(&m, &cid, &budMinor, &handling); err != nil {
+		var m, cid, bInt, handling string
+		var bScale int
+		if err := mbRows.Scan(&m, &cid, &bInt, &bScale, &handling); err != nil {
 			mbRows.Close()
 			return nil, err
 		}
@@ -2013,7 +2064,7 @@ func (v *Vault) AutoBudgetMonth(budgetID, targetMonth string) (*AutoBudgetResult
 		if monthlyBudgeted[m] == nil {
 			monthlyBudgeted[m] = make(map[string]mbEntry)
 		}
-		monthlyBudgeted[m][cid] = mbEntry{budMinor: budMinor, handling: handling}
+		monthlyBudgeted[m][cid] = mbEntry{budMinor: MustDecimalFromDB(bInt, bScale).Int64AtScale(baseDP), handling: handling}
 	}
 	if err := mbRows.Err(); err != nil {
 		mbRows.Close()
@@ -2040,12 +2091,11 @@ func (v *Vault) AutoBudgetMonth(budgetID, targetMonth string) (*AutoBudgetResult
 	})
 
 	stmt, err := tx.Prepare(`
-		INSERT INTO monthly_budgets (budget_id, month, category_id, budgeted, budgeted_minor, decimal_places, overspending_handling)
-		VALUES (?, ?, ?, ?, ?, ?, '')
+		INSERT INTO monthly_budgets (budget_id, month, category_id, budgeted_int, budgeted_scale, overspending_handling)
+		VALUES (?, ?, ?, ?, ?, '')
 		ON CONFLICT(budget_id, month, category_id) DO UPDATE SET
-			budgeted = excluded.budgeted,
-			budgeted_minor = excluded.budgeted_minor,
-			decimal_places = excluded.decimal_places
+			budgeted_int = excluded.budgeted_int,
+			budgeted_scale = excluded.budgeted_scale
 	`)
 	if err != nil {
 		return nil, err
@@ -2080,8 +2130,7 @@ func (v *Vault) AutoBudgetMonth(budgetID, targetMonth string) (*AutoBudgetResult
 			prevLeftover := sim.prevCarry[ac.catID]
 			allocMinor = avgOutflowMinor - prevLeftover
 		}
-		allocMilli := MinorToMilli(allocMinor, baseDP)
-		if _, err := stmt.Exec(budgetID, targetMonth, ac.catID, allocMilli, allocMinor, baseDP); err != nil {
+		if _, err := stmt.Exec(budgetID, targetMonth, ac.catID, DecimalFromInt64(allocMinor, baseDP).IntString(), baseDP); err != nil {
 			return nil, err
 		}
 		ensureMetaAnchorTx(tx, budgetID, targetMonth, ac.catID, currencyCode, allocMinor, baseDP)
@@ -2149,7 +2198,7 @@ func (v *Vault) getBudgetMonthLocked(budgetID, targetMonth string) (*BudgetMonth
 	}
 	subsByTx := make(map[string][]rawSub)
 	subRows, err := v.db.Query(`
-		SELECT st.transaction_id, st.category_id, st.base_amount_minor
+		SELECT st.transaction_id, st.category_id, st.base_amount_int, st.base_amount_scale
 		FROM sub_transactions st
 		JOIN transactions t ON t.id = st.transaction_id
 		JOIN positions pos ON pos.id = t.position_id
@@ -2161,13 +2210,13 @@ func (v *Vault) getBudgetMonthLocked(budgetID, targetMonth string) (*BudgetMonth
 	}
 	defer subRows.Close()
 	for subRows.Next() {
-		var txID, cid string
-		var baseMinor int64
-		if err := subRows.Scan(&txID, &cid, &baseMinor); err != nil {
+		var txID, cid, bInt string
+		var bScale int
+		if err := subRows.Scan(&txID, &cid, &bInt, &bScale); err != nil {
 			subRows.Close()
 			return nil, err
 		}
-		subsByTx[txID] = append(subsByTx[txID], rawSub{catID: cid, baseMinor: baseMinor})
+		subsByTx[txID] = append(subsByTx[txID], rawSub{catID: cid, baseMinor: MustDecimalFromDB(bInt, bScale).Int64AtScale(baseDP)})
 	}
 	if err := subRows.Err(); err != nil {
 		subRows.Close()
@@ -2207,16 +2256,18 @@ func (v *Vault) getBudgetMonthLocked(budgetID, targetMonth string) (*BudgetMonth
 		kind         string
 		quoteCur     string
 		prec         int
-		priceMicros  int64
-		qtyScaled    int64
+		priceDec     Decimal
+		qtyDec       Decimal
 		liveCashBase int64
 	}
 	posNW := make(map[string]*posNetWorth)
 	accHasSec := make(map[string]bool)
 
 	txRows, err := v.db.Query(`
-		SELECT t.id, substr(t.date, 1, 7), t.category_id, t.amount_minor, t.decimal_places, t.quantity_scaled, t.base_amount_minor,
-		       pos.id, pos.account_id, pos.on_budget, ast.kind, ast.quote_currency, ast.precision, ast.unit_price_micros
+		SELECT t.id, substr(t.date, 1, 7), t.category_id, t.amount_int, t.amount_scale,
+		       t.quantity_int, t.quantity_scale, t.base_amount_int, t.base_amount_scale,
+		       pos.id, pos.account_id, pos.on_budget, ast.kind, ast.quote_currency, ast.precision,
+		       ast.unit_price_int, ast.unit_price_scale
 		FROM transactions t
 		JOIN positions pos ON pos.id = t.position_id
 		JOIN assets ast ON ast.id = pos.asset_id
@@ -2227,13 +2278,17 @@ func (v *Vault) getBudgetMonthLocked(budgetID, targetMonth string) (*BudgetMonth
 	}
 	defer txRows.Close()
 	for txRows.Next() {
-		var txID, m, cid, posID, accID, kind, quoteCur string
-		var amtMinor, qtyScaled, baseMinor, priceMicros int64
-		var dp, onBInt, prec int
-		if err := txRows.Scan(&txID, &m, &cid, &amtMinor, &dp, &qtyScaled, &baseMinor, &posID, &accID, &onBInt, &kind, &quoteCur, &prec, &priceMicros); err != nil {
+		var txID, m, cid, amtInt, qtyInt, baseInt, posID, accID, kind, quoteCur, priceInt string
+		var dp, qtyScale, baseScale, onBInt, prec, priceScale int
+		if err := txRows.Scan(&txID, &m, &cid, &amtInt, &dp, &qtyInt, &qtyScale, &baseInt, &baseScale,
+			&posID, &accID, &onBInt, &kind, &quoteCur, &prec, &priceInt, &priceScale); err != nil {
 			txRows.Close()
 			return nil, err
 		}
+		amtMinor := MustDecimalFromDB(amtInt, dp).Int64AtScale(dp)
+		qtyDec := MustDecimalFromDB(qtyInt, qtyScale)
+		baseMinor := MustDecimalFromDB(baseInt, baseScale).Int64AtScale(baseDP)
+		priceDec := MustDecimalFromDB(priceInt, priceScale)
 		onBudget := onBInt != 0
 		if quoteCur == "" {
 			quoteCur = currencyCode
@@ -2243,10 +2298,10 @@ func (v *Vault) getBudgetMonthLocked(budgetID, targetMonth string) (*BudgetMonth
 		}
 		entry := posNW[posID]
 		if entry == nil {
-			entry = &posNetWorth{accID: accID, onBudget: onBudget, kind: kind, quoteCur: quoteCur, prec: prec, priceMicros: priceMicros}
+			entry = &posNetWorth{accID: accID, onBudget: onBudget, kind: kind, quoteCur: quoteCur, prec: prec, priceDec: priceDec, qtyDec: ZeroDecimal(prec)}
 			posNW[posID] = entry
 		}
-		entry.qtyScaled += qtyScaled
+		entry.qtyDec = entry.qtyDec.Add(qtyDec)
 
 		var liveBase int64
 		if kind == AssetKindCash {
@@ -2299,14 +2354,14 @@ func (v *Vault) getBudgetMonthLocked(budgetID, targetMonth string) (*BudgetMonth
 		}
 		var liveBaseMinor int64
 		if entry.kind == AssetKindCash {
-			if entry.qtyScaled == 0 && accHasSec[entry.accID] {
+			if entry.qtyDec.IsZero() && accHasSec[entry.accID] {
 				liveBaseMinor = 0
 			} else {
 				liveBaseMinor = entry.liveCashBase
 			}
-		} else if entry.qtyScaled != 0 {
+		} else if !entry.qtyDec.IsZero() {
 			qDP := CurrencyDecimalPlaces(entry.quoteCur)
-			qMinor := positionMarketValueQuoteMinor(entry.kind, entry.qtyScaled, entry.prec, entry.priceMicros, qDP)
+			qMinor := positionMarketValueQuoteMinorDec(entry.kind, entry.qtyDec, entry.priceDec, qDP)
 			fx := liveRateForCurrency(rates, entry.quoteCur, currencyCode)
 			liveBaseMinor = ConvertMinorWithRate(qMinor, qDP, fx, baseDP)
 		}
@@ -2317,10 +2372,10 @@ func (v *Vault) getBudgetMonthLocked(budgetID, targetMonth string) (*BudgetMonth
 		}
 	}
 
-	// Load all monthly_budgets entries as exact integer minor units.
+	// Load all monthly_budgets entries as exact minor units.
 	monthlyBudgeted := make(map[string]map[string]mbEntry)
 	mbRows, err := v.db.Query(`
-		SELECT month, category_id, budgeted_minor, overspending_handling
+		SELECT month, category_id, budgeted_int, budgeted_scale, overspending_handling
 		FROM monthly_budgets
 		WHERE budget_id = ?
 	`, budgetID)
@@ -2329,9 +2384,9 @@ func (v *Vault) getBudgetMonthLocked(budgetID, targetMonth string) (*BudgetMonth
 	}
 	defer mbRows.Close()
 	for mbRows.Next() {
-		var m, cid, handling string
-		var budMinor int64
-		if err := mbRows.Scan(&m, &cid, &budMinor, &handling); err != nil {
+		var m, cid, bInt, handling string
+		var bScale int
+		if err := mbRows.Scan(&m, &cid, &bInt, &bScale, &handling); err != nil {
 			mbRows.Close()
 			return nil, err
 		}
@@ -2342,7 +2397,7 @@ func (v *Vault) getBudgetMonthLocked(budgetID, targetMonth string) (*BudgetMonth
 		if monthlyBudgeted[m] == nil {
 			monthlyBudgeted[m] = make(map[string]mbEntry)
 		}
-		monthlyBudgeted[m][cid] = mbEntry{budMinor: budMinor, handling: handling}
+		monthlyBudgeted[m][cid] = mbEntry{budMinor: MustDecimalFromDB(bInt, bScale).Int64AtScale(baseDP), handling: handling}
 	}
 	if err := mbRows.Err(); err != nil {
 		mbRows.Close()
@@ -2593,10 +2648,7 @@ func (v *Vault) ListTransactionsFiltered(req TransactionFilterRequest) (*Transac
 	if useNativeAmount {
 		//nolint:gosec // parameterized placeholders only
 		countSQL := fmt.Sprintf(`
-			SELECT
-				COUNT(*),
-				COALESCE(SUM(CASE WHEN t.amount > 0 THEN t.amount ELSE 0 END), 0),
-				COALESCE(SUM(CASE WHEN t.amount < 0 THEN t.amount ELSE 0 END), 0)
+			SELECT t.amount_int, t.amount_scale
 			FROM transactions t
 			JOIN accounts a ON a.id = t.account_id
 			LEFT JOIN positions pos ON pos.id = t.position_id
@@ -2605,17 +2657,34 @@ func (v *Vault) ListTransactionsFiltered(req TransactionFilterRequest) (*Transac
 			LEFT JOIN master_categories mc ON mc.id = c.master_category_id
 			WHERE %s
 		`, whereClause)
-		if err := v.db.QueryRow(countSQL, exactArgs...).Scan(&totalCount, &totalInflow, &totalOutflow); err != nil {
+		cRows, err := v.db.Query(countSQL, exactArgs...)
+		if err != nil {
 			return nil, err
 		}
+		defer cRows.Close()
+		for cRows.Next() {
+			var aInt string
+			var aScale int
+			if err := cRows.Scan(&aInt, &aScale); err != nil {
+				return nil, err
+			}
+			totalCount++
+			milli := MinorToMilli(MustDecimalFromDB(aInt, aScale).Int64AtScale(aScale), aScale)
+			if milli > 0 {
+				totalInflow += milli
+			} else if milli < 0 {
+				totalOutflow += milli
+			}
+		}
+		if err := cRows.Err(); err != nil {
+			return nil, err
+		}
+		_ = cRows.Close()
 	} else {
-		// All Accounts / Multi-Position / Security / Asset Group: sum exact frozen integer base_amount_minor in Base Currency.
+		// All Accounts / Multi-Position / Security / Asset Group: sum exact frozen base_amount in Base Currency.
 		//nolint:gosec // parameterized placeholders only
 		countSQL := fmt.Sprintf(`
-			SELECT
-				COUNT(*),
-				COALESCE(SUM(CASE WHEN t.base_amount_minor > 0 THEN t.base_amount_minor ELSE 0 END), 0),
-				COALESCE(SUM(CASE WHEN t.base_amount_minor < 0 THEN t.base_amount_minor ELSE 0 END), 0)
+			SELECT t.base_amount_int, t.base_amount_scale
 			FROM transactions t
 			JOIN accounts a ON a.id = t.account_id
 			LEFT JOIN positions pos ON pos.id = t.position_id
@@ -2624,10 +2693,30 @@ func (v *Vault) ListTransactionsFiltered(req TransactionFilterRequest) (*Transac
 			LEFT JOIN master_categories mc ON mc.id = c.master_category_id
 			WHERE %s
 		`, whereClause)
-		var infMinor, outfMinor int64
-		if err := v.db.QueryRow(countSQL, exactArgs...).Scan(&totalCount, &infMinor, &outfMinor); err != nil {
+		cRows, err := v.db.Query(countSQL, exactArgs...)
+		if err != nil {
 			return nil, err
 		}
+		defer cRows.Close()
+		var infMinor, outfMinor int64
+		for cRows.Next() {
+			var bInt string
+			var bScale int
+			if err := cRows.Scan(&bInt, &bScale); err != nil {
+				return nil, err
+			}
+			totalCount++
+			bm := MustDecimalFromDB(bInt, bScale).Int64AtScale(baseDP)
+			if bm > 0 {
+				infMinor += bm
+			} else if bm < 0 {
+				outfMinor += bm
+			}
+		}
+		if err := cRows.Err(); err != nil {
+			return nil, err
+		}
+		_ = cRows.Close()
 		totalInflow = MinorToMilli(infMinor, baseDP)
 		totalOutflow = MinorToMilli(outfMinor, baseDP)
 	}
@@ -2679,15 +2768,7 @@ func (v *Vault) ListTransactionsFiltered(req TransactionFilterRequest) (*Transac
 
 	//nolint:gosec // parameterized placeholders only
 	querySQL := fmt.Sprintf(`
-		SELECT
-			t.id, t.budget_id, t.account_id, a.name, COALESCE(ast.quote_currency, ''),
-			t.position_id, COALESCE(ast.id, ''), COALESCE(ast.code, ''), COALESCE(ast.kind, 'cash'), COALESCE(ast.precision, 2),
-			t.date, t.amount, t.amount_minor, t.decimal_places, t.quantity_scaled, t.unit_price_micros,
-			t.base_amount_minor, t.base_decimal_places,
-			t.payee_id, COALESCE(p.name, ''),
-			t.category_id, COALESCE(c.name, ''), COALESCE(mc.name, ''),
-			t.memo, t.cleared, t.flag, t.transfer_account_id, t.transfer_position_id, t.transfer_transaction_id,
-			COALESCE(tast.quote_currency, ''), t.exchange_rate, t.fx_rate, COALESCE(tt.amount, st_link.amount, 0), t.matched_tx_id
+		SELECT `+txSelectColsV20+`
 		FROM transactions t
 		JOIN accounts a ON a.id = t.account_id
 		LEFT JOIN positions pos ON pos.id = t.position_id
@@ -2716,17 +2797,8 @@ func (v *Vault) ListTransactionsFiltered(req TransactionFilterRequest) (*Transac
 	var splitIDs []string
 
 	for rows.Next() {
-		var t Transaction
-		if err := rows.Scan(
-			&t.ID, &t.BudgetID, &t.AccountID, &t.AccountName, &t.AccountCurrency,
-			&t.PositionID, &t.AssetID, &t.AssetCode, &t.AssetKind, &t.AssetPrecision,
-			&t.Date, &t.Amount, &t.AmountMinor, &t.DecimalPlaces, &t.QuantityScaled, &t.UnitPriceMicros,
-			&t.BaseAmountMinor, &t.BaseDecimalPlaces,
-			&t.PayeeID, &t.PayeeName,
-			&t.CategoryID, &t.CategoryName, &t.MasterCatName,
-			&t.Memo, &t.Cleared, &t.Flag, &t.TransferAccountID, &t.TransferPositionID, &t.TransferTxID,
-			&t.TransferCurrency, &t.ExchangeRate, &t.FXRate, &t.TransferAmount, &t.MatchedTxID,
-		); err != nil {
+		t, err := scanTxV20(rows)
+		if err != nil {
 			return nil, err
 		}
 		if t.AccountCurrency == "" {
@@ -2769,11 +2841,7 @@ func (v *Vault) ListTransactionsFiltered(req TransactionFilterRequest) (*Transac
 			sArgs[i] = id
 		}
 		sRows, err := v.db.Query(fmt.Sprintf(`
-			SELECT
-				st.id, st.transaction_id, st.category_id, COALESCE(c.name, ''),
-				st.amount, st.amount_minor, st.decimal_places, st.base_amount_minor, st.base_decimal_places,
-				st.memo, st.flag, st.payee_id, COALESCE(sp.name, ''), st.transfer_account_id, st.transfer_position_id, st.transfer_transaction_id,
-				COALESCE(stast.quote_currency, ''), st.exchange_rate, st.transfer_amount
+			SELECT `+subTxSelectColsV20+`
 			FROM sub_transactions st
 			LEFT JOIN categories c ON c.id = st.category_id
 			LEFT JOIN payees sp ON sp.id = st.payee_id
@@ -2787,13 +2855,8 @@ func (v *Vault) ListTransactionsFiltered(req TransactionFilterRequest) (*Transac
 		}
 		defer sRows.Close()
 		for sRows.Next() {
-			var st SubTransaction
-			if err := sRows.Scan(
-				&st.ID, &st.TransactionID, &st.CategoryID, &st.CategoryName,
-				&st.Amount, &st.AmountMinor, &st.DecimalPlaces, &st.BaseAmountMinor, &st.BaseDecimalPlaces,
-				&st.Memo, &st.Flag, &st.PayeeID, &st.PayeeName, &st.TransferAccountID, &st.TransferPositionID, &st.TransferTxID,
-				&st.TransferCurrency, &st.ExchangeRate, &st.TransferAmount,
-			); err != nil {
+			st, err := scanSubTxV20(sRows)
+			if err != nil {
 				return nil, err
 			}
 			if st.CategoryName == "" {
@@ -2824,6 +2887,86 @@ func (v *Vault) ListTransactionsFiltered(req TransactionFilterRequest) (*Transac
 	}, nil
 }
 
+const txSelectColsV20 = `
+	t.id, t.budget_id, t.account_id, a.name, COALESCE(ast.quote_currency, ''),
+	t.position_id, COALESCE(ast.id, ''), COALESCE(ast.code, ''), COALESCE(ast.kind, 'cash'), COALESCE(ast.precision, 2),
+	t.date, t.amount_int, t.amount_scale, t.quantity_int, t.quantity_scale, t.unit_price_int, t.unit_price_scale,
+	t.base_amount_int, t.base_amount_scale,
+	t.payee_id, COALESCE(p.name, ''),
+	t.category_id, COALESCE(c.name, ''), COALESCE(mc.name, ''),
+	t.memo, t.cleared, t.flag, t.transfer_account_id, t.transfer_position_id, t.transfer_transaction_id,
+	COALESCE(tast.quote_currency, ''), t.exchange_rate_int, t.exchange_rate_scale, t.fx_rate_int, t.fx_rate_scale,
+	COALESCE(tt.amount_int, st_link.amount_int, '0'), COALESCE(tt.amount_scale, st_link.amount_scale, 2), t.matched_tx_id
+`
+
+const subTxSelectColsV20 = `
+	st.id, st.transaction_id, st.category_id, COALESCE(c.name, ''),
+	st.amount_int, st.amount_scale, st.base_amount_int, st.base_amount_scale,
+	st.memo, st.flag, st.payee_id, COALESCE(sp.name, ''), st.transfer_account_id, st.transfer_position_id, st.transfer_transaction_id,
+	COALESCE(stast.quote_currency, ''), st.exchange_rate_int, st.exchange_rate_scale, st.transfer_amount_int, st.transfer_amount_scale
+`
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanTxV20(s rowScanner) (Transaction, error) {
+	var t Transaction
+	var amtInt, qtyInt, priceInt, baseInt, exInt, fxInt, trAmtInt string
+	var qtyScale, priceScale, exScale, fxScale, trAmtScale int
+	if err := s.Scan(
+		&t.ID, &t.BudgetID, &t.AccountID, &t.AccountName, &t.AccountCurrency,
+		&t.PositionID, &t.AssetID, &t.AssetCode, &t.AssetKind, &t.AssetPrecision,
+		&t.Date, &amtInt, &t.DecimalPlaces, &qtyInt, &qtyScale, &priceInt, &priceScale,
+		&baseInt, &t.BaseDecimalPlaces,
+		&t.PayeeID, &t.PayeeName,
+		&t.CategoryID, &t.CategoryName, &t.MasterCatName,
+		&t.Memo, &t.Cleared, &t.Flag, &t.TransferAccountID, &t.TransferPositionID, &t.TransferTxID,
+		&t.TransferCurrency, &exInt, &exScale, &fxInt, &fxScale, &trAmtInt, &trAmtScale, &t.MatchedTxID,
+	); err != nil {
+		return Transaction{}, err
+	}
+	amtDec := MustDecimalFromDB(amtInt, t.DecimalPlaces)
+	qtyDec := MustDecimalFromDB(qtyInt, qtyScale)
+	priceDec := MustDecimalFromDB(priceInt, priceScale)
+	baseDec := MustDecimalFromDB(baseInt, t.BaseDecimalPlaces)
+	t.AmountMinor = amtDec.Int64AtScale(t.DecimalPlaces)
+	t.Amount = MinorToMilli(t.AmountMinor, t.DecimalPlaces)
+	t.AmountDecimal = amtDec.String()
+	t.QuantityScaled = qtyDec.Int64AtScale(t.AssetPrecision)
+	t.QuantityDecimal = qtyDec.TrimString()
+	t.UnitPriceMicros = priceDec.Int64AtScale(6)
+	t.UnitPriceDecimal = priceDec.TrimString()
+	t.BaseAmountMinor = baseDec.Int64AtScale(t.BaseDecimalPlaces)
+	t.BaseAmountDecimal = baseDec.String()
+	t.ExchangeRate = MustDecimalFromDB(exInt, exScale).Float64()
+	t.FXRate = MustDecimalFromDB(fxInt, fxScale).Float64()
+	t.TransferAmount = MinorToMilli(MustDecimalFromDB(trAmtInt, trAmtScale).Int64AtScale(trAmtScale), trAmtScale)
+	return t, nil
+}
+
+func scanSubTxV20(s rowScanner) (SubTransaction, error) {
+	var st SubTransaction
+	var amtInt, baseInt, exInt, trAmtInt string
+	var exScale, trAmtScale int
+	if err := s.Scan(
+		&st.ID, &st.TransactionID, &st.CategoryID, &st.CategoryName,
+		&amtInt, &st.DecimalPlaces, &baseInt, &st.BaseDecimalPlaces,
+		&st.Memo, &st.Flag, &st.PayeeID, &st.PayeeName, &st.TransferAccountID, &st.TransferPositionID, &st.TransferTxID,
+		&st.TransferCurrency, &exInt, &exScale, &trAmtInt, &trAmtScale,
+	); err != nil {
+		return SubTransaction{}, err
+	}
+	amtDec := MustDecimalFromDB(amtInt, st.DecimalPlaces)
+	baseDec := MustDecimalFromDB(baseInt, st.BaseDecimalPlaces)
+	st.AmountMinor = amtDec.Int64AtScale(st.DecimalPlaces)
+	st.Amount = MinorToMilli(st.AmountMinor, st.DecimalPlaces)
+	st.BaseAmountMinor = baseDec.Int64AtScale(st.BaseDecimalPlaces)
+	st.ExchangeRate = MustDecimalFromDB(exInt, exScale).Float64()
+	st.TransferAmount = MustDecimalFromDB(trAmtInt, trAmtScale).Int64AtScale(3)
+	return st, nil
+}
+
 func (v *Vault) listTransactionsFuzzyFallback(
 	baseWhereClause string,
 	baseArgs []any,
@@ -2835,15 +2978,7 @@ func (v *Vault) listTransactionsFuzzyFallback(
 ) ([]Transaction, int, int64, int64, error) {
 	//nolint:gosec // parameterized placeholders only
 	querySQL := fmt.Sprintf(`
-		SELECT
-			t.id, t.budget_id, t.account_id, a.name, COALESCE(ast.quote_currency, ''),
-			t.position_id, COALESCE(ast.id, ''), COALESCE(ast.code, ''), COALESCE(ast.kind, 'cash'), COALESCE(ast.precision, 2),
-			t.date, t.amount, t.amount_minor, t.decimal_places, t.quantity_scaled, t.unit_price_micros,
-			t.base_amount_minor, t.base_decimal_places,
-			t.payee_id, COALESCE(p.name, ''),
-			t.category_id, COALESCE(c.name, ''), COALESCE(mc.name, ''),
-			t.memo, t.cleared, t.flag, t.transfer_account_id, t.transfer_position_id, t.transfer_transaction_id,
-			COALESCE(tast.quote_currency, ''), t.exchange_rate, t.fx_rate, COALESCE(tt.amount, st_link.amount, 0), t.matched_tx_id
+		SELECT `+txSelectColsV20+`
 		FROM transactions t
 		JOIN accounts a ON a.id = t.account_id
 		LEFT JOIN positions pos ON pos.id = t.position_id
@@ -2869,17 +3004,8 @@ func (v *Vault) listTransactionsFuzzyFallback(
 	candIdx := make(map[string]int)
 	var splitIDs []string
 	for rows.Next() {
-		var t Transaction
-		if err := rows.Scan(
-			&t.ID, &t.BudgetID, &t.AccountID, &t.AccountName, &t.AccountCurrency,
-			&t.PositionID, &t.AssetID, &t.AssetCode, &t.AssetKind, &t.AssetPrecision,
-			&t.Date, &t.Amount, &t.AmountMinor, &t.DecimalPlaces, &t.QuantityScaled, &t.UnitPriceMicros,
-			&t.BaseAmountMinor, &t.BaseDecimalPlaces,
-			&t.PayeeID, &t.PayeeName,
-			&t.CategoryID, &t.CategoryName, &t.MasterCatName,
-			&t.Memo, &t.Cleared, &t.Flag, &t.TransferAccountID, &t.TransferPositionID, &t.TransferTxID,
-			&t.TransferCurrency, &t.ExchangeRate, &t.FXRate, &t.TransferAmount, &t.MatchedTxID,
-		); err != nil {
+		t, err := scanTxV20(rows)
+		if err != nil {
 			return nil, 0, 0, 0, err
 		}
 		if t.AccountCurrency == "" {
@@ -2927,11 +3053,7 @@ func (v *Vault) listTransactionsFuzzyFallback(
 			sArgs[i] = id
 		}
 		sRows, err := v.db.Query(fmt.Sprintf(`
-			SELECT
-				st.id, st.transaction_id, st.category_id, COALESCE(c.name, ''),
-				st.amount, st.amount_minor, st.decimal_places, st.base_amount_minor, st.base_decimal_places,
-				st.memo, st.flag, st.payee_id, COALESCE(sp.name, ''), st.transfer_account_id, st.transfer_position_id, st.transfer_transaction_id,
-				COALESCE(stast.quote_currency, ''), st.exchange_rate, st.transfer_amount
+			SELECT `+subTxSelectColsV20+`
 			FROM sub_transactions st
 			LEFT JOIN categories c ON c.id = st.category_id
 			LEFT JOIN payees sp ON sp.id = st.payee_id
@@ -2945,13 +3067,8 @@ func (v *Vault) listTransactionsFuzzyFallback(
 		}
 		defer sRows.Close()
 		for sRows.Next() {
-			var st SubTransaction
-			if err := sRows.Scan(
-				&st.ID, &st.TransactionID, &st.CategoryID, &st.CategoryName,
-				&st.Amount, &st.AmountMinor, &st.DecimalPlaces, &st.BaseAmountMinor, &st.BaseDecimalPlaces,
-				&st.Memo, &st.Flag, &st.PayeeID, &st.PayeeName, &st.TransferAccountID, &st.TransferPositionID, &st.TransferTxID,
-				&st.TransferCurrency, &st.ExchangeRate, &st.TransferAmount,
-			); err != nil {
+			st, err := scanSubTxV20(sRows)
+			if err != nil {
 				sRows.Close()
 				return nil, 0, 0, 0, err
 			}
@@ -3044,17 +3161,8 @@ func (v *Vault) GetTransaction(budgetID, txID string) (*Transaction, error) {
 	baseCurrency := "USD"
 	_ = v.db.QueryRow(`SELECT currency_code FROM budgets WHERE id = ?`, budgetID).Scan(&baseCurrency)
 
-	var t Transaction
-	err := v.db.QueryRow(`
-		SELECT
-			t.id, t.budget_id, t.account_id, a.name, COALESCE(ast.quote_currency, ''),
-			t.position_id, COALESCE(ast.id, ''), COALESCE(ast.code, ''), COALESCE(ast.kind, 'cash'), COALESCE(ast.precision, 2),
-			t.date, t.amount, t.amount_minor, t.decimal_places, t.quantity_scaled, t.unit_price_micros,
-			t.base_amount_minor, t.base_decimal_places,
-			t.payee_id, COALESCE(p.name, ''),
-			t.category_id, COALESCE(c.name, ''), COALESCE(mc.name, ''),
-			t.memo, t.cleared, t.flag, t.transfer_account_id, t.transfer_position_id, t.transfer_transaction_id,
-			COALESCE(tast.quote_currency, ''), t.exchange_rate, t.fx_rate, COALESCE(tt.amount, st_link.amount, 0), t.matched_tx_id
+	t, err := scanTxV20(v.db.QueryRow(`
+		SELECT `+txSelectColsV20+`
 		FROM transactions t
 		JOIN accounts a ON a.id = t.account_id
 		LEFT JOIN positions pos ON pos.id = t.position_id
@@ -3067,18 +3175,9 @@ func (v *Vault) GetTransaction(budgetID, txID string) (*Transaction, error) {
 		LEFT JOIN transactions tt ON tt.id = t.transfer_transaction_id
 		LEFT JOIN sub_transactions st_link ON st_link.id = t.transfer_transaction_id
 		WHERE t.budget_id = ? AND t.id = ?
-	`, budgetID, txID).Scan(
-		&t.ID, &t.BudgetID, &t.AccountID, &t.AccountName, &t.AccountCurrency,
-		&t.PositionID, &t.AssetID, &t.AssetCode, &t.AssetKind, &t.AssetPrecision,
-		&t.Date, &t.Amount, &t.AmountMinor, &t.DecimalPlaces, &t.QuantityScaled, &t.UnitPriceMicros,
-		&t.BaseAmountMinor, &t.BaseDecimalPlaces,
-		&t.PayeeID, &t.PayeeName,
-		&t.CategoryID, &t.CategoryName, &t.MasterCatName,
-		&t.Memo, &t.Cleared, &t.Flag, &t.TransferAccountID, &t.TransferPositionID, &t.TransferTxID,
-		&t.TransferCurrency, &t.ExchangeRate, &t.FXRate, &t.TransferAmount, &t.MatchedTxID,
-	)
+	`, budgetID, txID))
 	if err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("transaction %q not found", txID)
 		}
 		return nil, err
@@ -3109,11 +3208,7 @@ func (v *Vault) GetTransaction(budgetID, txID string) (*Transaction, error) {
 
 	if t.CategoryID == CatSplit {
 		sRows, err := v.db.Query(`
-			SELECT
-				st.id, st.transaction_id, st.category_id, COALESCE(c.name, ''),
-				st.amount, st.amount_minor, st.decimal_places, st.base_amount_minor, st.base_decimal_places,
-				st.memo, st.flag, st.payee_id, COALESCE(sp.name, ''), st.transfer_account_id, st.transfer_position_id, st.transfer_transaction_id,
-				COALESCE(stast.quote_currency, ''), st.exchange_rate, st.transfer_amount
+			SELECT `+subTxSelectColsV20+`
 			FROM sub_transactions st
 			LEFT JOIN categories c ON c.id = st.category_id
 			LEFT JOIN payees sp ON sp.id = st.payee_id
@@ -3127,13 +3222,8 @@ func (v *Vault) GetTransaction(budgetID, txID string) (*Transaction, error) {
 		}
 		defer sRows.Close()
 		for sRows.Next() {
-			var st SubTransaction
-			if err := sRows.Scan(
-				&st.ID, &st.TransactionID, &st.CategoryID, &st.CategoryName,
-				&st.Amount, &st.AmountMinor, &st.DecimalPlaces, &st.BaseAmountMinor, &st.BaseDecimalPlaces,
-				&st.Memo, &st.Flag, &st.PayeeID, &st.PayeeName, &st.TransferAccountID, &st.TransferPositionID, &st.TransferTxID,
-				&st.TransferCurrency, &st.ExchangeRate, &st.TransferAmount,
-			); err != nil {
+			st, err := scanSubTxV20(sRows)
+			if err != nil {
 				return nil, err
 			}
 			if st.CategoryName == "" {
@@ -3461,6 +3551,7 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 	var linkedSubAmt, linkedSubAmtMinor int64
 	var linkedSubDP int
 	var existingQtyScaled, existingUnitPrice, existingBaseMinor int64
+	var existingQtyDec, existingPriceDec Decimal
 	srcFXToBase := LookupRateToBaseTx(tx, srcCurrency, baseCurrency)
 	counterFXToBase := 1.0
 	if isTransfer {
@@ -3470,15 +3561,27 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 		txID = uuid.NewString()
 	} else {
 		var existingAccID, existingPosID, existingTransferAccID, existingTransferPosID, existingCatID string
-		var existingAmt int64
-		var existingFX, existingFXToBase float64
+		var exAmtInt, exQtyInt, exPriceInt, exBaseInt, exRateInt, exFXInt string
+		var exAmtScale, exQtyScale, exPriceScale, exBaseScale, exRateScale, exFXScale int
 		if err := tx.QueryRow(`
-			SELECT account_id, position_id, amount, quantity_scaled, unit_price_micros, base_amount_minor,
-			       category_id, transfer_account_id, transfer_position_id, transfer_transaction_id, exchange_rate, fx_rate
+			SELECT account_id, position_id, amount_int, amount_scale, quantity_int, quantity_scale,
+			       unit_price_int, unit_price_scale, base_amount_int, base_amount_scale,
+			       category_id, transfer_account_id, transfer_position_id, transfer_transaction_id,
+			       exchange_rate_int, exchange_rate_scale, fx_rate_int, fx_rate_scale
 			FROM transactions WHERE id = ? AND budget_id = ?
-		`, txID, req.BudgetID).Scan(&existingAccID, &existingPosID, &existingAmt, &existingQtyScaled, &existingUnitPrice, &existingBaseMinor, &existingCatID, &existingTransferAccID, &existingTransferPosID, &existingTransferTxID, &existingFX, &existingFXToBase); err != nil {
+		`, txID, req.BudgetID).Scan(&existingAccID, &existingPosID, &exAmtInt, &exAmtScale, &exQtyInt, &exQtyScale,
+			&exPriceInt, &exPriceScale, &exBaseInt, &exBaseScale, &existingCatID, &existingTransferAccID,
+			&existingTransferPosID, &existingTransferTxID, &exRateInt, &exRateScale, &exFXInt, &exFXScale); err != nil {
 			return nil, fmt.Errorf("transaction not found: %w", err)
 		}
+		existingAmt := MinorToMilli(MustDecimalFromDB(exAmtInt, exAmtScale).Int64AtScale(exAmtScale), exAmtScale)
+		existingQtyDec = MustDecimalFromDB(exQtyInt, exQtyScale)
+		existingPriceDec = MustDecimalFromDB(exPriceInt, exPriceScale)
+		existingQtyScaled = existingQtyDec.Int64AtScale(exQtyScale)
+		existingUnitPrice = existingPriceDec.Int64AtScale(6)
+		existingBaseMinor = MustDecimalFromDB(exBaseInt, exBaseScale).Int64AtScale(exBaseScale)
+		existingFX := MustDecimalFromDB(exRateInt, exRateScale).Float64()
+		existingFXToBase := MustDecimalFromDB(exFXInt, exFXScale).Float64()
 		if req.AccountID != existingAccID {
 			_, _ = tx.Exec(`UPDATE transactions SET matched_tx_id = '' WHERE budget_id = ? AND (id = ? OR matched_tx_id = ?)`, req.BudgetID, txID, txID)
 		}
@@ -3493,7 +3596,10 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 			clearTxFXAnchor(tx, tx, txID)
 		}
 		if existingTransferTxID != "" {
-			if err := tx.QueryRow(`SELECT amount, amount_minor, decimal_places FROM sub_transactions WHERE id = ?`, existingTransferTxID).Scan(&linkedSubAmt, &linkedSubAmtMinor, &linkedSubDP); err == nil {
+			var lSubAmtInt string
+			if err := tx.QueryRow(`SELECT amount_int, amount_scale FROM sub_transactions WHERE id = ?`, existingTransferTxID).Scan(&lSubAmtInt, &linkedSubDP); err == nil {
+				linkedSubAmtMinor = MustDecimalFromDB(lSubAmtInt, linkedSubDP).Int64AtScale(linkedSubDP)
+				linkedSubAmt = MinorToMilli(linkedSubAmtMinor, linkedSubDP)
 				isSplitCounterLeg = true
 				// Counter-leg spawned by a split transfer (or fee-split trade): allow metadata edits
 				// (date, memo, cleared, flag), and for security counter-legs also allow updating QuantityScaled
@@ -3558,15 +3664,19 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 					req.Amount == existingAmt && targetPosID == existingTransferPosID && existingFX > 0 {
 					// Metadata-only edit on an existing cross-currency cash-to-cash transfer/FX conversion:
 					// preserve the counter-leg's exact agreed amount & frozen exchange_rate instead of overwriting with live FX.
-					var existingCounterAmt int64
-					var existingCounterFX float64
-					if cerr := tx.QueryRow(`SELECT amount, exchange_rate FROM transactions WHERE id = ? AND budget_id = ?`, existingTransferTxID, req.BudgetID).Scan(&existingCounterAmt, &existingCounterFX); cerr == nil && existingCounterAmt != 0 {
-						counterAmount = existingCounterAmt
-						exchangeRate = existingFX
-						if existingCounterFX > 0 {
-							counterExchangeRate = existingCounterFX
-						} else {
-							counterExchangeRate = 1.0 / existingFX
+					var exCAmtInt, exCFXInt string
+					var exCAmtScale, exCFXScale int
+					if cerr := tx.QueryRow(`SELECT amount_int, amount_scale, exchange_rate_int, exchange_rate_scale FROM transactions WHERE id = ? AND budget_id = ?`, existingTransferTxID, req.BudgetID).Scan(&exCAmtInt, &exCAmtScale, &exCFXInt, &exCFXScale); cerr == nil {
+						existingCounterAmt := MinorToMilli(MustDecimalFromDB(exCAmtInt, exCAmtScale).Int64AtScale(exCAmtScale), exCAmtScale)
+						existingCounterFX := MustDecimalFromDB(exCFXInt, exCFXScale).Float64()
+						if existingCounterAmt != 0 {
+							counterAmount = existingCounterAmt
+							exchangeRate = existingFX
+							if existingCounterFX > 0 {
+								counterExchangeRate = existingCounterFX
+							} else {
+								counterExchangeRate = 1.0 / existingFX
+							}
 						}
 					}
 				}
@@ -3584,36 +3694,76 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 	srcAmtMilli := MinorToMilli(srcAmtMinor, srcDP)
 	srcQtyScaled := srcAmtMinor
 	srcUnitPrice := int64(1_000_000)
+	srcQtyDec := DecimalFromInt64(srcQtyScaled, srcDP)
+	srcPriceDec := DecimalFromInt64(1_000_000, 6)
+	hasQtyDec := strings.TrimSpace(req.QuantityDecimal) != ""
+	hasPriceDec := strings.TrimSpace(req.UnitPriceDecimal) != ""
+	var reqQtyDec, reqPriceDec Decimal
+	if hasQtyDec {
+		parsed, perr := ParseDecimal(req.QuantityDecimal)
+		if perr != nil {
+			return nil, fmt.Errorf("invalid quantityDecimal %q: %w", req.QuantityDecimal, perr)
+		}
+		reqQtyDec = parsed.Rescale(srcAssetPrec)
+	}
+	if hasPriceDec {
+		parsed, perr := ParseDecimal(req.UnitPriceDecimal)
+		if perr != nil || parsed.IsNeg() {
+			return nil, fmt.Errorf("invalid unitPriceDecimal %q", req.UnitPriceDecimal)
+		}
+		reqPriceDec = parsed
+	}
 	var srcBaseMinor int64
 	if srcAssetKind == AssetKindSecurity {
 		srcAmtMinor = 0
 		srcAmtMilli = 0
 		srcDP = srcAssetPrec
-		if !isNew && req.QuantityScaled == nil {
+		if !isNew && req.QuantityScaled == nil && !hasQtyDec {
+			srcQtyDec = existingQtyDec
 			srcQtyScaled = existingQtyScaled
+			srcPriceDec = existingPriceDec
 			srcUnitPrice = existingUnitPrice
-			if req.UnitPriceMicros > 0 {
+			if hasPriceDec {
+				srcPriceDec = reqPriceDec
+				srcUnitPrice = reqPriceDec.Int64AtScale(6)
+			} else if req.UnitPriceMicros > 0 {
 				srcUnitPrice = req.UnitPriceMicros
+				srcPriceDec = DecimalFromInt64(req.UnitPriceMicros, 6)
 			}
 			srcBaseMinor = existingBaseMinor
 		} else {
-			if req.QuantityScaled != nil {
+			if hasQtyDec {
+				srcQtyDec = reqQtyDec
+				srcQtyScaled = reqQtyDec.Int64AtScale(srcAssetPrec)
+			} else if req.QuantityScaled != nil {
 				srcQtyScaled = *req.QuantityScaled
+				srcQtyDec = DecimalFromInt64(srcQtyScaled, srcAssetPrec)
 			} else {
 				srcQtyScaled = 0
+				srcQtyDec = ZeroDecimal(srcAssetPrec)
 			}
-			srcUnitPrice = req.UnitPriceMicros
-			if !isNew && srcQtyScaled == 0 && existingQtyScaled == 0 && existingBaseMinor != 0 {
+			if hasPriceDec {
+				srcPriceDec = reqPriceDec
+				srcUnitPrice = reqPriceDec.Int64AtScale(6)
+			} else {
+				srcUnitPrice = req.UnitPriceMicros
+				srcPriceDec = DecimalFromInt64(srcUnitPrice, 6)
+			}
+			if !isNew && srcQtyDec.IsZero() && existingQtyDec.IsZero() && existingBaseMinor != 0 {
 				srcBaseMinor = existingBaseMinor
 			} else {
 				quoteDP := CurrencyDecimalPlaces(srcCurrency)
-				qMinor := positionMarketValueQuoteMinor(srcAssetKind, srcQtyScaled, srcAssetPrec, srcUnitPrice, quoteDP)
+				qMinor := positionMarketValueQuoteMinorDec(srcAssetKind, srcQtyDec, srcPriceDec, quoteDP)
 				srcBaseMinor = ConvertMinorWithRate(qMinor, quoteDP, srcFXToBase, baseDP)
 			}
 		}
 	} else {
-		if req.QuantityScaled != nil {
+		if hasQtyDec {
+			srcQtyDec = reqQtyDec
+			srcQtyScaled = reqQtyDec.Int64AtScale(srcDP)
+		} else if req.QuantityScaled != nil {
 			srcQtyScaled = *req.QuantityScaled
+			srcQtyDec = DecimalFromInt64(srcQtyScaled, srcDP)
 		}
 		srcBaseMinor = ConvertMinorWithRate(srcAmtMinor, srcDP, srcFXToBase, baseDP)
 	}
@@ -3625,18 +3775,26 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 	}
 
 	var transferTxID string
+	sExInt, sExScale := rateToDB(exchangeRate)
+	sFXInt, sFXScale := rateToDB(srcFXToBase)
 	if isNew {
 		if isTransfer {
 			transferTxID = uuid.NewString()
 		}
 		if _, err := tx.Exec(`
 			INSERT INTO transactions (
-				id, budget_id, account_id, position_id, date, amount, amount_minor, decimal_places,
-				quantity_scaled, unit_price_micros, base_amount_minor, base_decimal_places,
+				id, budget_id, account_id, position_id, date, amount_int, amount_scale,
+				quantity_int, quantity_scale, unit_price_int, unit_price_scale, base_amount_int, base_amount_scale,
 				payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_position_id, transfer_transaction_id,
-				exchange_rate, fx_rate
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, txID, req.BudgetID, req.AccountID, srcPosID, req.Date, srcAmtMilli, srcAmtMinor, srcDP, srcQtyScaled, srcUnitPrice, srcBaseMinor, baseDP, payeeID, srcCatID, req.Memo, req.Cleared, req.Flag, req.TransferAccountID, targetPosID, transferTxID, exchangeRate, srcFXToBase); err != nil {
+				exchange_rate_int, exchange_rate_scale, fx_rate_int, fx_rate_scale
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, txID, req.BudgetID, req.AccountID, srcPosID, req.Date,
+			DecimalFromInt64(srcAmtMinor, srcDP).IntString(), srcDP,
+			srcQtyDec.IntString(), srcQtyDec.Scale,
+			srcPriceDec.IntString(), srcPriceDec.Scale,
+			DecimalFromInt64(srcBaseMinor, baseDP).IntString(), baseDP,
+			payeeID, srcCatID, req.Memo, req.Cleared, req.Flag, req.TransferAccountID, targetPosID, transferTxID,
+			sExInt, sExScale, sFXInt, sFXScale); err != nil {
 			return nil, err
 		}
 
@@ -3646,14 +3804,20 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 			if err != nil {
 				return nil, err
 			}
+			cExInt, cExScale := rateToDB(counterExchangeRate)
+			cFXInt, cFXScale := rateToDB(counterFXToBase)
+			cAmtStr := DecimalFromInt64(counterAmtMinor, targetDP).IntString()
+			cBaseStr := DecimalFromInt64(counterBaseMinor, baseDP).IntString()
 			if _, err := tx.Exec(`
 				INSERT INTO transactions (
-					id, budget_id, account_id, position_id, date, amount, amount_minor, decimal_places,
-					quantity_scaled, unit_price_micros, base_amount_minor, base_decimal_places,
+					id, budget_id, account_id, position_id, date, amount_int, amount_scale,
+					quantity_int, quantity_scale, unit_price_int, unit_price_scale, base_amount_int, base_amount_scale,
 					payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_position_id, transfer_transaction_id,
-					exchange_rate, fx_rate
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1000000, ?, ?, ?, ?, ?, 'Uncleared', ?, ?, ?, ?, ?, ?)
-			`, transferTxID, req.BudgetID, req.TransferAccountID, targetPosID, req.Date, counterAmtMilli, counterAmtMinor, targetDP, counterAmtMinor, counterBaseMinor, baseDP, counterPayeeID, counterCatID, req.Memo, req.Flag, req.AccountID, srcPosID, txID, counterExchangeRate, counterFXToBase); err != nil {
+					exchange_rate_int, exchange_rate_scale, fx_rate_int, fx_rate_scale
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '1000000', 6, ?, ?, ?, ?, ?, 'Uncleared', ?, ?, ?, ?, ?, ?, ?, ?)
+			`, transferTxID, req.BudgetID, req.TransferAccountID, targetPosID, req.Date,
+				cAmtStr, targetDP, cAmtStr, targetDP, cBaseStr, baseDP,
+				counterPayeeID, counterCatID, req.Memo, req.Flag, req.AccountID, srcPosID, txID, cExInt, cExScale, cFXInt, cFXScale); err != nil {
 				return nil, err
 			}
 		}
@@ -3674,9 +3838,11 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 			}
 			if _, err := tx.Exec(`
 				UPDATE transactions
-				SET date = ?, memo = ?, cleared = ?, flag = ?, quantity_scaled = ?, unit_price_micros = ?
+				SET date = ?, memo = ?, cleared = ?, flag = ?, quantity_int = ?, quantity_scale = ?, unit_price_int = ?, unit_price_scale = 6
 				WHERE id = ? AND budget_id = ?
-			`, req.Date, req.Memo, req.Cleared, req.Flag, srcQtyScaled, srcUnitPrice, txID, req.BudgetID); err != nil {
+			`, req.Date, req.Memo, req.Cleared, req.Flag,
+				DecimalFromInt64(srcQtyScaled, srcAssetPrec).IntString(), srcAssetPrec,
+				DecimalFromInt64(srcUnitPrice, 6).IntString(), txID, req.BudgetID); err != nil {
 				return nil, err
 			}
 		} else {
@@ -3719,45 +3885,52 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 
 			if _, err := tx.Exec(`
 				UPDATE transactions
-				SET date = ?, memo = ?, cleared = ?, flag = ?, quantity_scaled = ?, unit_price_micros = ?, base_amount_minor = ?
+				SET date = ?, memo = ?, cleared = ?, flag = ?, quantity_int = ?, quantity_scale = ?,
+				    unit_price_int = ?, unit_price_scale = 6, base_amount_int = ?, base_amount_scale = ?
 				WHERE id = ? AND budget_id = ?
-			`, req.Date, req.Memo, req.Cleared, req.Flag, newQty, newPrice, newBaseMinor, txID, req.BudgetID); err != nil {
+			`, req.Date, req.Memo, req.Cleared, req.Flag,
+				DecimalFromInt64(newQty, srcAssetPrec).IntString(), srcAssetPrec,
+				DecimalFromInt64(newPrice, 6).IntString(),
+				DecimalFromInt64(newBaseMinor, baseDP).IntString(), baseDP, txID, req.BudgetID); err != nil {
 				return nil, err
 			}
 			if newPrice > 0 {
 				now := time.Now().UTC().Format(time.RFC3339)
+				npStr := DecimalFromInt64(newPrice, 6).IntString()
 				_, _ = tx.Exec(`
-					INSERT OR REPLACE INTO asset_prices (asset_id, date, price_micros, rate, quote_currency, source, updated_at)
-					VALUES (?, ?, ?, 0, ?, 'trade', ?)
-				`, srcAssetID, req.Date, newPrice, srcCurrency, now)
+					INSERT OR REPLACE INTO asset_prices (asset_id, date, price_int, price_scale, rate_int, rate_scale, quote_currency, source, updated_at)
+					VALUES (?, ?, ?, 6, '0', 0, ?, 'trade', ?)
+				`, srcAssetID, req.Date, npStr, srcCurrency, now)
 				var maxDate string
 				_ = tx.QueryRow(`SELECT COALESCE(MAX(date), '') FROM asset_prices WHERE asset_id = ?`, srcAssetID).Scan(&maxDate)
 				if req.Date >= maxDate {
-					_, _ = tx.Exec(`UPDATE assets SET unit_price_micros = ?, price_updated_at = ? WHERE id = ?`, newPrice, now, srcAssetID)
+					_, _ = tx.Exec(`UPDATE assets SET unit_price_int = ?, unit_price_scale = 6, price_updated_at = ? WHERE id = ?`, npStr, now, srcAssetID)
 				}
 			}
 
-			var counterKind, counterCode string
-			var counterPrec int
-			var counterFX float64
+			var counterKind, counterCode, cFXInt string
+			var counterPrec, cFXScale int
 			if cerr := tx.QueryRow(`
-				SELECT COALESCE(ast.kind, 'cash'), COALESCE(ast.code, ''), COALESCE(ast.precision, 2), ct.fx_rate
+				SELECT COALESCE(ast.kind, 'cash'), COALESCE(ast.code, ''), COALESCE(ast.precision, 2), ct.fx_rate_int, ct.fx_rate_scale
 				FROM transactions ct
 				LEFT JOIN positions cp ON cp.id = ct.position_id
 				LEFT JOIN assets ast ON ast.id = cp.asset_id
 				WHERE ct.id = ? AND ct.budget_id = ?
-			`, transferTxID, req.BudgetID).Scan(&counterKind, &counterCode, &counterPrec, &counterFX); cerr == nil && counterKind == AssetKindCash {
+			`, transferTxID, req.BudgetID).Scan(&counterKind, &counterCode, &counterPrec, &cFXInt, &cFXScale); cerr == nil && counterKind == AssetKindCash {
+				counterFX := MustDecimalFromDB(cFXInt, cFXScale).Float64()
 				counterCashMinor := -newQuoteMinor
 				if !strings.EqualFold(counterCode, srcCurrency) && counterFX > 0 {
 					counterCashMinor = ConvertMinorWithRate(-newBaseMinor, baseDP, 1.0/counterFX, counterPrec)
 				}
-				counterCashMilli := MinorToMilli(counterCashMinor, counterPrec)
 				counterCashBase := -newBaseMinor
+				cCashStr := DecimalFromInt64(counterCashMinor, counterPrec).IntString()
+				cBaseStr := DecimalFromInt64(counterCashBase, baseDP).IntString()
 				if _, err := tx.Exec(`
 					UPDATE transactions
-					SET date = ?, memo = ?, flag = ?, amount = ?, amount_minor = ?, quantity_scaled = ?, base_amount_minor = ?
+					SET date = ?, memo = ?, flag = ?, amount_int = ?, amount_scale = ?,
+					    quantity_int = ?, quantity_scale = ?, base_amount_int = ?, base_amount_scale = ?
 					WHERE id = ? AND budget_id = ?
-				`, req.Date, req.Memo, req.Flag, counterCashMilli, counterCashMinor, counterCashMinor, counterCashBase, transferTxID, req.BudgetID); err != nil {
+				`, req.Date, req.Memo, req.Flag, cCashStr, counterPrec, cCashStr, counterPrec, cBaseStr, baseDP, transferTxID, req.BudgetID); err != nil {
 					return nil, err
 				}
 			} else {
@@ -3796,9 +3969,10 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 				return nil, err
 			}
 			// Preserve existing counter fx_rate if target position currency hasn't changed.
-			var oldCounterPosID string
-			var oldCounterFXToBase float64
-			if err := tx.QueryRow(`SELECT position_id, fx_rate FROM transactions WHERE id = ? AND budget_id = ?`, transferTxID, req.BudgetID).Scan(&oldCounterPosID, &oldCounterFXToBase); err == nil {
+			var oldCounterPosID, oldCFXInt string
+			var oldCFXScale int
+			if err := tx.QueryRow(`SELECT position_id, fx_rate_int, fx_rate_scale FROM transactions WHERE id = ? AND budget_id = ?`, transferTxID, req.BudgetID).Scan(&oldCounterPosID, &oldCFXInt, &oldCFXScale); err == nil {
+				oldCounterFXToBase := MustDecimalFromDB(oldCFXInt, oldCFXScale).Float64()
 				var oldCounterCur string
 				if oldCounterPosID != "" {
 					_ = tx.QueryRow(`SELECT ast.quote_currency FROM positions p JOIN assets ast ON ast.id = p.asset_id WHERE p.id = ?`, oldCounterPosID).Scan(&oldCounterCur)
@@ -3808,14 +3982,19 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 				}
 			}
 			counterBaseMinor = ConvertMinorWithRate(counterAmtMinor, targetDP, counterFXToBase, baseDP)
+			cExInt, cExScale := rateToDB(counterExchangeRate)
+			cFXInt, cFXScale := rateToDB(counterFXToBase)
+			cAmtStr := DecimalFromInt64(counterAmtMinor, targetDP).IntString()
+			cBaseStr := DecimalFromInt64(counterBaseMinor, baseDP).IntString()
 			res, err := tx.Exec(`
 				UPDATE transactions
-				SET account_id = ?, position_id = ?, date = ?, amount = ?, amount_minor = ?, decimal_places = ?,
-				    quantity_scaled = ?, base_amount_minor = ?, base_decimal_places = ?,
+				SET account_id = ?, position_id = ?, date = ?, amount_int = ?, amount_scale = ?,
+				    quantity_int = ?, quantity_scale = ?, base_amount_int = ?, base_amount_scale = ?,
 				    payee_id = ?, category_id = ?, memo = ?, flag = ?, transfer_account_id = ?, transfer_position_id = ?,
-				    exchange_rate = ?, fx_rate = ?
+				    exchange_rate_int = ?, exchange_rate_scale = ?, fx_rate_int = ?, fx_rate_scale = ?
 				WHERE id = ? AND budget_id = ?
-			`, req.TransferAccountID, targetPosID, req.Date, counterAmtMilli, counterAmtMinor, targetDP, counterAmtMinor, counterBaseMinor, baseDP, counterPayeeID, counterCatID, req.Memo, req.Flag, req.AccountID, srcPosID, counterExchangeRate, counterFXToBase, transferTxID, req.BudgetID)
+			`, req.TransferAccountID, targetPosID, req.Date, cAmtStr, targetDP, cAmtStr, targetDP, cBaseStr, baseDP,
+				counterPayeeID, counterCatID, req.Memo, req.Flag, req.AccountID, srcPosID, cExInt, cExScale, cFXInt, cFXScale, transferTxID, req.BudgetID)
 			if err != nil {
 				return nil, err
 			}
@@ -3823,12 +4002,13 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 				// Counter-row was missing; recreate it cleanly.
 				if _, err := tx.Exec(`
 					INSERT INTO transactions (
-						id, budget_id, account_id, position_id, date, amount, amount_minor, decimal_places,
-						quantity_scaled, unit_price_micros, base_amount_minor, base_decimal_places,
+						id, budget_id, account_id, position_id, date, amount_int, amount_scale,
+						quantity_int, quantity_scale, unit_price_int, unit_price_scale, base_amount_int, base_amount_scale,
 						payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_position_id, transfer_transaction_id,
-						exchange_rate, fx_rate
-					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1000000, ?, ?, ?, ?, ?, 'Uncleared', ?, ?, ?, ?, ?, ?)
-				`, transferTxID, req.BudgetID, req.TransferAccountID, targetPosID, req.Date, counterAmtMilli, counterAmtMinor, targetDP, counterAmtMinor, counterBaseMinor, baseDP, counterPayeeID, counterCatID, req.Memo, req.Flag, req.AccountID, srcPosID, txID, counterExchangeRate, counterFXToBase); err != nil {
+						exchange_rate_int, exchange_rate_scale, fx_rate_int, fx_rate_scale
+					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '1000000', 6, ?, ?, ?, ?, ?, 'Uncleared', ?, ?, ?, ?, ?, ?, ?, ?)
+				`, transferTxID, req.BudgetID, req.TransferAccountID, targetPosID, req.Date, cAmtStr, targetDP, cAmtStr, targetDP, cBaseStr, baseDP,
+					counterPayeeID, counterCatID, req.Memo, req.Flag, req.AccountID, srcPosID, txID, cExInt, cExScale, cFXInt, cFXScale); err != nil {
 					return nil, err
 				}
 			}
@@ -3840,14 +4020,19 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 			if err != nil {
 				return nil, err
 			}
+			cExInt, cExScale := rateToDB(counterExchangeRate)
+			cFXInt, cFXScale := rateToDB(counterFXToBase)
+			cAmtStr := DecimalFromInt64(counterAmtMinor, targetDP).IntString()
+			cBaseStr := DecimalFromInt64(counterBaseMinor, baseDP).IntString()
 			if _, err := tx.Exec(`
 				INSERT INTO transactions (
-					id, budget_id, account_id, position_id, date, amount, amount_minor, decimal_places,
-					quantity_scaled, unit_price_micros, base_amount_minor, base_decimal_places,
+					id, budget_id, account_id, position_id, date, amount_int, amount_scale,
+					quantity_int, quantity_scale, unit_price_int, unit_price_scale, base_amount_int, base_amount_scale,
 					payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_position_id, transfer_transaction_id,
-					exchange_rate, fx_rate
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1000000, ?, ?, ?, ?, ?, 'Uncleared', ?, ?, ?, ?, ?, ?)
-			`, transferTxID, req.BudgetID, req.TransferAccountID, targetPosID, req.Date, counterAmtMilli, counterAmtMinor, targetDP, counterAmtMinor, counterBaseMinor, baseDP, counterPayeeID, counterCatID, req.Memo, req.Flag, req.AccountID, srcPosID, txID, counterExchangeRate, counterFXToBase); err != nil {
+					exchange_rate_int, exchange_rate_scale, fx_rate_int, fx_rate_scale
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '1000000', 6, ?, ?, ?, ?, ?, 'Uncleared', ?, ?, ?, ?, ?, ?, ?, ?)
+			`, transferTxID, req.BudgetID, req.TransferAccountID, targetPosID, req.Date, cAmtStr, targetDP, cAmtStr, targetDP, cBaseStr, baseDP,
+				counterPayeeID, counterCatID, req.Memo, req.Flag, req.AccountID, srcPosID, txID, cExInt, cExScale, cFXInt, cFXScale); err != nil {
 				return nil, err
 			}
 		case !isTransfer && existingTransferTxID != "":
@@ -3860,12 +4045,20 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 
 		if _, err := tx.Exec(`
 			UPDATE transactions
-			SET account_id = ?, position_id = ?, date = ?, amount = ?, amount_minor = ?, decimal_places = ?,
-			    quantity_scaled = ?, unit_price_micros = ?, base_amount_minor = ?, base_decimal_places = ?,
+			SET account_id = ?, position_id = ?, date = ?, amount_int = ?, amount_scale = ?,
+			    quantity_int = ?, quantity_scale = ?, unit_price_int = ?, unit_price_scale = ?,
+			    base_amount_int = ?, base_amount_scale = ?,
 			    payee_id = ?, category_id = ?, memo = ?, cleared = ?, flag = ?,
-			    transfer_account_id = ?, transfer_position_id = ?, transfer_transaction_id = ?, exchange_rate = ?, fx_rate = ?
+			    transfer_account_id = ?, transfer_position_id = ?, transfer_transaction_id = ?,
+			    exchange_rate_int = ?, exchange_rate_scale = ?, fx_rate_int = ?, fx_rate_scale = ?
 			WHERE id = ? AND budget_id = ?
-		`, req.AccountID, srcPosID, req.Date, srcAmtMilli, srcAmtMinor, srcDP, srcQtyScaled, srcUnitPrice, srcBaseMinor, baseDP, payeeID, srcCatID, req.Memo, req.Cleared, req.Flag, req.TransferAccountID, targetPosID, transferTxID, exchangeRate, srcFXToBase, txID, req.BudgetID); err != nil {
+		`, req.AccountID, srcPosID, req.Date,
+			DecimalFromInt64(srcAmtMinor, srcDP).IntString(), srcDP,
+			srcQtyDec.IntString(), srcQtyDec.Scale,
+			srcPriceDec.IntString(), srcPriceDec.Scale,
+			DecimalFromInt64(srcBaseMinor, baseDP).IntString(), baseDP,
+			payeeID, srcCatID, req.Memo, req.Cleared, req.Flag, req.TransferAccountID, targetPosID, transferTxID,
+			sExInt, sExScale, sFXInt, sFXScale, txID, req.BudgetID); err != nil {
 			return nil, err
 		}
 	}
@@ -3890,7 +4083,8 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 		if !isNew {
 			oldSubRows, err := tx.Query(`
 				SELECT st.id, st.transfer_transaction_id, st.transfer_account_id, st.transfer_position_id,
-				       st.amount_minor, st.payee_id, st.exchange_rate, st.transfer_amount,
+				       st.amount_int, st.amount_scale, st.payee_id, st.exchange_rate_int, st.exchange_rate_scale,
+				       st.transfer_amount_int, st.transfer_amount_scale,
 				       COALESCE(ast.kind, 'cash'), COALESCE(cp.on_budget, 0)
 				FROM sub_transactions st
 				LEFT JOIN transactions ct ON ct.id = st.transfer_transaction_id AND ct.budget_id = ?
@@ -3905,12 +4099,16 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 			var oldCashCounterIDs []string
 			for oldSubRows.Next() {
 				var l oldSecSplitLink
-				var kind string
-				var targetOnBInt int
-				if err := oldSubRows.Scan(&l.subID, &l.counterTxID, &l.transferAccID, &l.transferPosID, &l.amtMinor, &l.payeeID, &l.exchangeRate, &l.transferAmt, &kind, &targetOnBInt); err != nil {
+				var amtInt, exInt, trInt, kind string
+				var amtScale, exScale, trScale, targetOnBInt int
+				if err := oldSubRows.Scan(&l.subID, &l.counterTxID, &l.transferAccID, &l.transferPosID,
+					&amtInt, &amtScale, &l.payeeID, &exInt, &exScale, &trInt, &trScale, &kind, &targetOnBInt); err != nil {
 					oldSubRows.Close()
 					return nil, err
 				}
+				l.amtMinor = MustDecimalFromDB(amtInt, amtScale).Int64AtScale(amtScale)
+				l.exchangeRate = MustDecimalFromDB(exInt, exScale).Float64()
+				l.transferAmt = MustDecimalFromDB(trInt, trScale).Int64AtScale(3)
 				l.targetOnBudget = targetOnBInt != 0
 				if kind == AssetKindSecurity && len(req.SubTransactions) > 0 {
 					copyL := l
@@ -4092,14 +4290,21 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 				subCounterAmtMilli := MinorToMilli(subCounterAmtMinor, subTargetDP)
 				subTransferAmt = subCounterAmtMilli
 				subCounterBaseMinor := ConvertMinorWithRate(subCounterAmtMinor, subTargetDP, subCounterFXToBase, baseDP)
+				subCExInt, subCExScale := rateToDB(counterFXRate)
+				subCFXInt, subCFXScale := rateToDB(subCounterFXToBase)
+				subCAmtStr := DecimalFromInt64(subCounterAmtMinor, subTargetDP).IntString()
+				subCBaseStr := DecimalFromInt64(subCounterBaseMinor, baseDP).IntString()
 				if _, err := tx.Exec(`
 					INSERT INTO transactions (
-						id, budget_id, account_id, position_id, date, amount, amount_minor, decimal_places,
-						quantity_scaled, unit_price_micros, base_amount_minor, base_decimal_places,
+						id, budget_id, account_id, position_id, date, amount_int, amount_scale,
+						quantity_int, quantity_scale, unit_price_int, unit_price_scale, base_amount_int, base_amount_scale,
 						payee_id, category_id, memo, cleared, flag, transfer_account_id, transfer_position_id, transfer_transaction_id,
-						exchange_rate, fx_rate
-					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1000000, ?, ?, ?, ?, ?, 'Uncleared', ?, ?, ?, ?, ?, ?)
-				`, subTransferTxID, req.BudgetID, subTransferAccID, subTransferPosID, req.Date, subCounterAmtMilli, subCounterAmtMinor, subTargetDP, subCounterAmtMinor, subCounterBaseMinor, baseDP, counterPayeeID, counterCatID, subMemo, req.Flag, req.AccountID, srcPosID, stID, counterFXRate, subCounterFXToBase); err != nil {
+						exchange_rate_int, exchange_rate_scale, fx_rate_int, fx_rate_scale
+					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '1000000', 6, ?, ?, ?, ?, ?, 'Uncleared', ?, ?, ?, ?, ?, ?, ?, ?)
+				`, subTransferTxID, req.BudgetID, subTransferAccID, subTransferPosID, req.Date,
+					subCAmtStr, subTargetDP, subCAmtStr, subTargetDP, subCBaseStr, baseDP,
+					counterPayeeID, counterCatID, subMemo, req.Flag, req.AccountID, srcPosID, stID,
+					subCExInt, subCExScale, subCFXInt, subCFXScale); err != nil {
 					return nil, err
 				}
 			} else if subPayeeName != "" {
@@ -4112,12 +4317,18 @@ func (v *Vault) saveTransactionCore(req SaveTransactionRequest) (*Transaction, e
 				}
 			}
 
+			subFXInt, subFXScale := rateToDB(subFXRate)
 			if _, err := tx.Exec(`
 				INSERT INTO sub_transactions (
-					id, transaction_id, category_id, amount, amount_minor, decimal_places, base_amount_minor, base_decimal_places,
-					memo, flag, payee_id, transfer_account_id, transfer_position_id, transfer_transaction_id, exchange_rate, transfer_amount
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			`, stID, txID, subCatID, subAmtMilli, subNativeMinors[idx], srcDP, subBaseMinors[idx], baseDP, st.Memo, st.Flag, subPayeeID, subTransferAccID, subTransferPosID, subTransferTxID, subFXRate, subTransferAmt); err != nil {
+					id, transaction_id, category_id, amount_int, amount_scale, base_amount_int, base_amount_scale,
+					memo, flag, payee_id, transfer_account_id, transfer_position_id, transfer_transaction_id,
+					exchange_rate_int, exchange_rate_scale, transfer_amount_int, transfer_amount_scale
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 3)
+			`, stID, txID, subCatID,
+				DecimalFromInt64(subNativeMinors[idx], srcDP).IntString(), srcDP,
+				DecimalFromInt64(subBaseMinors[idx], baseDP).IntString(), baseDP,
+				st.Memo, st.Flag, subPayeeID, subTransferAccID, subTransferPosID, subTransferTxID,
+				subFXInt, subFXScale, DecimalFromInt64(subTransferAmt, 3).IntString()); err != nil {
 				return nil, err
 			}
 			savedSubs = append(savedSubs, SubTransaction{
@@ -4218,35 +4429,36 @@ func (v *Vault) UpdateTransactionFXRate(txID string, fxRate float64) error {
 	}
 	defer tx.Rollback()
 
-	var amtMinor int64
+	var amtInt, accCur, baseCur string
 	var dp int
-	var accCur, baseCur string
 	if err := tx.QueryRow(`
-		SELECT t.amount_minor, t.decimal_places, COALESCE(ast.quote_currency, b.currency_code, 'USD'), COALESCE(b.currency_code, 'USD')
+		SELECT t.amount_int, t.amount_scale, COALESCE(ast.quote_currency, b.currency_code, 'USD'), COALESCE(b.currency_code, 'USD')
 		FROM transactions t
 		LEFT JOIN positions pos ON pos.id = t.position_id
 		LEFT JOIN assets ast ON ast.id = pos.asset_id
 		JOIN budgets b ON b.id = t.budget_id
 		WHERE t.id = ?
-	`, txID).Scan(&amtMinor, &dp, &accCur, &baseCur); err != nil {
+	`, txID).Scan(&amtInt, &dp, &accCur, &baseCur); err != nil {
 		return fmt.Errorf("transaction not found: %w", err)
 	}
+	amtMinor := MustDecimalFromDB(amtInt, dp).Int64AtScale(dp)
 	if strings.EqualFold(accCur, baseCur) && math.Abs(fxRate-1.0) > 1e-9 {
 		return fmt.Errorf("same-currency transaction (%s) FX rate must remain 1.0", baseCur)
 	}
 
 	baseDP := CurrencyDecimalPlaces(baseCur)
 	newBaseMinor := ConvertMinorWithRate(amtMinor, dp, fxRate, baseDP)
+	fxInt, fxScale := rateToDB(fxRate)
 	if _, err := tx.Exec(`
 		UPDATE transactions
-		SET fx_rate = ?, base_amount_minor = ?, base_decimal_places = ?
+		SET fx_rate_int = ?, fx_rate_scale = ?, base_amount_int = ?, base_amount_scale = ?
 		WHERE id = ?
-	`, fxRate, newBaseMinor, baseDP, txID); err != nil {
+	`, fxInt, fxScale, DecimalFromInt64(newBaseMinor, baseDP).IntString(), baseDP, txID); err != nil {
 		return err
 	}
 	clearTxFXAnchor(tx, tx, txID)
 
-	sRows, err := tx.Query(`SELECT id, amount_minor FROM sub_transactions WHERE transaction_id = ? ORDER BY rowid ASC`, txID)
+	sRows, err := tx.Query(`SELECT id, amount_int, amount_scale FROM sub_transactions WHERE transaction_id = ? ORDER BY rowid ASC`, txID)
 	if err != nil {
 		return err
 	}
@@ -4258,10 +4470,13 @@ func (v *Vault) UpdateTransactionFXRate(txID string, fxRate float64) error {
 	var subs []subEntry
 	for sRows.Next() {
 		var s subEntry
-		if err := sRows.Scan(&s.id, &s.amtMinor); err != nil {
+		var sAmtInt string
+		var sAmtScale int
+		if err := sRows.Scan(&s.id, &sAmtInt, &sAmtScale); err != nil {
 			sRows.Close()
 			return err
 		}
+		s.amtMinor = MustDecimalFromDB(sAmtInt, sAmtScale).Int64AtScale(dp)
 		subs = append(subs, s)
 	}
 	if err := sRows.Err(); err != nil {
@@ -4276,13 +4491,13 @@ func (v *Vault) UpdateTransactionFXRate(txID string, fxRate float64) error {
 			rawMinors[i] = s.amtMinor
 		}
 		subBaseMinors := ConvertSplitMinorWithRate(amtMinor, rawMinors, dp, fxRate, baseDP)
-		stmt, err := tx.Prepare(`UPDATE sub_transactions SET base_amount_minor = ?, base_decimal_places = ? WHERE id = ?`)
+		stmt, err := tx.Prepare(`UPDATE sub_transactions SET base_amount_int = ?, base_amount_scale = ? WHERE id = ?`)
 		if err != nil {
 			return err
 		}
 		defer stmt.Close()
 		for i, s := range subs {
-			if _, err := stmt.Exec(subBaseMinors[i], baseDP, s.id); err != nil {
+			if _, err := stmt.Exec(DecimalFromInt64(subBaseMinors[i], baseDP).IntString(), baseDP, s.id); err != nil {
 				stmt.Close()
 				return err
 			}
@@ -4576,7 +4791,7 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 	}
 	subsByTx := make(map[string][]rawSub)
 	stRows, err := v.db.QueryContext(ctx, `
-		SELECT st.transaction_id, st.category_id, st.base_amount_minor, st.payee_id, COALESCE(sp.name, ''), st.transfer_account_id
+		SELECT st.transaction_id, st.category_id, st.base_amount_int, st.base_amount_scale, st.payee_id, COALESCE(sp.name, ''), st.transfer_account_id
 		FROM sub_transactions st
 		JOIN transactions t ON t.id = st.transaction_id
 		JOIN positions pos ON pos.id = t.position_id
@@ -4590,12 +4805,14 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 	}
 	defer stRows.Close()
 	for stRows.Next() {
-		var txID string
+		var txID, bInt string
+		var bScale int
 		var rs rawSub
-		if err := stRows.Scan(&txID, &rs.catID, &rs.baseMinor, &rs.payeeID, &rs.payeeName, &rs.transferAccID); err != nil {
+		if err := stRows.Scan(&txID, &rs.catID, &bInt, &bScale, &rs.payeeID, &rs.payeeName, &rs.transferAccID); err != nil {
 			stRows.Close()
 			return nil, err
 		}
+		rs.baseMinor = MustDecimalFromDB(bInt, bScale).Int64AtScale(baseDP)
 		subsByTx[txID] = append(subsByTx[txID], rs)
 	}
 	if err := stRows.Err(); err != nil {
@@ -4612,15 +4829,15 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 
 	// Preload dated price/FX snapshots from asset_prices for historical month-end Net Worth valuation.
 	type priceSnap struct {
-		date        string
-		priceMicros int64
-		rate        float64
-		quoteCur    string
+		date     string
+		priceDec Decimal
+		rate     float64
+		quoteCur string
 	}
 	priceHistByAsset := make(map[string][]priceSnap)
 	fxHistByCur := make(map[string][]priceSnap)
 	if apRows, apErr := v.db.QueryContext(ctx, `
-		SELECT ap.asset_id, ast.kind, upper(ast.code), ap.date, ap.price_micros, ap.rate, COALESCE(ap.quote_currency, '')
+		SELECT ap.asset_id, ast.kind, upper(ast.code), ap.date, ap.price_int, ap.price_scale, ap.rate_int, ap.rate_scale, COALESCE(ap.quote_currency, '')
 		FROM asset_prices ap
 		JOIN assets ast ON ast.id = ap.asset_id
 		WHERE ast.budget_id = ?
@@ -4628,14 +4845,15 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 	`, budgetID); apErr == nil {
 		defer apRows.Close()
 		for apRows.Next() {
-			var aid, kind, code, dt, qCur string
-			var pm int64
-			var rt float64
-			if apRows.Scan(&aid, &kind, &code, &dt, &pm, &rt, &qCur) == nil {
+			var aid, kind, code, dt, pInt, rInt, qCur string
+			var pScale, rScale int
+			if apRows.Scan(&aid, &kind, &code, &dt, &pInt, &pScale, &rInt, &rScale, &qCur) == nil {
+				pDec := MustDecimalFromDB(pInt, pScale)
+				rt := MustDecimalFromDB(rInt, rScale).Float64()
 				if kind == AssetKindCash && rt > 0 {
 					fxHistByCur[code] = append(fxHistByCur[code], priceSnap{date: dt, rate: rt, quoteCur: strings.ToUpper(strings.TrimSpace(qCur))})
-				} else if pm > 0 {
-					priceHistByAsset[aid] = append(priceHistByAsset[aid], priceSnap{date: dt, priceMicros: pm, quoteCur: strings.ToUpper(strings.TrimSpace(qCur))})
+				} else if pDec.IsPos() {
+					priceHistByAsset[aid] = append(priceHistByAsset[aid], priceSnap{date: dt, priceDec: pDec, quoteCur: strings.ToUpper(strings.TrimSpace(qCur))})
 				}
 			}
 		}
@@ -4643,24 +4861,24 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 		apRows.Close()
 	}
 
-	priceAsOf := func(assetID, month string, fallbackMicros int64) int64 {
+	priceAsOf := func(assetID, month string, fallbackDec Decimal) Decimal {
 		snaps := priceHistByAsset[assetID]
 		if len(snaps) == 0 {
-			return fallbackMicros
+			return fallbackDec
 		}
 		cutoff := month + "-31"
-		var chosen int64
+		var chosen Decimal
 		for _, s := range snaps {
 			if s.date <= cutoff {
-				chosen = s.priceMicros
+				chosen = s.priceDec
 			} else {
 				break
 			}
 		}
-		if chosen > 0 {
+		if chosen.IsPos() {
 			return chosen
 		}
-		return fallbackMicros
+		return fallbackDec
 	}
 	fxAsOf := func(quoteCur, month string) float64 {
 		if strings.EqualFold(quoteCur, currencyCode) {
@@ -4689,15 +4907,15 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 	}
 
 	type posReportState struct {
-		assetID    string
-		kind       string
-		quoteCur   string
-		prec       int
-		liveMicros int64
-		onBudget   bool
-		totalQty   int64
-		priorQty   int64
-		deltaByMon map[string]int64
+		assetID      string
+		kind         string
+		quoteCur     string
+		prec         int
+		livePriceDec Decimal
+		onBudget     bool
+		totalQtyDec  Decimal
+		priorQtyDec  Decimal
+		deltaByMon   map[string]Decimal
 	}
 	posStates := make(map[string]*posReportState)
 	catSpendMap := make(map[string]*CategorySpendItem)
@@ -4714,9 +4932,9 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 
 	tRows, err := v.db.QueryContext(ctx, `
 		SELECT
-			t.id, substr(t.date, 1, 7), t.category_id, t.quantity_scaled, t.base_amount_minor,
+			t.id, substr(t.date, 1, 7), t.category_id, t.quantity_int, t.quantity_scale, t.base_amount_int, t.base_amount_scale,
 			t.transfer_account_id, t.payee_id, COALESCE(p.name, ''),
-			pos.id, pos.on_budget, ast.id, ast.kind, ast.quote_currency, ast.precision, ast.unit_price_micros
+			pos.id, pos.on_budget, ast.id, ast.kind, ast.quote_currency, ast.precision, ast.unit_price_int, ast.unit_price_scale
 		FROM transactions t
 		JOIN positions pos ON pos.id = t.position_id
 		JOIN assets ast ON ast.id = pos.asset_id
@@ -4728,13 +4946,15 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 	}
 	defer tRows.Close()
 	for tRows.Next() {
-		var txID, m, cid, transferAccID, payeeID, payeeName, posID, assetID, kind, quoteCur string
-		var qtyScaled, baseMinor, liveMicros int64
-		var onBInt, prec int
-		if err := tRows.Scan(&txID, &m, &cid, &qtyScaled, &baseMinor, &transferAccID, &payeeID, &payeeName, &posID, &onBInt, &assetID, &kind, &quoteCur, &prec, &liveMicros); err != nil {
+		var txID, m, cid, qInt, bInt, transferAccID, payeeID, payeeName, posID, assetID, kind, quoteCur, pInt string
+		var qScale, bScale, onBInt, prec, pScale int
+		if err := tRows.Scan(&txID, &m, &cid, &qInt, &qScale, &bInt, &bScale, &transferAccID, &payeeID, &payeeName, &posID, &onBInt, &assetID, &kind, &quoteCur, &prec, &pInt, &pScale); err != nil {
 			tRows.Close()
 			return nil, err
 		}
+		qtyDec := MustDecimalFromDB(qInt, qScale)
+		baseMinor := MustDecimalFromDB(bInt, bScale).Int64AtScale(baseDP)
+		livePriceDec := MustDecimalFromDB(pInt, pScale)
 		onBud := onBInt != 0
 		if quoteCur == "" {
 			quoteCur = currencyCode
@@ -4743,15 +4963,21 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 		if ps == nil {
 			ps = &posReportState{
 				assetID: assetID, kind: kind, quoteCur: quoteCur, prec: prec,
-				liveMicros: liveMicros, onBudget: onBud, deltaByMon: make(map[string]int64),
+				livePriceDec: livePriceDec, onBudget: onBud,
+				totalQtyDec: ZeroDecimal(prec), priorQtyDec: ZeroDecimal(prec),
+				deltaByMon: make(map[string]Decimal),
 			}
 			posStates[posID] = ps
 		}
-		ps.totalQty += qtyScaled
+		ps.totalQtyDec = ps.totalQtyDec.Add(qtyDec)
 		if len(m) != 7 || m < startMonth {
-			ps.priorQty += qtyScaled
+			ps.priorQtyDec = ps.priorQtyDec.Add(qtyDec)
 		} else if m <= endMonth {
-			ps.deltaByMon[m] += qtyScaled
+			if cur, ok := ps.deltaByMon[m]; ok {
+				ps.deltaByMon[m] = cur.Add(qtyDec)
+			} else {
+				ps.deltaByMon[m] = qtyDec
+			}
 		}
 		if !onBud {
 			continue
@@ -4844,7 +5070,7 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 	var onBudget, tracking int64
 	for _, ps := range posStates {
 		qDP := CurrencyDecimalPlaces(ps.quoteCur)
-		qMinor := positionMarketValueQuoteMinor(ps.kind, ps.totalQty, ps.prec, ps.liveMicros, qDP)
+		qMinor := positionMarketValueQuoteMinorDec(ps.kind, ps.totalQtyDec, ps.livePriceDec, qDP)
 		fx := liveRateForCurrency(rates, ps.quoteCur, currencyCode)
 		baseVal := ConvertMinorWithRate(qMinor, qDP, fx, baseDP)
 		if ps.onBudget {
@@ -4857,9 +5083,9 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 	var totalIncome, totalExpense int64
 	trends := make([]MonthlyTrendPoint, 0, len(months))
 	netWorthTrends := make([]NetWorthPoint, 0, len(months))
-	cumQtyByPos := make(map[string]int64, len(posStates))
+	cumQtyByPos := make(map[string]Decimal, len(posStates))
 	for pid, ps := range posStates {
-		cumQtyByPos[pid] = ps.priorQty
+		cumQtyByPos[pid] = ps.priorQtyDec
 	}
 	for _, m := range months {
 		pt := trendMap[m]
@@ -4878,17 +5104,19 @@ func (v *Vault) GetReportContext(ctx context.Context, budgetID, startMonth, endM
 
 		var monthOnBudget, monthTracking int64
 		for pid, ps := range posStates {
-			cumQtyByPos[pid] += ps.deltaByMon[m]
+			if delta, ok := ps.deltaByMon[m]; ok {
+				cumQtyByPos[pid] = cumQtyByPos[pid].Add(delta)
+			}
 			qty := cumQtyByPos[pid]
-			if qty == 0 {
+			if qty.IsZero() {
 				continue
 			}
 			qDP := CurrencyDecimalPlaces(ps.quoteCur)
-			pm := ps.liveMicros
+			pDec := ps.livePriceDec
 			if ps.kind == AssetKindSecurity {
-				pm = priceAsOf(ps.assetID, m, ps.liveMicros)
+				pDec = priceAsOf(ps.assetID, m, ps.livePriceDec)
 			}
-			qMinor := positionMarketValueQuoteMinor(ps.kind, qty, ps.prec, pm, qDP)
+			qMinor := positionMarketValueQuoteMinorDec(ps.kind, qty, pDec, qDP)
 			fx := fxAsOf(ps.quoteCur, m)
 			valBase := ConvertMinorWithRate(qMinor, qDP, fx, baseDP)
 			if ps.onBudget {

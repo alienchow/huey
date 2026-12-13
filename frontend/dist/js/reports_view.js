@@ -11,7 +11,6 @@
 import { api } from './api.js';
 import { escapeHtml, escapeAttr, formatMoney, formatMonthLabel, currentYearMonth } from './format.js';
 import { getMascotSrc } from './theme.js';
-import { createAllocationViewController } from './allocation_view.js';
 import {
   isValidYM,
   resolveTimeframePreset,
@@ -20,7 +19,6 @@ import {
   closeActiveTimeframePopover,
 } from './timeframe_picker.js';
 
-const STORAGE_KEY_REPORTS_TAB = 'huey_reports_active_tab';
 const STORAGE_KEY_REPORTS_PERIOD = 'huey_reports_period';
 const SAVED_PRESET_IDS = new Set([
   'all',
@@ -75,31 +73,11 @@ function saveReportsPeriod(tf) {
   }
 }
 
-function loadSavedReportsTab() {
-  try {
-    const v = localStorage.getItem(STORAGE_KEY_REPORTS_TAB);
-    if (v === 'cashflow' || v === 'allocation') return v;
-  } catch {
-    // ignore storage errors
-  }
-  return 'cashflow';
-}
-
-function saveReportsTab(tab) {
-  try {
-    localStorage.setItem(STORAGE_KEY_REPORTS_TAB, tab);
-  } catch {
-    // ignore storage errors
-  }
-}
-
 export function createReportsViewController() {
-  let activeTab = loadSavedReportsTab(); // 'cashflow' | 'allocation'
   let timeframe = null; // initialized on first render from saved preference or All Dates default
   let lastBudgetId = '';
   let availableMonths = [];
   let localSeq = 0;
-  const allocationView = createAllocationViewController();
 
   function getAnchorMonth(budget) {
     return budget?.latestMonth || availableMonths[0] || currentYearMonth();
@@ -114,44 +92,7 @@ export function createReportsViewController() {
     return timeframe;
   }
 
-  function buildTabBarHtml() {
-    return `
-      <div class="reports-tabs" role="tablist" aria-label="Analytics sections" data-testid="reports-tab-bar">
-        <button
-          type="button"
-          role="tab"
-          aria-selected="${activeTab === 'cashflow' ? 'true' : 'false'}"
-          class="reports-tab-btn ${activeTab === 'cashflow' ? 'active' : ''}"
-          data-reports-tab="cashflow"
-          data-testid="reports-tab-cashflow"
-        >Cash Flow &amp; Net Worth</button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected="${activeTab === 'allocation' ? 'true' : 'false'}"
-          class="reports-tab-btn ${activeTab === 'allocation' ? 'active' : ''}"
-          data-reports-tab="allocation"
-          data-testid="reports-tab-allocation"
-        >Asset Allocation</button>
-      </div>
-    `;
-  }
-
   let latestCtx = null;
-
-  function bindTabClicks(container, ctx) {
-    container.querySelectorAll('[data-reports-tab]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const next = btn.getAttribute('data-reports-tab');
-        if (!next || next === activeTab) return;
-        closeActiveTimeframePopover();
-        activeTab = next;
-        saveReportsTab(activeTab);
-        container.scrollTop = 0;
-        render(container, latestCtx || ctx);
-      });
-    });
-  }
 
   function bindTimeframeTrigger(container, ctx) {
     const triggerEl = container.querySelector('#reports-timeframe-trigger');
@@ -195,42 +136,8 @@ export function createReportsViewController() {
 
     const tf = ensureTimeframe(budget);
 
-    if (activeTab === 'allocation') {
-      const existingSlot = container.querySelector('#reports-allocation-slot');
-      if (!existingSlot) {
-        container.innerHTML = `
-          <div class="view-page" data-testid="reports-view">
-            <header class="view-header">
-              <div class="view-header-left">
-                <div class="view-title-row">
-                  <h1 class="view-title">Analytics</h1>
-                  <span class="swiss-tag mono-text" id="reports-alloc-base-tag">${escapeHtml((budget.currencyCode || 'USD').toUpperCase())} BASE</span>
-                </div>
-              </div>
-              <div class="view-header-actions reports-header-actions">
-                ${buildTabBarHtml()}
-              </div>
-            </header>
-            <div id="reports-allocation-slot" data-testid="reports-allocation-slot"></div>
-          </div>
-        `;
-        bindTabClicks(container, ctx);
-      } else {
-        const baseTag = container.querySelector('#reports-alloc-base-tag');
-        if (baseTag) baseTag.textContent = `${(budget.currencyCode || 'USD').toUpperCase()} BASE`;
-      }
-      const slot = container.querySelector('#reports-allocation-slot');
-      if (slot) {
-        await allocationView.render(slot, {
-          ...ctx,
-          isStale: () => stale() || activeTab !== 'allocation',
-        });
-      }
-      return;
-    }
-
-    // True SPA: render the Analytics header + tab bar immediately on cold mount so the user can
-    // switch to Asset Allocation (or change timeframe) at t = 0ms and cancel any in-flight GetReport.
+    // True SPA: render the Analytics header immediately on cold mount so the user can
+    // change timeframe at t = 0ms and cancel any in-flight GetReport.
     const alreadyMounted = Boolean(container.querySelector('[data-testid="reports-kpi-strip"]'));
     if (!alreadyMounted) {
       container.innerHTML = `
@@ -249,13 +156,11 @@ export function createReportsViewController() {
                 testId: 'reports-timeframe-trigger',
                 ariaLabel: 'Select analytics timeframe',
               })}
-              ${buildTabBarHtml()}
             </div>
           </header>
           <div class="view-loading">Computing analytics…</div>
         </div>
       `;
-      bindTabClicks(container, ctx);
       bindTimeframeTrigger(container, ctx);
     }
 
@@ -271,7 +176,7 @@ export function createReportsViewController() {
       return;
     }
 
-    if (stale() || activeTab !== 'cashflow') return;
+    if (stale()) return;
 
     const trends = Array.isArray(report?.monthlyTrends) ? report.monthlyTrends : [];
     const netWorthTrends = Array.isArray(report?.netWorthTrends) ? report.netWorthTrends : [];
@@ -322,7 +227,6 @@ export function createReportsViewController() {
               testId: 'reports-timeframe-trigger',
               ariaLabel: 'Select analytics timeframe',
             })}
-            ${buildTabBarHtml()}
           </div>
         </header>
 
@@ -425,7 +329,6 @@ export function createReportsViewController() {
 
     container.scrollTop = prevScrollTop;
 
-    bindTabClicks(container, ctx);
     bindTimeframeTrigger(container, ctx);
     bindNetWorthCrosshair(container, netWorthTrends, cc);
   }

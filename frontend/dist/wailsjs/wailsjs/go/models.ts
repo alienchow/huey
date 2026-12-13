@@ -95,6 +95,164 @@ export namespace vault {
 	        this.allocationMode = source["allocationMode"];
 	    }
 	}
+	export class AggregatedAssetAccountBreakdown {
+	    positionId: string;
+	    accountId: string;
+	    accountName: string;
+	    accountType: string;
+	    budgetId: string;
+	    budgetName: string;
+	    onBudget: boolean;
+	    unitsDecimal: string;
+	    valueQuoteDecimal: string;
+	    valueBaseDecimal: string;
+	    earmarkedUnitsDecimal: string;
+	    earmarkedPctDecimal: string;
+	    earmarkedValueBaseDecimal: string;
+	    unmarkedUnitsDecimal: string;
+	    unmarkedPctDecimal: string;
+	    unmarkedValueBaseDecimal: string;
+	    overEarmarked: boolean;
+	    overEarmarkWarning?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AggregatedAssetAccountBreakdown(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.positionId = source["positionId"];
+	        this.accountId = source["accountId"];
+	        this.accountName = source["accountName"];
+	        this.accountType = source["accountType"];
+	        this.budgetId = source["budgetId"];
+	        this.budgetName = source["budgetName"];
+	        this.onBudget = source["onBudget"];
+	        this.unitsDecimal = source["unitsDecimal"];
+	        this.valueQuoteDecimal = source["valueQuoteDecimal"];
+	        this.valueBaseDecimal = source["valueBaseDecimal"];
+	        this.earmarkedUnitsDecimal = source["earmarkedUnitsDecimal"];
+	        this.earmarkedPctDecimal = source["earmarkedPctDecimal"];
+	        this.earmarkedValueBaseDecimal = source["earmarkedValueBaseDecimal"];
+	        this.unmarkedUnitsDecimal = source["unmarkedUnitsDecimal"];
+	        this.unmarkedPctDecimal = source["unmarkedPctDecimal"];
+	        this.unmarkedValueBaseDecimal = source["unmarkedValueBaseDecimal"];
+	        this.overEarmarked = source["overEarmarked"];
+	        this.overEarmarkWarning = source["overEarmarkWarning"];
+	    }
+	}
+	export class AggregatedAssetEarmarkSlice {
+	    earmarkId: string;
+	    portfolioId: string;
+	    portfolioName: string;
+	    assetClassId: string;
+	    assetClassName: string;
+	    assetClassColor: string;
+	    accountId: string;
+	    accountName?: string;
+	    mode: string;
+	    amountDecimal: string;
+	    currencyCode: string;
+	    withinClassFormula: string;
+	    requestedUnitsDecimal: string;
+	    effectiveUnitsDecimal: string;
+	    effectivePctDecimal: string;
+	    effectiveValueBaseDecimal: string;
+	    wasScaled: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new AggregatedAssetEarmarkSlice(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.earmarkId = source["earmarkId"];
+	        this.portfolioId = source["portfolioId"];
+	        this.portfolioName = source["portfolioName"];
+	        this.assetClassId = source["assetClassId"];
+	        this.assetClassName = source["assetClassName"];
+	        this.assetClassColor = source["assetClassColor"];
+	        this.accountId = source["accountId"];
+	        this.accountName = source["accountName"];
+	        this.mode = source["mode"];
+	        this.amountDecimal = source["amountDecimal"];
+	        this.currencyCode = source["currencyCode"];
+	        this.withinClassFormula = source["withinClassFormula"];
+	        this.requestedUnitsDecimal = source["requestedUnitsDecimal"];
+	        this.effectiveUnitsDecimal = source["effectiveUnitsDecimal"];
+	        this.effectivePctDecimal = source["effectivePctDecimal"];
+	        this.effectiveValueBaseDecimal = source["effectiveValueBaseDecimal"];
+	        this.wasScaled = source["wasScaled"];
+	    }
+	}
+	export class AggregatedAssetView {
+	    assetCode: string;
+	    assetName: string;
+	    assetKind: string;
+	    quoteCurrency: string;
+	    baseCurrency: string;
+	    precision: number;
+	    unitPriceDecimal: string;
+	    totalUnitsDecimal: string;
+	    totalValueQuoteDecimal: string;
+	    totalValueBaseDecimal: string;
+	    earmarkedUnitsDecimal: string;
+	    earmarkedPctDecimal: string;
+	    earmarkedValueBaseDecimal: string;
+	    unmarkedUnitsDecimal: string;
+	    unmarkedPctDecimal: string;
+	    unmarkedValueBaseDecimal: string;
+	    overEarmarked: boolean;
+	    overEarmarkWarning?: string;
+	    accounts: AggregatedAssetAccountBreakdown[];
+	    earmarks: AggregatedAssetEarmarkSlice[];
+	
+	    static createFrom(source: any = {}) {
+	        return new AggregatedAssetView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.assetCode = source["assetCode"];
+	        this.assetName = source["assetName"];
+	        this.assetKind = source["assetKind"];
+	        this.quoteCurrency = source["quoteCurrency"];
+	        this.baseCurrency = source["baseCurrency"];
+	        this.precision = source["precision"];
+	        this.unitPriceDecimal = source["unitPriceDecimal"];
+	        this.totalUnitsDecimal = source["totalUnitsDecimal"];
+	        this.totalValueQuoteDecimal = source["totalValueQuoteDecimal"];
+	        this.totalValueBaseDecimal = source["totalValueBaseDecimal"];
+	        this.earmarkedUnitsDecimal = source["earmarkedUnitsDecimal"];
+	        this.earmarkedPctDecimal = source["earmarkedPctDecimal"];
+	        this.earmarkedValueBaseDecimal = source["earmarkedValueBaseDecimal"];
+	        this.unmarkedUnitsDecimal = source["unmarkedUnitsDecimal"];
+	        this.unmarkedPctDecimal = source["unmarkedPctDecimal"];
+	        this.unmarkedValueBaseDecimal = source["unmarkedValueBaseDecimal"];
+	        this.overEarmarked = source["overEarmarked"];
+	        this.overEarmarkWarning = source["overEarmarkWarning"];
+	        this.accounts = this.convertValues(source["accounts"], AggregatedAssetAccountBreakdown);
+	        this.earmarks = this.convertValues(source["earmarks"], AggregatedAssetEarmarkSlice);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class InvestmentHolding {
 	    id: string;
 	    budgetId: string;
@@ -240,6 +398,7 @@ export namespace vault {
 	    ticker?: string;
 	    valuationMode: string;
 	    unitPriceMicros: number;
+	    unitPriceDecimal?: string;
 	    pricePluginId?: string;
 	    priceParamsJson?: string;
 	    priceUpdatedAt?: string;
@@ -247,6 +406,7 @@ export namespace vault {
 	    notes?: string;
 	    totalQuantityScaled?: number;
 	    totalUnits?: number;
+	    totalUnitsDecimal?: string;
 	    totalMarketBaseMinor?: number;
 	    positionCount?: number;
 	
@@ -268,6 +428,7 @@ export namespace vault {
 	        this.ticker = source["ticker"];
 	        this.valuationMode = source["valuationMode"];
 	        this.unitPriceMicros = source["unitPriceMicros"];
+	        this.unitPriceDecimal = source["unitPriceDecimal"];
 	        this.pricePluginId = source["pricePluginId"];
 	        this.priceParamsJson = source["priceParamsJson"];
 	        this.priceUpdatedAt = source["priceUpdatedAt"];
@@ -275,6 +436,7 @@ export namespace vault {
 	        this.notes = source["notes"];
 	        this.totalQuantityScaled = source["totalQuantityScaled"];
 	        this.totalUnits = source["totalUnits"];
+	        this.totalUnitsDecimal = source["totalUnitsDecimal"];
 	        this.totalMarketBaseMinor = source["totalMarketBaseMinor"];
 	        this.positionCount = source["positionCount"];
 	    }
@@ -458,7 +620,9 @@ export namespace vault {
 	    assetId: string;
 	    date: string;
 	    priceMicros: number;
+	    priceDecimal?: string;
 	    rate?: number;
+	    rateDecimal?: string;
 	    quoteCurrency: string;
 	    source: string;
 	    updatedAt: string;
@@ -472,7 +636,9 @@ export namespace vault {
 	        this.assetId = source["assetId"];
 	        this.date = source["date"];
 	        this.priceMicros = source["priceMicros"];
+	        this.priceDecimal = source["priceDecimal"];
 	        this.rate = source["rate"];
+	        this.rateDecimal = source["rateDecimal"];
 	        this.quoteCurrency = source["quoteCurrency"];
 	        this.source = source["source"];
 	        this.updatedAt = source["updatedAt"];
@@ -883,7 +1049,9 @@ export namespace vault {
 	    assetClassOverrideId?: string;
 	    note?: string;
 	    openingQuantityScaled?: number;
+	    openingUnitsDecimal?: string;
 	    openingUnitPriceMicros?: number;
+	    openingUnitPriceDecimal?: string;
 	    openingDate?: string;
 	
 	    static createFrom(source: any = {}) {
@@ -900,7 +1068,9 @@ export namespace vault {
 	        this.assetClassOverrideId = source["assetClassOverrideId"];
 	        this.note = source["note"];
 	        this.openingQuantityScaled = source["openingQuantityScaled"];
+	        this.openingUnitsDecimal = source["openingUnitsDecimal"];
 	        this.openingUnitPriceMicros = source["openingUnitPriceMicros"];
+	        this.openingUnitPriceDecimal = source["openingUnitPriceDecimal"];
 	        this.openingDate = source["openingDate"];
 	    }
 	}
@@ -933,6 +1103,7 @@ export namespace vault {
 	export class FXRate {
 	    currencyCode: string;
 	    rateToBase: number;
+	    rateDecimal?: string;
 	    updatedAt: string;
 	
 	    static createFrom(source: any = {}) {
@@ -943,7 +1114,28 @@ export namespace vault {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.currencyCode = source["currencyCode"];
 	        this.rateToBase = source["rateToBase"];
+	        this.rateDecimal = source["rateDecimal"];
 	        this.updatedAt = source["updatedAt"];
+	    }
+	}
+	export class GlobalAccountInfo {
+	    id: string;
+	    budgetId: string;
+	    budgetName: string;
+	    name: string;
+	    accountType: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new GlobalAccountInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.budgetId = source["budgetId"];
+	        this.budgetName = source["budgetName"];
+	        this.name = source["name"];
+	        this.accountType = source["accountType"];
 	    }
 	}
 	export class SubTransaction {
@@ -1008,10 +1200,14 @@ export namespace vault {
 	    date: string;
 	    amount: number;
 	    amountMinor: number;
+	    amountDecimal?: string;
 	    decimalPlaces: number;
 	    quantityScaled: number;
+	    quantityDecimal?: string;
 	    unitPriceMicros?: number;
+	    unitPriceDecimal?: string;
 	    baseAmountMinor: number;
+	    baseAmountDecimal?: string;
 	    baseDecimalPlaces: number;
 	    payeeId?: string;
 	    payeeName?: string;
@@ -1050,10 +1246,14 @@ export namespace vault {
 	        this.date = source["date"];
 	        this.amount = source["amount"];
 	        this.amountMinor = source["amountMinor"];
+	        this.amountDecimal = source["amountDecimal"];
 	        this.decimalPlaces = source["decimalPlaces"];
 	        this.quantityScaled = source["quantityScaled"];
+	        this.quantityDecimal = source["quantityDecimal"];
 	        this.unitPriceMicros = source["unitPriceMicros"];
+	        this.unitPriceDecimal = source["unitPriceDecimal"];
 	        this.baseAmountMinor = source["baseAmountMinor"];
+	        this.baseAmountDecimal = source["baseAmountDecimal"];
 	        this.baseDecimalPlaces = source["baseDecimalPlaces"];
 	        this.payeeId = source["payeeId"];
 	        this.payeeName = source["payeeName"];
@@ -1422,6 +1622,393 @@ export namespace vault {
 		}
 	}
 	
+	export class Portfolio {
+	    id: string;
+	    name: string;
+	    baseCurrency: string;
+	    sortOrder: number;
+	    createdAt: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Portfolio(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.baseCurrency = source["baseCurrency"];
+	        this.sortOrder = source["sortOrder"];
+	        this.createdAt = source["createdAt"];
+	    }
+	}
+	export class PortfolioAccountPriority {
+	    id: string;
+	    portfolioId: string;
+	    assetClassId: string;
+	    assetCode: string;
+	    accountId: string;
+	    accountName: string;
+	    budgetId: string;
+	    budgetName: string;
+	    priorityOrder: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new PortfolioAccountPriority(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.portfolioId = source["portfolioId"];
+	        this.assetClassId = source["assetClassId"];
+	        this.assetCode = source["assetCode"];
+	        this.accountId = source["accountId"];
+	        this.accountName = source["accountName"];
+	        this.budgetId = source["budgetId"];
+	        this.budgetName = source["budgetName"];
+	        this.priorityOrder = source["priorityOrder"];
+	    }
+	}
+	export class PortfolioAssetClass {
+	    id: string;
+	    portfolioId: string;
+	    name: string;
+	    color: string;
+	    assetKind: string;
+	    targetFormula: string;
+	    sortOrder: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new PortfolioAssetClass(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.portfolioId = source["portfolioId"];
+	        this.name = source["name"];
+	        this.color = source["color"];
+	        this.assetKind = source["assetKind"];
+	        this.targetFormula = source["targetFormula"];
+	        this.sortOrder = source["sortOrder"];
+	    }
+	}
+	export class PortfolioAssetEval {
+	    earmarkId: string;
+	    assetCode: string;
+	    assetName: string;
+	    assetKind: string;
+	    quoteCurrency: string;
+	    precision: number;
+	    accountId: string;
+	    accountName?: string;
+	    mode: string;
+	    amountDecimal: string;
+	    currencyCode: string;
+	    withinClassFormula: string;
+	    isAutoSplit: boolean;
+	    formulaError?: string;
+	    withinClassTargetPctDecimal: string;
+	    effectivePortfolioTargetPctDecimal: string;
+	    actualUnitsDecimal: string;
+	    actualValueBaseDecimal: string;
+	    actualPctDecimal: string;
+	    targetValueBaseDecimal: string;
+	    deltaValueBaseDecimal: string;
+	    driftPctDecimal: string;
+	    wasScaled: boolean;
+	    overEarmarkWarning?: string;
+	    accountPriorities?: PortfolioAccountPriority[];
+	
+	    static createFrom(source: any = {}) {
+	        return new PortfolioAssetEval(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.earmarkId = source["earmarkId"];
+	        this.assetCode = source["assetCode"];
+	        this.assetName = source["assetName"];
+	        this.assetKind = source["assetKind"];
+	        this.quoteCurrency = source["quoteCurrency"];
+	        this.precision = source["precision"];
+	        this.accountId = source["accountId"];
+	        this.accountName = source["accountName"];
+	        this.mode = source["mode"];
+	        this.amountDecimal = source["amountDecimal"];
+	        this.currencyCode = source["currencyCode"];
+	        this.withinClassFormula = source["withinClassFormula"];
+	        this.isAutoSplit = source["isAutoSplit"];
+	        this.formulaError = source["formulaError"];
+	        this.withinClassTargetPctDecimal = source["withinClassTargetPctDecimal"];
+	        this.effectivePortfolioTargetPctDecimal = source["effectivePortfolioTargetPctDecimal"];
+	        this.actualUnitsDecimal = source["actualUnitsDecimal"];
+	        this.actualValueBaseDecimal = source["actualValueBaseDecimal"];
+	        this.actualPctDecimal = source["actualPctDecimal"];
+	        this.targetValueBaseDecimal = source["targetValueBaseDecimal"];
+	        this.deltaValueBaseDecimal = source["deltaValueBaseDecimal"];
+	        this.driftPctDecimal = source["driftPctDecimal"];
+	        this.wasScaled = source["wasScaled"];
+	        this.overEarmarkWarning = source["overEarmarkWarning"];
+	        this.accountPriorities = this.convertValues(source["accountPriorities"], PortfolioAccountPriority);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class PortfolioClassEval {
+	    id: string;
+	    portfolioId: string;
+	    name: string;
+	    color: string;
+	    assetKind: string;
+	    targetFormula: string;
+	    isAutoSplit: boolean;
+	    formulaError?: string;
+	    sortOrder: number;
+	    targetPctDecimal: string;
+	    actualValueBaseDecimal: string;
+	    actualPctDecimal: string;
+	    targetValueBaseDecimal: string;
+	    deltaValueBaseDecimal: string;
+	    driftPctDecimal: string;
+	    withinClassTargetSumDecimal: string;
+	    withinClassTargetWarning?: string;
+	    assets: PortfolioAssetEval[];
+	    accountPriorities: PortfolioAccountPriority[];
+	
+	    static createFrom(source: any = {}) {
+	        return new PortfolioClassEval(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.portfolioId = source["portfolioId"];
+	        this.name = source["name"];
+	        this.color = source["color"];
+	        this.assetKind = source["assetKind"];
+	        this.targetFormula = source["targetFormula"];
+	        this.isAutoSplit = source["isAutoSplit"];
+	        this.formulaError = source["formulaError"];
+	        this.sortOrder = source["sortOrder"];
+	        this.targetPctDecimal = source["targetPctDecimal"];
+	        this.actualValueBaseDecimal = source["actualValueBaseDecimal"];
+	        this.actualPctDecimal = source["actualPctDecimal"];
+	        this.targetValueBaseDecimal = source["targetValueBaseDecimal"];
+	        this.deltaValueBaseDecimal = source["deltaValueBaseDecimal"];
+	        this.driftPctDecimal = source["driftPctDecimal"];
+	        this.withinClassTargetSumDecimal = source["withinClassTargetSumDecimal"];
+	        this.withinClassTargetWarning = source["withinClassTargetWarning"];
+	        this.assets = this.convertValues(source["assets"], PortfolioAssetEval);
+	        this.accountPriorities = this.convertValues(source["accountPriorities"], PortfolioAccountPriority);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class PortfolioEarmark {
+	    id: string;
+	    portfolioId: string;
+	    assetClassId: string;
+	    assetCode: string;
+	    accountId: string;
+	    accountName?: string;
+	    mode: string;
+	    amountDecimal: string;
+	    currencyCode: string;
+	    withinClassFormula: string;
+	    sortOrder: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new PortfolioEarmark(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.portfolioId = source["portfolioId"];
+	        this.assetClassId = source["assetClassId"];
+	        this.assetCode = source["assetCode"];
+	        this.accountId = source["accountId"];
+	        this.accountName = source["accountName"];
+	        this.mode = source["mode"];
+	        this.amountDecimal = source["amountDecimal"];
+	        this.currencyCode = source["currencyCode"];
+	        this.withinClassFormula = source["withinClassFormula"];
+	        this.sortOrder = source["sortOrder"];
+	    }
+	}
+	export class TaxLocationHint {
+	    assetClassId: string;
+	    assetClassName: string;
+	    assetCode: string;
+	    currentAccountId: string;
+	    currentAccountName: string;
+	    preferredAccountId: string;
+	    preferredAccountName: string;
+	    amountBaseDecimal: string;
+	    message: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new TaxLocationHint(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.assetClassId = source["assetClassId"];
+	        this.assetClassName = source["assetClassName"];
+	        this.assetCode = source["assetCode"];
+	        this.currentAccountId = source["currentAccountId"];
+	        this.currentAccountName = source["currentAccountName"];
+	        this.preferredAccountId = source["preferredAccountId"];
+	        this.preferredAccountName = source["preferredAccountName"];
+	        this.amountBaseDecimal = source["amountBaseDecimal"];
+	        this.message = source["message"];
+	    }
+	}
+	export class RebalanceRecommendation {
+	    level: string;
+	    action: string;
+	    assetClassId: string;
+	    assetClassName: string;
+	    assetCode?: string;
+	    accountId?: string;
+	    accountName?: string;
+	    budgetName?: string;
+	    amountBaseDecimal: string;
+	    unitsDecimal?: string;
+	    reason: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new RebalanceRecommendation(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.level = source["level"];
+	        this.action = source["action"];
+	        this.assetClassId = source["assetClassId"];
+	        this.assetClassName = source["assetClassName"];
+	        this.assetCode = source["assetCode"];
+	        this.accountId = source["accountId"];
+	        this.accountName = source["accountName"];
+	        this.budgetName = source["budgetName"];
+	        this.amountBaseDecimal = source["amountBaseDecimal"];
+	        this.unitsDecimal = source["unitsDecimal"];
+	        this.reason = source["reason"];
+	    }
+	}
+	export class PortfolioVariable {
+	    id: string;
+	    portfolioId: string;
+	    name: string;
+	    valueDecimal: string;
+	    sortOrder: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new PortfolioVariable(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.portfolioId = source["portfolioId"];
+	        this.name = source["name"];
+	        this.valueDecimal = source["valueDecimal"];
+	        this.sortOrder = source["sortOrder"];
+	    }
+	}
+	export class PortfolioEvaluationView {
+	    portfolio: Portfolio;
+	    baseCurrency: string;
+	    baseDecimalPlaces: number;
+	    totalValueBaseDecimal: string;
+	    newCashBaseDecimal: string;
+	    projectedValueBaseDecimal: string;
+	    targetPctSumDecimal: string;
+	    targetSumWarning?: string;
+	    overEarmarkWarnings: string[];
+	    variables: PortfolioVariable[];
+	    builtInVariables: Record<string, string>;
+	    classes: PortfolioClassEval[];
+	    classRecommendations: RebalanceRecommendation[];
+	    assetRecommendations: RebalanceRecommendation[];
+	    taxLocationHints: TaxLocationHint[];
+	
+	    static createFrom(source: any = {}) {
+	        return new PortfolioEvaluationView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.portfolio = this.convertValues(source["portfolio"], Portfolio);
+	        this.baseCurrency = source["baseCurrency"];
+	        this.baseDecimalPlaces = source["baseDecimalPlaces"];
+	        this.totalValueBaseDecimal = source["totalValueBaseDecimal"];
+	        this.newCashBaseDecimal = source["newCashBaseDecimal"];
+	        this.projectedValueBaseDecimal = source["projectedValueBaseDecimal"];
+	        this.targetPctSumDecimal = source["targetPctSumDecimal"];
+	        this.targetSumWarning = source["targetSumWarning"];
+	        this.overEarmarkWarnings = source["overEarmarkWarnings"];
+	        this.variables = this.convertValues(source["variables"], PortfolioVariable);
+	        this.builtInVariables = source["builtInVariables"];
+	        this.classes = this.convertValues(source["classes"], PortfolioClassEval);
+	        this.classRecommendations = this.convertValues(source["classRecommendations"], RebalanceRecommendation);
+	        this.assetRecommendations = this.convertValues(source["assetRecommendations"], RebalanceRecommendation);
+	        this.taxLocationHints = this.convertValues(source["taxLocationHints"], TaxLocationHint);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
 	export class Position {
 	    id: string;
 	    budgetId: string;
@@ -1435,6 +2022,7 @@ export namespace vault {
 	    quoteCurrency?: string;
 	    precision: number;
 	    unitPriceMicros?: number;
+	    unitPriceDecimal?: string;
 	    onBudget: boolean;
 	    inAllocation: boolean;
 	    assetClassOverrideId?: string;
@@ -1446,9 +2034,12 @@ export namespace vault {
 	    clearedQuantityScaled: number;
 	    unclearedQuantityScaled: number;
 	    units: number;
+	    unitsDecimal?: string;
 	    bookValueBaseMinor: number;
 	    marketValueQuoteMinor: number;
 	    marketValueBaseMinor: number;
+	    marketValueQuoteDecimal?: string;
+	    marketValueBaseDecimal?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Position(source);
@@ -1468,6 +2059,7 @@ export namespace vault {
 	        this.quoteCurrency = source["quoteCurrency"];
 	        this.precision = source["precision"];
 	        this.unitPriceMicros = source["unitPriceMicros"];
+	        this.unitPriceDecimal = source["unitPriceDecimal"];
 	        this.onBudget = source["onBudget"];
 	        this.inAllocation = source["inAllocation"];
 	        this.assetClassOverrideId = source["assetClassOverrideId"];
@@ -1479,9 +2071,12 @@ export namespace vault {
 	        this.clearedQuantityScaled = source["clearedQuantityScaled"];
 	        this.unclearedQuantityScaled = source["unclearedQuantityScaled"];
 	        this.units = source["units"];
+	        this.unitsDecimal = source["unitsDecimal"];
 	        this.bookValueBaseMinor = source["bookValueBaseMinor"];
 	        this.marketValueQuoteMinor = source["marketValueQuoteMinor"];
 	        this.marketValueBaseMinor = source["marketValueBaseMinor"];
+	        this.marketValueQuoteDecimal = source["marketValueQuoteDecimal"];
+	        this.marketValueBaseDecimal = source["marketValueBaseDecimal"];
 	    }
 	}
 	export class PriceFetchTestResult {
@@ -1591,6 +2186,7 @@ export namespace vault {
 		}
 	}
 	
+	
 	export class ReconcileAccountRequest {
 	    budgetId: string;
 	    accountId: string;
@@ -1639,6 +2235,7 @@ export namespace vault {
 	    budgetId: string;
 	    positionId: string;
 	    statementQuantityScaled: number;
+	    statementUnitsDecimal?: string;
 	    statementDate?: string;
 	    categoryId?: string;
 	    memo?: string;
@@ -1653,6 +2250,7 @@ export namespace vault {
 	        this.budgetId = source["budgetId"];
 	        this.positionId = source["positionId"];
 	        this.statementQuantityScaled = source["statementQuantityScaled"];
+	        this.statementUnitsDecimal = source["statementUnitsDecimal"];
 	        this.statementDate = source["statementDate"];
 	        this.categoryId = source["categoryId"];
 	        this.memo = source["memo"];
@@ -1663,6 +2261,7 @@ export namespace vault {
 	    positionId: string;
 	    reconciledCount: number;
 	    deltaQuantityScaled: number;
+	    deltaUnitsDecimal?: string;
 	    adjustmentTx?: Transaction;
 	
 	    static createFrom(source: any = {}) {
@@ -1674,6 +2273,7 @@ export namespace vault {
 	        this.positionId = source["positionId"];
 	        this.reconciledCount = source["reconciledCount"];
 	        this.deltaQuantityScaled = source["deltaQuantityScaled"];
+	        this.deltaUnitsDecimal = source["deltaUnitsDecimal"];
 	        this.adjustmentTx = this.convertValues(source["adjustmentTx"], Transaction);
 	    }
 	
@@ -1767,6 +2367,7 @@ export namespace vault {
 	    ticker?: string;
 	    valuationMode?: string;
 	    unitPriceMicros?: number;
+	    unitPriceDecimal?: string;
 	    pricePluginId?: string;
 	    priceParamsJson?: string;
 	    notes?: string;
@@ -1788,6 +2389,7 @@ export namespace vault {
 	        this.ticker = source["ticker"];
 	        this.valuationMode = source["valuationMode"];
 	        this.unitPriceMicros = source["unitPriceMicros"];
+	        this.unitPriceDecimal = source["unitPriceDecimal"];
 	        this.pricePluginId = source["pricePluginId"];
 	        this.priceParamsJson = source["priceParamsJson"];
 	        this.notes = source["notes"];
@@ -1837,6 +2439,98 @@ export namespace vault {
 	        this.useAccountBalance = source["useAccountBalance"];
 	    }
 	}
+	export class SavePortfolioAssetClassRequest {
+	    id?: string;
+	    portfolioId: string;
+	    name: string;
+	    color: string;
+	    assetKind: string;
+	    targetFormula: string;
+	    sortOrder?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SavePortfolioAssetClassRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.portfolioId = source["portfolioId"];
+	        this.name = source["name"];
+	        this.color = source["color"];
+	        this.assetKind = source["assetKind"];
+	        this.targetFormula = source["targetFormula"];
+	        this.sortOrder = source["sortOrder"];
+	    }
+	}
+	export class SavePortfolioEarmarkRequest {
+	    id?: string;
+	    portfolioId: string;
+	    assetClassId: string;
+	    assetCode: string;
+	    accountId?: string;
+	    mode: string;
+	    amountDecimal: string;
+	    currencyCode?: string;
+	    withinClassFormula?: string;
+	    sortOrder?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SavePortfolioEarmarkRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.portfolioId = source["portfolioId"];
+	        this.assetClassId = source["assetClassId"];
+	        this.assetCode = source["assetCode"];
+	        this.accountId = source["accountId"];
+	        this.mode = source["mode"];
+	        this.amountDecimal = source["amountDecimal"];
+	        this.currencyCode = source["currencyCode"];
+	        this.withinClassFormula = source["withinClassFormula"];
+	        this.sortOrder = source["sortOrder"];
+	    }
+	}
+	export class SavePortfolioRequest {
+	    id?: string;
+	    name: string;
+	    baseCurrency: string;
+	    sortOrder?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SavePortfolioRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.baseCurrency = source["baseCurrency"];
+	        this.sortOrder = source["sortOrder"];
+	    }
+	}
+	export class SavePortfolioVariableRequest {
+	    id?: string;
+	    portfolioId: string;
+	    name: string;
+	    valueDecimal: string;
+	    sortOrder?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SavePortfolioVariableRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.portfolioId = source["portfolioId"];
+	        this.name = source["name"];
+	        this.valueDecimal = source["valueDecimal"];
+	        this.sortOrder = source["sortOrder"];
+	    }
+	}
 	export class SaveScheduledTransactionRequest {
 	    id?: string;
 	    budgetId: string;
@@ -1875,7 +2569,9 @@ export namespace vault {
 	    date: string;
 	    amount: number;
 	    quantityScaled?: number;
+	    quantityDecimal?: string;
 	    unitPriceMicros?: number;
+	    unitPriceDecimal?: string;
 	    payeeName: string;
 	    categoryId: string;
 	    memo: string;
@@ -1900,7 +2596,9 @@ export namespace vault {
 	        this.date = source["date"];
 	        this.amount = source["amount"];
 	        this.quantityScaled = source["quantityScaled"];
+	        this.quantityDecimal = source["quantityDecimal"];
 	        this.unitPriceMicros = source["unitPriceMicros"];
+	        this.unitPriceDecimal = source["unitPriceDecimal"];
 	        this.payeeName = source["payeeName"];
 	        this.categoryId = source["categoryId"];
 	        this.memo = source["memo"];
@@ -1969,16 +2667,38 @@ export namespace vault {
 	        this.memo = source["memo"];
 	    }
 	}
+	export class SetPortfolioAccountPrioritiesRequest {
+	    portfolioId: string;
+	    assetClassId: string;
+	    assetCode?: string;
+	    accountIds: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new SetPortfolioAccountPrioritiesRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.portfolioId = source["portfolioId"];
+	        this.assetClassId = source["assetClassId"];
+	        this.assetCode = source["assetCode"];
+	        this.accountIds = source["accountIds"];
+	    }
+	}
+	
 	
 	export class TradeOrConvertRequest {
 	    budgetId: string;
 	    date: string;
 	    fromPositionId: string;
 	    fromQuantityScaled: number;
+	    fromUnitsDecimal?: string;
 	    toPositionId: string;
 	    toQuantityScaled: number;
+	    toUnitsDecimal?: string;
 	    feeMinor?: number;
 	    feeQuantityScaled?: number;
+	    feeDecimal?: string;
 	    feeCategoryId?: string;
 	    categoryId?: string;
 	    cleared?: string;
@@ -1994,10 +2714,13 @@ export namespace vault {
 	        this.date = source["date"];
 	        this.fromPositionId = source["fromPositionId"];
 	        this.fromQuantityScaled = source["fromQuantityScaled"];
+	        this.fromUnitsDecimal = source["fromUnitsDecimal"];
 	        this.toPositionId = source["toPositionId"];
 	        this.toQuantityScaled = source["toQuantityScaled"];
+	        this.toUnitsDecimal = source["toUnitsDecimal"];
 	        this.feeMinor = source["feeMinor"];
 	        this.feeQuantityScaled = source["feeQuantityScaled"];
+	        this.feeDecimal = source["feeDecimal"];
 	        this.feeCategoryId = source["feeCategoryId"];
 	        this.categoryId = source["categoryId"];
 	        this.cleared = source["cleared"];

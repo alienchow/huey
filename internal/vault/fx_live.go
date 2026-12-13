@@ -214,16 +214,16 @@ func (v *Vault) RefreshLiveFXRatesWith(ctx context.Context, client *http.Client,
 		}
 
 		if _, err := tx.Exec(`
-			INSERT OR REPLACE INTO fx_rates (currency_code, rate_to_base, updated_at)
-			VALUES (?, 1.0, ?)
+			INSERT OR REPLACE INTO fx_rates (currency_code, rate_int, rate_scale, updated_at)
+			VALUES (?, '1', 0, ?)
 		`, normBase, now); err != nil {
 			return err
 		}
 
 		today := time.Now().Format("2006-01-02")
 		_, _ = tx.Exec(`
-			INSERT OR REPLACE INTO asset_prices (asset_id, date, price_micros, rate, quote_currency, source, updated_at)
-			SELECT id, ?, 1000000, 1.0, ?, 'live', ?
+			INSERT OR REPLACE INTO asset_prices (asset_id, date, price_int, price_scale, rate_int, rate_scale, quote_currency, source, updated_at)
+			SELECT id, ?, '1000000', 6, '1', 0, ?, 'live', ?
 			FROM assets
 			WHERE kind = 'cash' AND upper(code) = ?
 		`, today, normBase, now, normBase)
@@ -239,18 +239,19 @@ func (v *Vault) RefreshLiveFXRatesWith(ctx context.Context, client *http.Client,
 			if err := ValidateFXRate(rateToBase); err != nil {
 				continue
 			}
+			rInt, rScale := rateToDB(rateToBase)
 			if _, err := tx.Exec(`
-				INSERT OR REPLACE INTO fx_rates (currency_code, rate_to_base, updated_at)
-				VALUES (?, ?, ?)
-			`, cc, rateToBase, now); err != nil {
+				INSERT OR REPLACE INTO fx_rates (currency_code, rate_int, rate_scale, updated_at)
+				VALUES (?, ?, ?, ?)
+			`, cc, rInt, rScale, now); err != nil {
 				return err
 			}
 			_, _ = tx.Exec(`
-				INSERT OR REPLACE INTO asset_prices (asset_id, date, price_micros, rate, quote_currency, source, updated_at)
-				SELECT id, ?, 1000000, ?, ?, 'live', ?
+				INSERT OR REPLACE INTO asset_prices (asset_id, date, price_int, price_scale, rate_int, rate_scale, quote_currency, source, updated_at)
+				SELECT id, ?, '1000000', 6, ?, ?, ?, 'live', ?
 				FROM assets
 				WHERE kind = 'cash' AND upper(code) = ?
-			`, today, rateToBase, normBase, now, cc)
+			`, today, rInt, rScale, normBase, now, cc)
 		}
 		if latestRates, lerr := LoadFXRatesMap(tx, normBase); lerr == nil {
 			if err := resetCanonicalFXFromRates(tx, tx, normBase, latestRates, fetched); err != nil {

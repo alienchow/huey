@@ -2167,6 +2167,193 @@ func dispatchRPC(app *App, method string, args []json.RawMessage) (any, int, err
 		}
 		return nil, http.StatusBadRequest, app.SetCategoryAllocationAssetClass(bid, cid, acid)
 
+	case "ListPortfolios":
+		if len(args) != 0 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 0, len(args))
+		}
+		res, err := app.ListPortfolios()
+		return res, http.StatusBadRequest, err
+
+	case "SavePortfolio":
+		if len(args) != 1 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 1, len(args))
+		}
+		req, err := decodeArg[vault.SavePortfolioRequest](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		res, err := app.SavePortfolio(req)
+		return res, http.StatusBadRequest, err
+
+	case "DeletePortfolio":
+		if len(args) != 1 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 1, len(args))
+		}
+		id, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		return nil, http.StatusBadRequest, app.DeletePortfolio(id)
+
+	case "ListPortfolioVariables":
+		if len(args) != 1 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 1, len(args))
+		}
+		pid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		res, err := app.ListPortfolioVariables(pid)
+		return res, http.StatusBadRequest, err
+
+	case "SavePortfolioVariable":
+		if len(args) != 1 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 1, len(args))
+		}
+		req, err := decodeArg[vault.SavePortfolioVariableRequest](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		res, err := app.SavePortfolioVariable(req)
+		return res, http.StatusBadRequest, err
+
+	case "DeletePortfolioVariable":
+		if len(args) != 2 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 2, len(args))
+		}
+		pid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		id, err := decodeArg[string](args, 1)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		return nil, http.StatusBadRequest, app.DeletePortfolioVariable(pid, id)
+
+	case "ListPortfolioAssetClasses":
+		if len(args) != 1 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 1, len(args))
+		}
+		pid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		res, err := app.ListPortfolioAssetClasses(pid)
+		return res, http.StatusBadRequest, err
+
+	case "SavePortfolioAssetClass":
+		if len(args) != 1 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 1, len(args))
+		}
+		req, err := decodeArg[vault.SavePortfolioAssetClassRequest](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		res, err := app.SavePortfolioAssetClass(req)
+		return res, http.StatusBadRequest, err
+
+	case "DeletePortfolioAssetClass":
+		if len(args) != 2 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 2, len(args))
+		}
+		pid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		id, err := decodeArg[string](args, 1)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		return nil, http.StatusBadRequest, app.DeletePortfolioAssetClass(pid, id)
+
+	case "SavePortfolioEarmark":
+		if len(args) != 1 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 1, len(args))
+		}
+		req, err := decodeArg[vault.SavePortfolioEarmarkRequest](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		res, err := app.SavePortfolioEarmark(req)
+		return res, http.StatusBadRequest, err
+
+	case "DeletePortfolioEarmark":
+		if len(args) != 2 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 2, len(args))
+		}
+		pid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		id, err := decodeArg[string](args, 1)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		return nil, http.StatusBadRequest, app.DeletePortfolioEarmark(pid, id)
+
+	case "ListPortfolioAccountPriorities":
+		if len(args) != 1 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 1, len(args))
+		}
+		pid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		res, err := app.ListPortfolioAccountPriorities(pid)
+		return res, http.StatusBadRequest, err
+
+	case "SetPortfolioAccountPriorities":
+		if len(args) != 1 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 1, len(args))
+		}
+		req, err := decodeArg[vault.SetPortfolioAccountPrioritiesRequest](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		res, err := app.SetPortfolioAccountPriorities(req)
+		return res, http.StatusBadRequest, err
+
+	case "GetAggregatedAssets":
+		if len(args) > 1 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 1, len(args))
+		}
+		baseCur := ""
+		if len(args) == 1 {
+			var err error
+			baseCur, err = decodeArg[string](args, 0)
+			if err != nil {
+				return nil, http.StatusBadRequest, err
+			}
+		}
+		res, err := app.GetAggregatedAssets(baseCur)
+		return res, http.StatusBadRequest, err
+
+	case "EvaluatePortfolio":
+		if len(args) < 1 || len(args) > 2 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 2, len(args))
+		}
+		pid, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		newCash := ""
+		if len(args) == 2 {
+			newCash, err = decodeArg[string](args, 1)
+			if err != nil {
+				return nil, http.StatusBadRequest, err
+			}
+		}
+		res, err := app.EvaluatePortfolio(pid, newCash)
+		return res, http.StatusBadRequest, err
+
+	case "ListAllAccountsGlobal":
+		if len(args) != 0 {
+			return nil, http.StatusBadRequest, errInvalidArgs(method, 0, len(args))
+		}
+		res, err := app.ListAllAccountsGlobal()
+		return res, http.StatusBadRequest, err
+
 	default:
 		return nil, http.StatusNotFound, fmt.Errorf("unknown RPC method %q", method)
 	}

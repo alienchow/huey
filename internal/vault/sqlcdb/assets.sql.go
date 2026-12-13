@@ -61,7 +61,7 @@ func (q *Queries) CountPositionsByAsset(ctx context.Context, arg CountPositionsB
 const countTransactionsByAsset = `-- name: CountTransactionsByAsset :one
 SELECT CAST(COUNT(*) AS INTEGER)
 FROM transactions t
-JOIN positions p ON p.id = t.position_id
+JOIN positions p ON p.id = t.position_id AND t.budget_id = p.budget_id
 WHERE p.budget_id = ? AND p.asset_id = ?
 `
 
@@ -106,47 +106,8 @@ func (q *Queries) FindCashAssetByCode(ctx context.Context, arg FindCashAssetByCo
 	return id, err
 }
 
-const getAssetAggregatesByBudget = `-- name: GetAssetAggregatesByBudget :many
-SELECT p.asset_id,
-       CAST(COUNT(DISTINCT p.id) AS INTEGER) AS pos_count,
-       CAST(COALESCE(SUM(t.quantity_scaled), 0) AS INTEGER) AS qty_scaled
-FROM positions p
-LEFT JOIN transactions t ON t.position_id = p.id
-WHERE p.budget_id = ? AND p.hidden = 0
-GROUP BY p.asset_id
-`
-
-type GetAssetAggregatesByBudgetRow struct {
-	AssetID   string
-	PosCount  int64
-	QtyScaled int64
-}
-
-func (q *Queries) GetAssetAggregatesByBudget(ctx context.Context, budgetID string) ([]GetAssetAggregatesByBudgetRow, error) {
-	rows, err := q.db.QueryContext(ctx, getAssetAggregatesByBudget, budgetID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []GetAssetAggregatesByBudgetRow{}
-	for rows.Next() {
-		var i GetAssetAggregatesByBudgetRow
-		if err := rows.Scan(&i.AssetID, &i.PosCount, &i.QtyScaled); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const getAssetDetailForPosition = `-- name: GetAssetDetailForPosition :one
-SELECT code, name, kind, quote_currency, precision, unit_price_micros, asset_class_id
+SELECT code, name, kind, quote_currency, precision, unit_price_int, unit_price_scale, asset_class_id
 FROM assets WHERE id = ? AND budget_id = ?
 `
 
@@ -156,13 +117,14 @@ type GetAssetDetailForPositionParams struct {
 }
 
 type GetAssetDetailForPositionRow struct {
-	Code            string
-	Name            string
-	Kind            string
-	QuoteCurrency   string
-	Precision       int64
-	UnitPriceMicros int64
-	AssetClassID    string
+	Code           string
+	Name           string
+	Kind           string
+	QuoteCurrency  string
+	Precision      int64
+	UnitPriceInt   string
+	UnitPriceScale int64
+	AssetClassID   string
 }
 
 func (q *Queries) GetAssetDetailForPosition(ctx context.Context, arg GetAssetDetailForPositionParams) (GetAssetDetailForPositionRow, error) {
@@ -174,7 +136,8 @@ func (q *Queries) GetAssetDetailForPosition(ctx context.Context, arg GetAssetDet
 		&i.Kind,
 		&i.QuoteCurrency,
 		&i.Precision,
-		&i.UnitPriceMicros,
+		&i.UnitPriceInt,
+		&i.UnitPriceScale,
 		&i.AssetClassID,
 	)
 	return i, err
@@ -225,9 +188,9 @@ func (q *Queries) GetAssetMutableMeta(ctx context.Context, arg GetAssetMutableMe
 const insertAsset = `-- name: InsertAsset :exec
 INSERT INTO assets (
     id, budget_id, code, name, kind, quote_currency, precision, asset_class_id,
-    ticker, valuation_mode, unit_price_micros, price_plugin_id, price_params_json,
+    ticker, valuation_mode, unit_price_int, unit_price_scale, price_plugin_id, price_params_json,
     price_updated_at, price_error, notes
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)
 `
 
 type InsertAssetParams struct {
@@ -241,7 +204,8 @@ type InsertAssetParams struct {
 	AssetClassID    string
 	Ticker          string
 	ValuationMode   string
-	UnitPriceMicros int64
+	UnitPriceInt    string
+	UnitPriceScale  int64
 	PricePluginID   string
 	PriceParamsJson string
 	PriceUpdatedAt  string
@@ -260,7 +224,8 @@ func (q *Queries) InsertAsset(ctx context.Context, arg InsertAssetParams) error 
 		arg.AssetClassID,
 		arg.Ticker,
 		arg.ValuationMode,
-		arg.UnitPriceMicros,
+		arg.UnitPriceInt,
+		arg.UnitPriceScale,
 		arg.PricePluginID,
 		arg.PriceParamsJson,
 		arg.PriceUpdatedAt,
@@ -269,10 +234,82 @@ func (q *Queries) InsertAsset(ctx context.Context, arg InsertAssetParams) error 
 	return err
 }
 
+const listAssetPositionCountsByBudget = `-- name: ListAssetPositionCountsByBudget :many
+SELECT p.asset_id,
+       CAST(COUNT(DISTINCT p.id) AS INTEGER) AS pos_count
+FROM positions p
+WHERE p.budget_id = ? AND p.hidden = 0
+GROUP BY p.asset_id
+`
+
+type ListAssetPositionCountsByBudgetRow struct {
+	AssetID  string
+	PosCount int64
+}
+
+func (q *Queries) ListAssetPositionCountsByBudget(ctx context.Context, budgetID string) ([]ListAssetPositionCountsByBudgetRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAssetPositionCountsByBudget, budgetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAssetPositionCountsByBudgetRow{}
+	for rows.Next() {
+		var i ListAssetPositionCountsByBudgetRow
+		if err := rows.Scan(&i.AssetID, &i.PosCount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAssetTransactionQuantitiesByBudget = `-- name: ListAssetTransactionQuantitiesByBudget :many
+SELECT p.asset_id, t.quantity_int, t.quantity_scale
+FROM positions p
+JOIN transactions t ON t.budget_id = p.budget_id AND t.position_id = p.id
+WHERE p.budget_id = ? AND p.hidden = 0
+`
+
+type ListAssetTransactionQuantitiesByBudgetRow struct {
+	AssetID       string
+	QuantityInt   string
+	QuantityScale int64
+}
+
+func (q *Queries) ListAssetTransactionQuantitiesByBudget(ctx context.Context, budgetID string) ([]ListAssetTransactionQuantitiesByBudgetRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAssetTransactionQuantitiesByBudget, budgetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAssetTransactionQuantitiesByBudgetRow{}
+	for rows.Next() {
+		var i ListAssetTransactionQuantitiesByBudgetRow
+		if err := rows.Scan(&i.AssetID, &i.QuantityInt, &i.QuantityScale); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAssetsByBudget = `-- name: ListAssetsByBudget :many
 SELECT a.id, a.budget_id, a.code, a.name, a.kind, a.quote_currency, a.precision,
        a.asset_class_id, COALESCE(ac.name, '') AS asset_class_name, a.ticker, a.valuation_mode,
-       a.unit_price_micros, a.price_plugin_id, a.price_params_json,
+       a.unit_price_int, a.unit_price_scale, a.price_plugin_id, a.price_params_json,
        a.price_updated_at, a.price_error, a.notes
 FROM assets a
 LEFT JOIN asset_classes ac ON ac.id = a.asset_class_id
@@ -292,7 +329,8 @@ type ListAssetsByBudgetRow struct {
 	AssetClassName  string
 	Ticker          string
 	ValuationMode   string
-	UnitPriceMicros int64
+	UnitPriceInt    string
+	UnitPriceScale  int64
 	PricePluginID   string
 	PriceParamsJson string
 	PriceUpdatedAt  string
@@ -321,7 +359,8 @@ func (q *Queries) ListAssetsByBudget(ctx context.Context, budgetID string) ([]Li
 			&i.AssetClassName,
 			&i.Ticker,
 			&i.ValuationMode,
-			&i.UnitPriceMicros,
+			&i.UnitPriceInt,
+			&i.UnitPriceScale,
 			&i.PricePluginID,
 			&i.PriceParamsJson,
 			&i.PriceUpdatedAt,
@@ -360,7 +399,7 @@ func (q *Queries) PriceFetcherExistsInBudget(ctx context.Context, arg PriceFetch
 const updateAsset = `-- name: UpdateAsset :execresult
 UPDATE assets
 SET code = ?, name = ?, kind = ?, quote_currency = ?, precision = ?, asset_class_id = ?,
-    ticker = ?, valuation_mode = ?, unit_price_micros = ?, price_plugin_id = ?,
+    ticker = ?, valuation_mode = ?, unit_price_int = ?, unit_price_scale = ?, price_plugin_id = ?,
     price_params_json = ?, price_updated_at = ?, price_error = '', notes = ?
 WHERE id = ? AND budget_id = ?
 `
@@ -374,7 +413,8 @@ type UpdateAssetParams struct {
 	AssetClassID    string
 	Ticker          string
 	ValuationMode   string
-	UnitPriceMicros int64
+	UnitPriceInt    string
+	UnitPriceScale  int64
 	PricePluginID   string
 	PriceParamsJson string
 	PriceUpdatedAt  string
@@ -393,7 +433,8 @@ func (q *Queries) UpdateAsset(ctx context.Context, arg UpdateAssetParams) (sql.R
 		arg.AssetClassID,
 		arg.Ticker,
 		arg.ValuationMode,
-		arg.UnitPriceMicros,
+		arg.UnitPriceInt,
+		arg.UnitPriceScale,
 		arg.PricePluginID,
 		arg.PriceParamsJson,
 		arg.PriceUpdatedAt,
@@ -404,16 +445,22 @@ func (q *Queries) UpdateAsset(ctx context.Context, arg UpdateAssetParams) (sql.R
 }
 
 const updateAssetLivePrice = `-- name: UpdateAssetLivePrice :exec
-UPDATE assets SET unit_price_micros = ?, price_updated_at = ?, price_error = '' WHERE id = ?
+UPDATE assets SET unit_price_int = ?, unit_price_scale = ?, price_updated_at = ?, price_error = '' WHERE id = ?
 `
 
 type UpdateAssetLivePriceParams struct {
-	UnitPriceMicros int64
-	PriceUpdatedAt  string
-	ID              string
+	UnitPriceInt   string
+	UnitPriceScale int64
+	PriceUpdatedAt string
+	ID             string
 }
 
 func (q *Queries) UpdateAssetLivePrice(ctx context.Context, arg UpdateAssetLivePriceParams) error {
-	_, err := q.db.ExecContext(ctx, updateAssetLivePrice, arg.UnitPriceMicros, arg.PriceUpdatedAt, arg.ID)
+	_, err := q.db.ExecContext(ctx, updateAssetLivePrice,
+		arg.UnitPriceInt,
+		arg.UnitPriceScale,
+		arg.PriceUpdatedAt,
+		arg.ID,
+	)
 	return err
 }

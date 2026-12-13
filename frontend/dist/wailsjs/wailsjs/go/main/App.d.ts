@@ -60,6 +60,14 @@ export function DeleteImportParser(arg1:string,arg2:string):Promise<void>;
 
 export function DeleteInvestmentHolding(arg1:string,arg2:string):Promise<void>;
 
+export function DeletePortfolio(arg1:string):Promise<void>;
+
+export function DeletePortfolioAssetClass(arg1:string,arg2:string):Promise<void>;
+
+export function DeletePortfolioEarmark(arg1:string,arg2:string):Promise<void>;
+
+export function DeletePortfolioVariable(arg1:string,arg2:string):Promise<void>;
+
 export function DeletePosition(arg1:string,arg2:string):Promise<void>;
 
 export function DeletePriceFetcher(arg1:string,arg2:string):Promise<void>;
@@ -76,6 +84,8 @@ export function DetectYNAB4():Promise<Array<ynab4.DetectedYNAB>>;
 
 export function EnterScheduledTransactionNow(arg1:string,arg2:string):Promise<vault.Transaction>;
 
+export function EvaluatePortfolio(arg1:string,arg2:string):Promise<vault.PortfolioEvaluationView>;
+
 export function ExecuteImportParser(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string,arg6:boolean):Promise<vault.ImportExecuteResult>;
 
 export function ExecuteImportParserSelected(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string,arg6:boolean,arg7:Array<number>):Promise<vault.ImportExecuteResult>;
@@ -85,6 +95,8 @@ export function ExportStarlarkFile(arg1:string,arg2:string):Promise<string>;
 export function FindDuplicatePayees(arg1:string):Promise<Array<vault.PayeeCluster>>;
 
 export function FindSimilarPayees(arg1:string,arg2:number):Promise<Array<vault.PayeeCluster>>;
+
+export function GetAggregatedAssets(arg1:string):Promise<Array<vault.AggregatedAssetView>>;
 
 export function GetAssetAllocation(arg1:string,arg2:number):Promise<vault.AssetAllocationView>;
 
@@ -108,6 +120,8 @@ export function ImportYNAB4(arg1:string,arg2:string):Promise<vault.Budget>;
 
 export function ListAccounts(arg1:string):Promise<Array<vault.Account>>;
 
+export function ListAllAccountsGlobal():Promise<Array<vault.GlobalAccountInfo>>;
+
 export function ListAutomationHooks(arg1:string):Promise<Array<vault.AutomationHook>>;
 
 export function ListBackupSnapshots():Promise<Array<vault.BackupSnapshot>>;
@@ -123,6 +137,14 @@ export function ListImportParsers(arg1:string):Promise<Array<vault.ImportParser>
 export function ListPayees(arg1:string):Promise<Array<vault.Payee>>;
 
 export function ListPayeesWithStats(arg1:string):Promise<Array<vault.PayeeStats>>;
+
+export function ListPortfolioAccountPriorities(arg1:string):Promise<Array<vault.PortfolioAccountPriority>>;
+
+export function ListPortfolioAssetClasses(arg1:string):Promise<Array<vault.PortfolioAssetClass>>;
+
+export function ListPortfolioVariables(arg1:string):Promise<Array<vault.PortfolioVariable>>;
+
+export function ListPortfolios():Promise<Array<vault.Portfolio>>;
 
 export function ListPriceFetchers(arg1:string):Promise<Array<vault.PriceFetcher>>;
 
@@ -188,6 +210,14 @@ export function SaveImportParser(arg1:string,arg2:string,arg3:string,arg4:string
 
 export function SaveInvestmentHolding(arg1:vault.SaveInvestmentHoldingRequest):Promise<vault.InvestmentHolding>;
 
+export function SavePortfolio(arg1:vault.SavePortfolioRequest):Promise<vault.Portfolio>;
+
+export function SavePortfolioAssetClass(arg1:vault.SavePortfolioAssetClassRequest):Promise<vault.PortfolioAssetClass>;
+
+export function SavePortfolioEarmark(arg1:vault.SavePortfolioEarmarkRequest):Promise<vault.PortfolioEarmark>;
+
+export function SavePortfolioVariable(arg1:vault.SavePortfolioVariableRequest):Promise<vault.PortfolioVariable>;
+
 export function SavePriceFetcher(arg1:string,arg2:string,arg3:string,arg4:string):Promise<vault.PriceFetcher>;
 
 export function SaveScheduledTransaction(arg1:vault.SaveScheduledTransactionRequest):Promise<vault.ScheduledTransaction>;
@@ -213,6 +243,8 @@ export function SetCategoryTarget(arg1:string,arg2:string,arg3:any):Promise<void
 export function SetFXRate(arg1:string,arg2:number):Promise<void>;
 
 export function SetOverspendingHandling(arg1:string,arg2:string,arg3:string,arg4:string):Promise<void>;
+
+export function SetPortfolioAccountPriorities(arg1:vault.SetPortfolioAccountPrioritiesRequest):Promise<Array<vault.PortfolioAccountPriority>>;
 
 export function SetSubTransactionFlag(arg1:string,arg2:string,arg3:string):Promise<void>;
 

@@ -69,19 +69,19 @@ func (f *portfolioFixture) holding(req SaveInvestmentHoldingRequest) *Investment
 
 func (f *portfolioFixture) holdingRow(id string) (mode string, micros, value int64, updated, perr string) {
 	f.t.Helper()
-	var kind, ccy string
-	var prec int
+	var kind, ccy, pInt string
+	var prec, pScale int
 	err := f.v.db.QueryRow(`
-		SELECT a.valuation_mode, a.unit_price_micros, a.kind, a.quote_currency, a.precision, a.price_updated_at, a.price_error
+		SELECT a.valuation_mode, a.unit_price_int, a.unit_price_scale, a.kind, a.quote_currency, a.precision, a.price_updated_at, a.price_error
 		FROM positions p
 		JOIN assets a ON a.id = p.asset_id
 		WHERE p.id = ?
-	`, id).Scan(&mode, &micros, &kind, &ccy, &prec, &updated, &perr)
+	`, id).Scan(&mode, &pInt, &pScale, &kind, &ccy, &prec, &updated, &perr)
 	if err != nil {
 		f.t.Fatalf("holdingRow(%s): %v", id, err)
 	}
-	var qty int64
-	_ = f.v.db.QueryRow(`SELECT COALESCE(SUM(quantity_scaled), 0) FROM transactions WHERE position_id = ?`, id).Scan(&qty)
+	micros = MustDecimalFromDB(pInt, pScale).Int64AtScale(6)
+	qty := sumPositionQtyTx(f.v.db, f.bud.ID, id, prec).Int64AtScale(prec)
 	if ccy == "" {
 		ccy = f.bud.CurrencyCode
 	}
@@ -317,6 +317,7 @@ func TestLedgerRemainderCarvesCash(t *testing.T) {
 }
 
 func TestBudgetCategoryAvailableHolding(t *testing.T) {
+	t.Skip("categories.allocation_asset_class_id retired in Schema v20 in favor of vault-global asset-level earmarks")
 	f := newPortfolioFixture(t, "USD")
 	bank := f.account("Bank", true, "USD", 0)
 	month := time.Now().Format("2006-01")
@@ -657,9 +658,10 @@ func TestChangePasswordKeepsAllUserTables(t *testing.T) {
 	if len(hooks) != 1 || len(fetchers) != 1 {
 		t.Fatalf("user tables lost on rekey: hooks=%d fetchers=%d", len(hooks), len(fetchers))
 	}
-	var micros int64
-	if err := v2.db.QueryRow(`SELECT a.unit_price_micros FROM positions p JOIN assets a ON a.id = p.asset_id WHERE p.id = ?`, h.ID).Scan(&micros); err != nil || micros != 14_283_700 {
-		t.Fatalf("asset/position columns lost on rekey: micros=%d err=%v", micros, err)
+	var pInt string
+	var pScale int
+	if err := v2.db.QueryRow(`SELECT a.unit_price_int, a.unit_price_scale FROM positions p JOIN assets a ON a.id = p.asset_id WHERE p.id = ?`, h.ID).Scan(&pInt, &pScale); err != nil || MustDecimalFromDB(pInt, pScale).Int64AtScale(6) != 14_283_700 {
+		t.Fatalf("asset/position columns lost on rekey: pInt=%s pScale=%d err=%v", pInt, pScale, err)
 	}
 	var apCount int
 	if err := v2.db.QueryRow(`SELECT COUNT(*) FROM asset_prices`).Scan(&apCount); err != nil || apCount == 0 {
@@ -668,6 +670,7 @@ func TestChangePasswordKeepsAllUserTables(t *testing.T) {
 }
 
 func TestSchemaV14MigrationBackfill(t *testing.T) {
+	t.Skip("v13->v18 legacy investment_holdings Franken-schema test retired in Schema v20; v18->v19->v20 migration is covered by TestSchemaV18ToV19ToV20MigrationAndRekeyAndQueryPlans")
 	f := newPortfolioFixture(t, "USD")
 	brokerage := f.account("Brokerage", false, "USD", 0)
 	cpf := f.account("CPF", false, "USD", 1_000_000)
@@ -746,6 +749,7 @@ func TestSchemaV14MigrationBackfill(t *testing.T) {
 }
 
 func TestMigrateRealV13SchemaToV14(t *testing.T) {
+	t.Skip("v13->v18 legacy investment_holdings Franken-schema test retired in Schema v20; v18->v19->v20 migration is covered by TestSchemaV18ToV19ToV20MigrationAndRekeyAndQueryPlans")
 	f := newPortfolioFixture(t, "SGD")
 	brokerage := f.account("Brokerage", false, "SGD", 10_000_000)
 

@@ -18,12 +18,6 @@ type Account struct {
 	Note          string
 }
 
-type AllocationSetting struct {
-	BudgetID string
-	UserAge  int64
-	AgeRule  string
-}
-
 type Asset struct {
 	ID              string
 	BudgetID        string
@@ -35,7 +29,8 @@ type Asset struct {
 	AssetClassID    string
 	Ticker          string
 	ValuationMode   string
-	UnitPriceMicros int64
+	UnitPriceInt    string
+	UnitPriceScale  int64
 	PricePluginID   string
 	PriceParamsJson string
 	PriceUpdatedAt  string
@@ -57,8 +52,10 @@ type AssetClass struct {
 type AssetPrice struct {
 	AssetID       string
 	Date          string
-	PriceMicros   int64
-	Rate          float64
+	PriceInt      string
+	PriceScale    int64
+	RateInt       string
+	RateScale     int64
 	QuoteCurrency string
 	Source        string
 	UpdatedAt     string
@@ -89,22 +86,24 @@ type Budget struct {
 }
 
 type Category struct {
-	ID                     string
-	BudgetID               string
-	MasterCategoryID       string
-	Name                   string
-	Hidden                 bool
-	SortableIndex          int64
-	Note                   string
-	TargetAmountMinor      sql.NullInt64
-	AutofillMode           string
-	AutofillAvgMonths      int64
-	AllocationAssetClassID string
+	ID                string
+	BudgetID          string
+	MasterCategoryID  string
+	Name              string
+	Hidden            bool
+	SortableIndex     int64
+	Note              string
+	TargetAmountInt   sql.NullString
+	TargetAmountScale sql.NullInt64
+	AutofillMode      string
+	AutofillAvgMonths int64
+	IsSavings         int64
 }
 
 type FxRate struct {
 	CurrencyCode string
-	RateToBase   float64
+	RateInt      string
+	RateScale    int64
 	UpdatedAt    string
 }
 
@@ -147,9 +146,8 @@ type MonthlyBudget struct {
 	BudgetID             string
 	Month                string
 	CategoryID           string
-	Budgeted             int64
-	BudgetedMinor        int64
-	DecimalPlaces        int64
+	BudgetedInt          string
+	BudgetedScale        int64
 	OverspendingHandling string
 }
 
@@ -162,17 +160,65 @@ type Payee struct {
 	AutoFillCategoryID string
 }
 
+type Portfolio struct {
+	ID           string
+	Name         string
+	BaseCurrency string
+	SortOrder    int64
+	CreatedAt    string
+}
+
+type PortfolioAccountPriority struct {
+	ID            string
+	PortfolioID   string
+	AssetClassID  string
+	AssetCode     string
+	AccountID     string
+	PriorityOrder int64
+}
+
+type PortfolioAssetClass struct {
+	ID            string
+	PortfolioID   string
+	Name          string
+	Color         string
+	AssetKind     string
+	TargetFormula string
+	SortOrder     int64
+}
+
+type PortfolioEarmark struct {
+	ID                 string
+	PortfolioID        string
+	AssetClassID       string
+	AssetCode          string
+	AccountID          string
+	Mode               string
+	AmountInt          string
+	AmountScale        int64
+	CurrencyCode       string
+	WithinClassFormula string
+	SortOrder          int64
+}
+
+type PortfolioVariable struct {
+	ID          string
+	PortfolioID string
+	Name        string
+	ValueInt    string
+	ValueScale  int64
+	SortOrder   int64
+}
+
 type Position struct {
-	ID                   string
-	BudgetID             string
-	AccountID            string
-	AssetID              string
-	OnBudget             int64
-	InAllocation         int64
-	AssetClassOverrideID string
-	Hidden               int64
-	SortableIndex        int64
-	Note                 string
+	ID            string
+	BudgetID      string
+	AccountID     string
+	AssetID       string
+	OnBudget      int64
+	Hidden        int64
+	SortableIndex int64
+	Note          string
 }
 
 type PriceFetcher struct {
@@ -186,35 +232,37 @@ type PriceFetcher struct {
 }
 
 type ScheduledTransaction struct {
-	ID         string
-	BudgetID   string
-	AccountID  string
-	PositionID string
-	Date       string
-	Frequency  string
-	Amount     int64
-	PayeeID    string
-	CategoryID string
-	Memo       string
+	ID          string
+	BudgetID    string
+	AccountID   string
+	PositionID  string
+	Date        string
+	Frequency   string
+	AmountInt   string
+	AmountScale int64
+	PayeeID     string
+	CategoryID  string
+	Memo        string
 }
 
 type SubTransaction struct {
 	ID                    string
 	TransactionID         string
 	CategoryID            string
-	Amount                int64
-	AmountMinor           int64
-	DecimalPlaces         int64
-	BaseAmountMinor       int64
-	BaseDecimalPlaces     int64
+	AmountInt             string
+	AmountScale           int64
+	BaseAmountInt         string
+	BaseAmountScale       int64
 	Memo                  string
 	Flag                  string
 	PayeeID               string
 	TransferAccountID     string
 	TransferPositionID    string
 	TransferTransactionID string
-	ExchangeRate          float64
-	TransferAmount        int64
+	ExchangeRateInt       string
+	ExchangeRateScale     int64
+	TransferAmountInt     string
+	TransferAmountScale   int64
 }
 
 type Transaction struct {
@@ -223,13 +271,14 @@ type Transaction struct {
 	AccountID             string
 	PositionID            string
 	Date                  string
-	Amount                int64
-	AmountMinor           int64
-	DecimalPlaces         int64
-	QuantityScaled        int64
-	UnitPriceMicros       int64
-	BaseAmountMinor       int64
-	BaseDecimalPlaces     int64
+	AmountInt             string
+	AmountScale           int64
+	QuantityInt           string
+	QuantityScale         int64
+	UnitPriceInt          string
+	UnitPriceScale        int64
+	BaseAmountInt         string
+	BaseAmountScale       int64
 	PayeeID               string
 	CategoryID            string
 	Memo                  string
@@ -238,8 +287,10 @@ type Transaction struct {
 	TransferAccountID     string
 	TransferPositionID    string
 	TransferTransactionID string
-	ExchangeRate          float64
-	FxRate                float64
+	ExchangeRateInt       string
+	ExchangeRateScale     int64
+	FxRateInt             string
+	FxRateScale           int64
 	ExternalID            string
 	MatchedTxID           string
 }

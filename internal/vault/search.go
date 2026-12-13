@@ -377,26 +377,26 @@ func parseTransactionSearch(raw string) parsedTxSearch {
 				out.bareTerms = append(out.bareTerms, tok.key+":"+tok.val)
 			}
 		case "outflow":
-			if sqlExpr, args, ok := buildAmountFilterSQL("(-t.amount)", "t.amount < 0", tok.val); ok {
+			if sqlExpr, args, ok := buildAmountFilterSQL("(-("+txAmountMilliSQLExpr+"))", "("+txAmountMilliSQLExpr+") < 0", tok.val); ok {
 				addClause(tok.negated, sqlExpr, args...)
 			} else {
 				out.bareTerms = append(out.bareTerms, tok.key+":"+tok.val)
 			}
 		case "inflow":
-			if sqlExpr, args, ok := buildAmountFilterSQL("t.amount", "t.amount > 0", tok.val); ok {
+			if sqlExpr, args, ok := buildAmountFilterSQL("("+txAmountMilliSQLExpr+")", "("+txAmountMilliSQLExpr+") > 0", tok.val); ok {
 				addClause(tok.negated, sqlExpr, args...)
 			} else {
 				out.bareTerms = append(out.bareTerms, tok.key+":"+tok.val)
 			}
 		case "amount":
-			// If explicitly negative (e.g. amount:-50), match signed t.amount; otherwise match magnitude ABS(t.amount).
+			// If explicitly negative (e.g. amount:-50), match signed amount; otherwise match magnitude ABS(amount).
 			if strings.HasPrefix(tok.val, "-") && !strings.Contains(tok.val, "..") {
-				if sqlExpr, args, ok := buildAmountFilterSQL("t.amount", "", tok.val); ok {
+				if sqlExpr, args, ok := buildAmountFilterSQL("("+txAmountMilliSQLExpr+")", "", tok.val); ok {
 					addClause(tok.negated, sqlExpr, args...)
 				} else {
 					out.bareTerms = append(out.bareTerms, tok.key+":"+tok.val)
 				}
-			} else if sqlExpr, args, ok := buildAmountFilterSQL("ABS(t.amount)", "", tok.val); ok {
+			} else if sqlExpr, args, ok := buildAmountFilterSQL("ABS("+txAmountMilliSQLExpr+")", "", tok.val); ok {
 				addClause(tok.negated, sqlExpr, args...)
 			} else {
 				out.bareTerms = append(out.bareTerms, tok.key+":"+tok.val)
@@ -405,6 +405,8 @@ func parseTransactionSearch(raw string) parsedTxSearch {
 	}
 	return out
 }
+
+const txAmountMilliSQLExpr = `CAST(t.amount_int AS REAL) * CASE t.amount_scale WHEN 0 THEN 1000.0 WHEN 1 THEN 100.0 WHEN 2 THEN 10.0 WHEN 3 THEN 1.0 WHEN 4 THEN 0.1 WHEN 5 THEN 0.01 WHEN 6 THEN 0.001 WHEN 7 THEN 0.0001 WHEN 8 THEN 0.00001 WHEN 9 THEN 1e-6 WHEN 10 THEN 1e-7 WHEN 11 THEN 1e-8 WHEN 12 THEN 1e-9 WHEN 13 THEN 1e-10 WHEN 14 THEN 1e-11 WHEN 15 THEN 1e-12 WHEN 16 THEN 1e-13 WHEN 17 THEN 1e-14 WHEN 18 THEN 1e-15 WHEN 19 THEN 1e-16 WHEN 20 THEN 1e-17 WHEN 21 THEN 1e-18 WHEN 22 THEN 1e-19 WHEN 23 THEN 1e-20 WHEN 24 THEN 1e-21 ELSE 0.0 END`
 
 func bareTermSQLClause(term string) (string, []any) {
 	like := escapeLikePattern(term)
@@ -415,7 +417,7 @@ func bareTermSQLClause(term string) (string, []any) {
 		OR lower(COALESCE(mc.name, '')) LIKE ? ESCAPE '\'
 		OR lower(a.name) LIKE ? ESCAPE '\'
 		OR t.date LIKE ? ESCAPE '\'
-		OR printf('%.2f', abs(t.amount) / 1000.0) LIKE ? ESCAPE '\'
+		OR printf('%.2f', abs(` + txAmountMilliSQLExpr + `) / 1000.0) LIKE ? ESCAPE '\'
 		OR EXISTS (
 			SELECT 1 FROM sub_transactions st
 			LEFT JOIN categories sc ON sc.id = st.category_id

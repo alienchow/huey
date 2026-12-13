@@ -236,23 +236,23 @@ func (v *Vault) BulkUpdateTransactions(budgetID string, txIDs []string, patch Bu
 
 	updated := 0
 	for _, txID := range ids {
-		var curAccID, transferAccID, transferTxID, curCatID, curAssetKind string
-		var curAmtMilli, curAmtMinor int64
+		var curAccID, transferAccID, transferTxID, curCatID, curAssetKind, curAmtInt string
 		var curDP int
 		err := tx.QueryRow(`
 			SELECT t.account_id, t.transfer_account_id, t.transfer_transaction_id, t.category_id,
-			       t.amount, t.amount_minor, t.decimal_places, COALESCE(ast.kind, 'cash')
+			       t.amount_int, t.amount_scale, COALESCE(ast.kind, 'cash')
 			FROM transactions t
 			LEFT JOIN positions p ON p.id = t.position_id
 			LEFT JOIN assets ast ON ast.id = p.asset_id
 			WHERE t.id = ? AND t.budget_id = ?
-		`, txID, budgetID).Scan(&curAccID, &transferAccID, &transferTxID, &curCatID, &curAmtMilli, &curAmtMinor, &curDP, &curAssetKind)
+		`, txID, budgetID).Scan(&curAccID, &transferAccID, &transferTxID, &curCatID, &curAmtInt, &curDP, &curAssetKind)
 		if err == sql.ErrNoRows {
 			continue
 		}
 		if err != nil {
 			return 0, err
 		}
+		curAmtMinor := MustDecimalFromDB(curAmtInt, curDP).Int64AtScale(curDP)
 
 		isTransfer := transferAccID != ""
 		isSplit := curCatID == CatSplit
@@ -281,17 +281,19 @@ func (v *Vault) BulkUpdateTransactions(budgetID string, txIDs []string, patch Bu
 		}
 		if movingAccount {
 			newAmtMinor := curAmtMinor
-			newAmtMilli := curAmtMilli
 			if curDP != targetDP {
 				newAmtMinor = ConvertMinorWithRate(curAmtMinor, curDP, 1.0, targetDP)
-				newAmtMilli = MinorToMilli(newAmtMinor, targetDP)
 			}
 			newBaseMinor := ConvertMinorWithRate(newAmtMinor, targetDP, targetFX, baseDP)
+			tFXInt, tFXScale := rateToDB(targetFX)
+			amtStr := DecimalFromInt64(newAmtMinor, targetDP).IntString()
+			baseStr := DecimalFromInt64(newBaseMinor, baseDP).IntString()
 			setCols = append(setCols,
-				"account_id = ?", "position_id = ?", "amount = ?", "amount_minor = ?", "decimal_places = ?",
-				"quantity_scaled = ?", "base_amount_minor = ?", "base_decimal_places = ?", "fx_rate = ?", "matched_tx_id = ''",
+				"account_id = ?", "position_id = ?", "amount_int = ?", "amount_scale = ?",
+				"quantity_int = ?", "quantity_scale = ?", "base_amount_int = ?", "base_amount_scale = ?",
+				"fx_rate_int = ?", "fx_rate_scale = ?", "matched_tx_id = ''",
 			)
-			args = append(args, targetAccID, targetPosID, newAmtMilli, newAmtMinor, targetDP, newAmtMinor, newBaseMinor, baseDP, targetFX)
+			args = append(args, targetAccID, targetPosID, amtStr, targetDP, amtStr, targetDP, baseStr, baseDP, tFXInt, tFXScale)
 			if targetOnBudgetInt == 0 && !isSplit {
 				setCols = append(setCols, "category_id = ''")
 			}
@@ -324,7 +326,7 @@ func (v *Vault) BulkUpdateTransactions(budgetID string, txIDs []string, patch Bu
 					amtMinor int64
 					dp       int
 				}
-				sRows, err := tx.Query(`SELECT id, amount_minor, decimal_places FROM sub_transactions WHERE transaction_id = ? ORDER BY id ASC`, txID)
+				sRows, err := tx.Query(`SELECT id, amount_int, amount_scale FROM sub_transactions WHERE transaction_id = ? ORDER BY id ASC`, txID)
 				if err != nil {
 					return 0, err
 				}
@@ -332,10 +334,12 @@ func (v *Vault) BulkUpdateTransactions(budgetID string, txIDs []string, patch Bu
 				var subs []subRow
 				for sRows.Next() {
 					var sr subRow
-					if err := sRows.Scan(&sr.id, &sr.amtMinor, &sr.dp); err != nil {
+					var amInt string
+					if err := sRows.Scan(&sr.id, &amInt, &sr.dp); err != nil {
 						sRows.Close()
 						return 0, err
 					}
+					sr.amtMinor = MustDecimalFromDB(amInt, sr.dp).Int64AtScale(sr.dp)
 					subs = append(subs, sr)
 				}
 				if err := sRows.Err(); err != nil {
@@ -358,21 +362,22 @@ func (v *Vault) BulkUpdateTransactions(budgetID string, txIDs []string, patch Bu
 					}
 					subBaseMinors := ConvertSplitMinorWithRate(newParentMinor, subNativeMinors, targetDP, targetFX, baseDP)
 					for i, sr := range subs {
-						subMilli := MinorToMilli(subNativeMinors[i], targetDP)
+						sAmtStr := DecimalFromInt64(subNativeMinors[i], targetDP).IntString()
+						sBaseStr := DecimalFromInt64(subBaseMinors[i], baseDP).IntString()
 						if targetOnBudgetInt == 0 {
 							if _, err := tx.Exec(`
 								UPDATE sub_transactions
-								SET category_id = '', amount = ?, amount_minor = ?, decimal_places = ?, base_amount_minor = ?, base_decimal_places = ?
+								SET category_id = '', amount_int = ?, amount_scale = ?, base_amount_int = ?, base_amount_scale = ?
 								WHERE id = ?
-							`, subMilli, subNativeMinors[i], targetDP, subBaseMinors[i], baseDP, sr.id); err != nil {
+							`, sAmtStr, targetDP, sBaseStr, baseDP, sr.id); err != nil {
 								return 0, err
 							}
 						} else {
 							if _, err := tx.Exec(`
 								UPDATE sub_transactions
-								SET amount = ?, amount_minor = ?, decimal_places = ?, base_amount_minor = ?, base_decimal_places = ?
+								SET amount_int = ?, amount_scale = ?, base_amount_int = ?, base_amount_scale = ?
 								WHERE id = ?
-							`, subMilli, subNativeMinors[i], targetDP, subBaseMinors[i], baseDP, sr.id); err != nil {
+							`, sAmtStr, targetDP, sBaseStr, baseDP, sr.id); err != nil {
 								return 0, err
 							}
 						}

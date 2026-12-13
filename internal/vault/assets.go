@@ -42,6 +42,18 @@ func assetScaleFactor(precision int) float64 {
 	return math.Pow10(precision)
 }
 
+// positionMarketValueQuoteMinorDec computes a position's market value in its asset's quote_currency minor units
+// using arbitrary-precision Decimal arithmetic (safe for 18-24 decimal crypto without int64 overflow).
+func positionMarketValueQuoteMinorDec(kind string, qty Decimal, unitPrice Decimal, quoteDP int) int64 {
+	if !isUnitPricedKind(kind) {
+		return qty.Int64AtScale(quoteDP)
+	}
+	if qty.IsZero() || unitPrice.IsZero() {
+		return 0
+	}
+	return qty.Mul(unitPrice).Int64AtScale(quoteDP)
+}
+
 // positionMarketValueQuoteMinor computes a position's market value in its asset's quote_currency minor units.
 func positionMarketValueQuoteMinor(kind string, qtyScaled int64, precision int, priceMicros int64, quoteDP int) int64 {
 	if !isUnitPricedKind(kind) {
@@ -90,23 +102,35 @@ func (v *Vault) GetAssets(budgetID string) ([]Asset, error) {
 		baseCurrency = "USD"
 	}
 	baseDP := CurrencyDecimalPlaces(baseCurrency)
-	fxRates, err := LoadFXRatesMap(v.db, baseCurrency)
+	fxRatesDec, err := LoadFXRatesDecimalMap(v.db, baseCurrency)
 	if err != nil {
 		return nil, err
 	}
 
-	// Pre-aggregate quantity_scaled and position counts per asset_id via sqlc.
+	// Pre-aggregate quantity and position counts per asset_id in exact Decimal arithmetic.
 	type assetAgg struct {
-		qtyScaled int64
-		posCount  int
+		qty      Decimal
+		posCount int
 	}
-	aggMap := make(map[string]assetAgg)
-	aggRows, err := q.GetAssetAggregatesByBudget(ctx, budgetID)
+	aggMap := make(map[string]*assetAgg)
+	cntRows, err := q.ListAssetPositionCountsByBudget(ctx, budgetID)
 	if err != nil {
 		return nil, err
 	}
-	for _, ar := range aggRows {
-		aggMap[ar.AssetID] = assetAgg{qtyScaled: ar.QtyScaled, posCount: int(ar.PosCount)}
+	for _, cr := range cntRows {
+		aggMap[cr.AssetID] = &assetAgg{posCount: int(cr.PosCount)}
+	}
+	txQtyRows, err := q.ListAssetTransactionQuantitiesByBudget(ctx, budgetID)
+	if err != nil {
+		return nil, err
+	}
+	for _, tr := range txQtyRows {
+		agg := aggMap[tr.AssetID]
+		if agg == nil {
+			agg = &assetAgg{}
+			aggMap[tr.AssetID] = agg
+		}
+		agg.qty = agg.qty.Add(MustDecimalFromDB(tr.QuantityInt, int(tr.QuantityScale)))
 	}
 
 	rows, err := q.ListAssetsByBudget(ctx, budgetID)
@@ -116,37 +140,46 @@ func (v *Vault) GetAssets(budgetID string) ([]Asset, error) {
 
 	out := make([]Asset, 0, len(rows))
 	for _, r := range rows {
+		unitPriceDec := MustDecimalFromDB(r.UnitPriceInt, int(r.UnitPriceScale))
 		a := Asset{
-			ID:              r.ID,
-			BudgetID:        r.BudgetID,
-			Code:            r.Code,
-			Name:            r.Name,
-			Kind:            r.Kind,
-			QuoteCurrency:   r.QuoteCurrency,
-			Precision:       int(r.Precision),
-			AssetClassID:    r.AssetClassID,
-			AssetClassName:  fmt.Sprint(r.AssetClassName),
-			Ticker:          r.Ticker,
-			ValuationMode:   r.ValuationMode,
-			UnitPriceMicros: r.UnitPriceMicros,
-			PricePluginID:   r.PricePluginID,
-			PriceParamsJSON: r.PriceParamsJson,
-			PriceUpdatedAt:  r.PriceUpdatedAt,
-			PriceError:      r.PriceError,
-			Notes:           r.Notes,
+			ID:               r.ID,
+			BudgetID:         r.BudgetID,
+			Code:             r.Code,
+			Name:             r.Name,
+			Kind:             r.Kind,
+			QuoteCurrency:    r.QuoteCurrency,
+			Precision:        int(r.Precision),
+			AssetClassID:     r.AssetClassID,
+			AssetClassName:   fmt.Sprint(r.AssetClassName),
+			Ticker:           r.Ticker,
+			ValuationMode:    r.ValuationMode,
+			UnitPriceMicros:  unitPriceDec.Int64AtScale(6),
+			UnitPriceDecimal: unitPriceDec.TrimString(),
+			PricePluginID:    r.PricePluginID,
+			PriceParamsJSON:  r.PriceParamsJson,
+			PriceUpdatedAt:   r.PriceUpdatedAt,
+			PriceError:       r.PriceError,
+			Notes:            r.Notes,
 		}
 		if agg, ok := aggMap[a.ID]; ok {
-			a.TotalQuantityScaled = agg.qtyScaled
-			a.TotalUnits = float64(agg.qtyScaled) / assetScaleFactor(a.Precision)
+			qtyDec := agg.qty.Rescale(a.Precision)
+			a.TotalQuantityScaled = qtyDec.Int64AtScale(a.Precision)
+			a.TotalUnits = qtyDec.Float64()
+			a.TotalUnitsDecimal = qtyDec.TrimString()
 			a.PositionCount = agg.posCount
 			quoteCur := a.QuoteCurrency
 			if quoteCur == "" {
 				quoteCur = baseCurrency
 			}
 			quoteDP := CurrencyDecimalPlaces(quoteCur)
-			quoteMinor := positionMarketValueQuoteMinor(a.Kind, agg.qtyScaled, a.Precision, a.UnitPriceMicros, quoteDP)
-			fx := liveRateForCurrency(fxRates, quoteCur, baseCurrency)
-			a.TotalMarketBaseMinor = ConvertMinorWithRate(quoteMinor, quoteDP, fx, baseDP)
+			var quoteValDec Decimal
+			if a.Kind == AssetKindCash {
+				quoteValDec = qtyDec.Rescale(quoteDP)
+			} else {
+				quoteValDec = qtyDec.Mul(unitPriceDec).Rescale(quoteDP)
+			}
+			fxDec := liveRateForCurrencyDecimal(fxRatesDec, quoteCur, baseCurrency)
+			a.TotalMarketBaseMinor = ConvertDecimalWithFX(quoteValDec, fxDec, baseDP).Int64AtScale(baseDP)
 		}
 		out = append(out, a)
 	}
@@ -195,12 +228,27 @@ func (v *Vault) SaveAsset(req SaveAssetRequest) (*Asset, error) {
 		if err := validateSecurityAssetCode(code); err != nil {
 			return nil, err
 		}
-		if req.Precision < 0 || req.Precision > 8 {
-			return nil, fmt.Errorf("precision must be between 0 and 8")
+		if req.Precision < MinDecimalScale || req.Precision > MaxDecimalScale {
+			return nil, fmt.Errorf("precision must be between %d and %d", MinDecimalScale, MaxDecimalScale)
 		}
 	}
-	if req.UnitPriceMicros < 0 || req.UnitPriceMicros > MaxMonetaryMilliunits {
-		return nil, fmt.Errorf("unitPriceMicros out of supported range")
+	var unitPriceDec Decimal
+	if strings.TrimSpace(req.UnitPriceDecimal) != "" {
+		parsedPrice, perr := ParseDecimal(req.UnitPriceDecimal)
+		if perr != nil || parsedPrice.IsNeg() {
+			return nil, fmt.Errorf("invalid unitPriceDecimal %q", req.UnitPriceDecimal)
+		}
+		unitPriceDec = parsedPrice
+		req.UnitPriceMicros = unitPriceDec.Int64AtScale(6)
+	} else {
+		if req.UnitPriceMicros < 0 || req.UnitPriceMicros > MaxMonetaryMilliunits {
+			return nil, fmt.Errorf("unitPriceMicros out of supported range")
+		}
+		unitPriceDec = DecimalFromInt64(req.UnitPriceMicros, 6)
+	}
+	if kind == AssetKindCash {
+		unitPriceDec = DecimalFromInt64(1_000_000, 6)
+		req.UnitPriceMicros = 1_000_000
 	}
 	valMode := strings.ToLower(strings.TrimSpace(req.ValuationMode))
 	if valMode == "" {
@@ -292,7 +340,8 @@ func (v *Vault) SaveAsset(req SaveAssetRequest) (*Asset, error) {
 			AssetClassID:    assetClassID,
 			Ticker:          ticker,
 			ValuationMode:   valMode,
-			UnitPriceMicros: req.UnitPriceMicros,
+			UnitPriceInt:    unitPriceDec.IntString(),
+			UnitPriceScale:  int64(unitPriceDec.ScaleInt()),
 			PricePluginID:   pricePluginID,
 			PriceParamsJson: strings.TrimSpace(req.PriceParamsJSON),
 			PriceUpdatedAt:  now,
@@ -335,7 +384,8 @@ func (v *Vault) SaveAsset(req SaveAssetRequest) (*Asset, error) {
 			AssetClassID:    assetClassID,
 			Ticker:          ticker,
 			ValuationMode:   valMode,
-			UnitPriceMicros: req.UnitPriceMicros,
+			UnitPriceInt:    unitPriceDec.IntString(),
+			UnitPriceScale:  int64(unitPriceDec.ScaleInt()),
 			PricePluginID:   pricePluginID,
 			PriceParamsJson: strings.TrimSpace(req.PriceParamsJSON),
 			PriceUpdatedAt:  now,
@@ -354,12 +404,14 @@ func (v *Vault) SaveAsset(req SaveAssetRequest) (*Asset, error) {
 		}
 	}
 
-	if isUnitPricedKind(kind) && req.UnitPriceMicros > 0 {
+	if isUnitPricedKind(kind) && unitPriceDec.IsPos() {
 		if err := qtx.UpsertAssetPrice(ctx, sqlcdb.UpsertAssetPriceParams{
 			AssetID:       id,
 			Date:          today,
-			PriceMicros:   req.UnitPriceMicros,
-			Rate:          0,
+			PriceInt:      unitPriceDec.IntString(),
+			PriceScale:    int64(unitPriceDec.ScaleInt()),
+			RateInt:       "0",
+			RateScale:     0,
 			QuoteCurrency: quoteCur,
 			Source:        "manual",
 			UpdatedAt:     now,
@@ -373,21 +425,22 @@ func (v *Vault) SaveAsset(req SaveAssetRequest) (*Asset, error) {
 	}
 
 	return &Asset{
-		ID:              id,
-		BudgetID:        budgetID,
-		Code:            code,
-		Name:            name,
-		Kind:            kind,
-		QuoteCurrency:   quoteCur,
-		Precision:       req.Precision,
-		AssetClassID:    assetClassID,
-		Ticker:          ticker,
-		ValuationMode:   valMode,
-		UnitPriceMicros: req.UnitPriceMicros,
-		PricePluginID:   pricePluginID,
-		PriceParamsJSON: strings.TrimSpace(req.PriceParamsJSON),
-		PriceUpdatedAt:  now,
-		Notes:           strings.TrimSpace(req.Notes),
+		ID:               id,
+		BudgetID:         budgetID,
+		Code:             code,
+		Name:             name,
+		Kind:             kind,
+		QuoteCurrency:    quoteCur,
+		Precision:        req.Precision,
+		AssetClassID:     assetClassID,
+		Ticker:           ticker,
+		ValuationMode:    valMode,
+		UnitPriceMicros:  unitPriceDec.Int64AtScale(6),
+		UnitPriceDecimal: unitPriceDec.TrimString(),
+		PricePluginID:    pricePluginID,
+		PriceParamsJSON:  strings.TrimSpace(req.PriceParamsJSON),
+		PriceUpdatedAt:   now,
+		Notes:            strings.TrimSpace(req.Notes),
 	}, nil
 }
 
@@ -455,11 +508,15 @@ func (v *Vault) GetAssetPriceHistoryLimit(budgetID, assetID string, limit int) (
 	}
 	out := make([]AssetPrice, 0, len(dbRows))
 	for _, r := range dbRows {
+		pDec := MustDecimalFromDB(r.PriceInt, int(r.PriceScale))
+		rDec := MustDecimalFromDB(r.RateInt, int(r.RateScale))
 		out = append(out, AssetPrice{
 			AssetID:       r.AssetID,
 			Date:          r.Date,
-			PriceMicros:   r.PriceMicros,
-			Rate:          r.Rate,
+			PriceMicros:   pDec.Int64AtScale(6),
+			PriceDecimal:  pDec.TrimString(),
+			Rate:          rDec.Float64(),
+			RateDecimal:   rDec.TrimString(),
 			QuoteCurrency: r.QuoteCurrency,
 			Source:        r.Source,
 			UpdatedAt:     r.UpdatedAt,
@@ -515,11 +572,20 @@ func (v *Vault) UpsertAssetPrice(budgetID, assetID, date string, priceMicros int
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 
+	pDec := DecimalFromInt64(priceMicros, 6)
+	rDec := ZeroDecimal(0)
+	if rate > 0 {
+		if rd, rerr := DecimalFromFloat64Trimmed(rate, DefaultRateScale); rerr == nil {
+			rDec = rd
+		}
+	}
 	if err := qtx.UpsertAssetPrice(ctx, sqlcdb.UpsertAssetPriceParams{
 		AssetID:       assetID,
 		Date:          date,
-		PriceMicros:   priceMicros,
-		Rate:          rate,
+		PriceInt:      pDec.IntString(),
+		PriceScale:    int64(pDec.ScaleInt()),
+		RateInt:       rDec.IntString(),
+		RateScale:     int64(rDec.ScaleInt()),
 		QuoteCurrency: quoteCurrency,
 		Source:        source,
 		UpdatedAt:     now,
@@ -531,9 +597,10 @@ func (v *Vault) UpsertAssetPrice(budgetID, assetID, date string, priceMicros int
 		maxDate, _ := qtx.GetMaxAssetPriceDate(ctx, assetID)
 		if date >= maxDate {
 			if err := qtx.UpdateAssetLivePrice(ctx, sqlcdb.UpdateAssetLivePriceParams{
-				UnitPriceMicros: priceMicros,
-				PriceUpdatedAt:  now,
-				ID:              assetID,
+				UnitPriceInt:   pDec.IntString(),
+				UnitPriceScale: int64(pDec.ScaleInt()),
+				PriceUpdatedAt: now,
+				ID:             assetID,
 			}); err != nil {
 				return err
 			}
